@@ -434,18 +434,15 @@ namespace Mef_VisionFrame
             if (!Project.Instance.Is五金模切)
             {
                 uC_StateView1.SetRunState(null);
-                SetCraftMenusEnabled(true);
+                SetSettingMenusEnabled(true, true);
                 return;
             }
 
-            Server_五金模切 metal = ProjectFactory.F_Server == null
-                ? null
-                : ProjectFactory.F_Server.WorkServerBase as Server_五金模切;
-            MetalRunController run = metal == null ? null : metal.RunControl;
+            MetalRunController run = GetMetalRun();
             if (run == null)
             {
                 uC_StateView1.SetRunState(null);
-                SetCraftMenusEnabled(true);
+                SetSettingMenusEnabled(true, true);
                 return;
             }
 
@@ -467,16 +464,40 @@ namespace Mef_VisionFrame
             }
             uC_StateView1.SetRunState(state);
 
-            // 运行/停止/故障/结束确认期间禁止进入调试设置/工艺标准；空闲与普通暂停保持可调参
-            SetCraftMenusEnabled(run.State == MetalRunState.Idle ||
-                                 (run.State == MetalRunState.Paused && !run.IsEndPending));
+            bool sim = Project.Instance.Is_simulation;
+            bool idle = run.State == MetalRunState.Idle;
+            // 调试设置：空闲或普通暂停可调参（仿真不受限）
+            bool debug = sim || idle || (run.State == MetalRunState.Paused && !run.IsEndPending);
+            // 工艺标准/相机设置：自动模式下只在未开始膜卷时可进入
+            bool craft = sim || idle;
+            SetSettingMenusEnabled(debug, craft);
         }
 
-        /// <summary>运行中禁止进入调试设置/工艺标准；暂停与空闲保持可调参。</summary>
-        private void SetCraftMenusEnabled(bool enabled)
+        /// <summary>调试设置与工艺标准/相机设置的启用状态分开：暂停可调参，但自动模式下暂停不许改工艺或动相机。</summary>
+        private void SetSettingMenusEnabled(bool debug, bool craft)
         {
-            if (调试设置ToolStripMenuItem.Enabled != enabled) 调试设置ToolStripMenuItem.Enabled = enabled;
-            if (工艺标准ToolStripMenuItem.Enabled != enabled) 工艺标准ToolStripMenuItem.Enabled = enabled;
+            if (调试设置ToolStripMenuItem.Enabled != debug) 调试设置ToolStripMenuItem.Enabled = debug;
+            if (工艺标准ToolStripMenuItem.Enabled != craft) 工艺标准ToolStripMenuItem.Enabled = craft;
+            if (toolStripMenuItem4.Enabled != craft) toolStripMenuItem4.Enabled = craft;
+        }
+
+        /// <summary>自动模式下只允许在未开始膜卷时进入设置；仿真不受限。</summary>
+        private bool EnsureIdleForSettings(string action)
+        {
+            if (Project.Instance.Is_simulation) return true;
+            MetalRunController run = GetMetalRun();
+            if (run == null || run.State == MetalRunState.Idle) return true;
+            MessageBox.Show(action + "只能在未开始膜卷时打开，请先结束当前膜卷。", "提示",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        /// <summary>自动模式且膜卷未开始时允许在相机管理里测试采集；仿真下不开放。</summary>
+        private bool CanOperateCameraCapture()
+        {
+            if (Project.Instance.Is_simulation) return false;
+            MetalRunController run = GetMetalRun();
+            return run != null && run.State == MetalRunState.Idle;
         }
 
         /// <summary>
@@ -572,6 +593,7 @@ namespace Mef_VisionFrame
         private void 工艺标准ToolStripMenuItem_Click(object sender, EventArgs e)
         {
             if (!Project.Instance.purviewManage.GetWhetherPurview(Project.Instance.userManage.userData.CurrentUser, ModelName.工艺设置)) { return; }
+            if (!EnsureIdleForSettings("工艺标准")) return;
             //panel_Main.Controls.Clear();
             //CraftSetting.FormBorderStyle = FormBorderStyle.None;
             //CraftSetting.Dock = DockStyle.Fill;
@@ -678,9 +700,19 @@ namespace Mef_VisionFrame
             try
             {
                 if (!Project.Instance.purviewManage.GetWhetherPurview(Project.Instance.userManage.userData.CurrentUser, ModelName.相机设置)) { return; }
+                if (!EnsureIdleForSettings("相机设置")) return;
                 WpfCameraDevWindow window = new WpfCameraDevWindow(Project.Instance.M_CamParam);
                 window.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
-                window.HideSomeControls();
+                if (Project.Instance.Is五金模切)
+                {
+                    // 自动模式 Idle 才允许测试真实相机；仿真与运行/暂停期按钮置灰
+                    window.CanCollect = CanOperateCameraCapture;
+                    window.ShowCaptureControls();
+                }
+                else
+                {
+                    window.HideSomeControls();
+                }
                 window.ShowDialog();
 
                 // 相机设置保存后刷新运行期预算绑定与图片探测，再重新校验状态栏。

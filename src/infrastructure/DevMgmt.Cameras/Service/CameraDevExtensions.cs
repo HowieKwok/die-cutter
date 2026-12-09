@@ -296,7 +296,7 @@ namespace DevMgmt
         {
             try
             {
-                if (cameraDev.Camera?.ConnStatus ?? false)
+                if (cameraDev.ConnStatus && cameraDev.Camera != null)
                     if (!cameraDev.Camera.IsCameraStatue)
                         cameraDev.Camera.StartGrabImage();
             }
@@ -326,7 +326,7 @@ namespace DevMgmt
         {
             try
             {
-                if (cameraDev.Camera?.ConnStatus ?? false)
+                if (cameraDev.ConnStatus && cameraDev.Camera != null && cameraDev.Camera.IsCameraStatue)
                     cameraDev.Camera.StopGrabImage();
 
             }
@@ -357,7 +357,7 @@ namespace DevMgmt
         {
             try
             {
-                if (cameraDev.Camera?.ConnStatus ?? false)
+                if (cameraDev.ConnStatus && cameraDev.Camera != null)
                     cameraDev.Camera.ResetEncoderCounter();
 
             }
@@ -375,7 +375,7 @@ namespace DevMgmt
             encoderValue = 0;
             try
             {
-                if (cameraDev.Camera?.ConnStatus ?? false)
+                if (cameraDev.ConnStatus && cameraDev.Camera != null)
                    return  cameraDev.Camera.TryGetEncoderValue(out encoderValue);
 
             }

@@ -1,6 +1,9 @@
+using DevMgmt.Cameras.Models;
 using EHolly.FormControl;
 using Frame_Core;
+using Frame_MetalRun;
 using FrameCommunity;
+using LogTool;
 using HalconDotNet;
 using ScottPlot;
 using ScottPlot.WinForms;
@@ -28,6 +31,18 @@ namespace Mef_VisionFrame
         /// 图像线程每轮取一次引用再遍历——绝不能在图像线程里遍历一个会被 Clear/Add 的 List。
         /// </summary>
         private volatile CamDisplayUnit[] displayUnits = Array.Empty<CamDisplayUnit>();
+
+        // 主画面出图监控：只覆盖 5 路主图，仅自动模式 Running 生效；阈值可现场按产能调整
+        private const int MainViewCount = 5;
+        private const int DisplayStallMs = 3000;
+        private const int FirstFrameGraceMs = 10000;
+        private static readonly string[] MainViewNames = { "上线大图", "下线大图", "尺寸1", "尺寸2", "尺寸3" };
+        private readonly int[] _lastDisplayTick = new int[MainViewCount];
+        private readonly int[] _lastGrabTick = new int[MainViewCount];
+        private readonly long[] _lastGrabCount = new long[MainViewCount];
+        private readonly bool[] _displayAlarm = new bool[MainViewCount];
+        private MetalRunState _monitorState = MetalRunState.Idle;
+        private int _runningStartTick;
 
         // 控件必须留引用：NewDisplayWindowClass 只持有它们的 HWindow，窗体一旦被回收画面就黑掉。
         private UC_HalconWindow winUpMain;
@@ -1125,6 +1140,13 @@ namespace Mef_VisionFrame
             AddUnit(units, 3, "面阵", cams[3], winSize2, null);
             AddUnit(units, 4, "面阵", cams[4], winSize3, null);
 
+            // 只订阅 5 路主图：画面真正绘制才触发，缩放/拖动不会刷新监控时间
+            foreach (CamDisplayUnit unit in units)
+            {
+                int camIndex = unit.CamIndex;
+                unit.Main.FixedWindow.Displayed += _ => _lastDisplayTick[camIndex] = Environment.TickCount;
+            }
+
             displayUnits = units.ToArray();
         }
 
@@ -1329,6 +1351,84 @@ namespace Mef_VisionFrame
             if (IsDataAreaVisible(DataPage.缺陷图片)) EnsureNgDisplayWindows();
 
             ConsumeDetailPanels();
+            CheckCameraDisplayHealth();
+        }
+
+        /// <summary>
+        /// 5 路主画面出图监控：自动模式 Running 时，某路超过阈值没有新画面就写日志。
+        /// 原因按连接 → 采集 → 帧计数 → 流程投递逐层判断，便于现场直接定位。
+        /// 显示线程只写 int/long 数组，界面线程按 500ms 节拍读取，误差不超过一个节拍。
+        /// </summary>
+        private void CheckCameraDisplayHealth()
+        {
+            if (displayUnits.Length < MainViewCount) return;
+            // 仅自动模式；仿真下正常出图，不纳入监控
+            if (Project.Instance.Is_simulation) return;
+
+            MetalRunState state = VM.Server != null && VM.Server.RunControl != null
+                ? VM.Server.RunControl.State
+                : MetalRunState.Idle;
+
+            int now = Environment.TickCount;
+            if (state != MetalRunState.Running)
+            {
+                _monitorState = state;
+                return;
+            }
+
+            if (_monitorState != MetalRunState.Running) BeginDisplayMonitor(now);
+
+            for (int i = 0; i < MainViewCount; i++)
+            {
+                CameraDev dev = Service_Camera.Get_CameraDev(i);
+                long grab = dev != null && dev.Camera != null ? dev.Camera.GrabCount : -1;
+                if (grab != _lastGrabCount[i])
+                {
+                    _lastGrabCount[i] = grab;
+                    _lastGrabTick[i] = now;
+                }
+
+                int silent = unchecked(now - _lastDisplayTick[i]);
+                if (!_displayAlarm[i])
+                {
+                    if (silent <= DisplayStallMs) continue;
+                    // 首片给宽限：冷启动拼图/流程预热晚于阈值属于正常
+                    if (unchecked(now - _runningStartTick) < FirstFrameGraceMs) continue;
+
+                    string reason = ResolveNoDisplayReason(i, dev, now);
+                    _displayAlarm[i] = true;
+                    AppLog.Warn("[画面监控] " + MainViewNames[i] + "(" + Service_Camera.GetCam_Name(i) +
+                        ") " + (silent / 1000.0).ToString("F1") + "s 无画面更新，原因：" + reason);
+                }
+                else if (silent <= DisplayStallMs)
+                {
+                    _displayAlarm[i] = false;
+                    AppLog.Warn("[画面监控] " + MainViewNames[i] + "(" + Service_Camera.GetCam_Name(i) + ") 画面恢复");
+                }
+            }
+        }
+
+        /// <summary>进入 Running 时重置基准：首片给宽限，避免冷启动预热误报。</summary>
+        private void BeginDisplayMonitor(int now)
+        {
+            _monitorState = MetalRunState.Running;
+            _runningStartTick = now;
+            for (int i = 0; i < MainViewCount; i++)
+            {
+                _lastDisplayTick[i] = now;
+                _lastGrabTick[i] = now;
+                CameraDev dev = Service_Camera.Get_CameraDev(i);
+                _lastGrabCount[i] = dev != null && dev.Camera != null ? dev.Camera.GrabCount : -1;
+                _displayAlarm[i] = false;
+            }
+        }
+
+        private string ResolveNoDisplayReason(int camIndex, CameraDev dev, int now)
+        {
+            if (dev == null || dev.Camera == null || !dev.ConnStatus) return "相机未连接";
+            if (!dev.Camera.IsCameraStatue) return "相机未在采集";
+            if (unchecked(now - _lastGrabTick[camIndex]) > DisplayStallMs) return "相机无新帧（无触发）";
+            return "流程已收帧但未交付画面";
         }
 
         /// <summary>

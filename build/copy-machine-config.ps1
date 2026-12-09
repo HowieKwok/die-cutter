@@ -71,6 +71,32 @@ New-Item -ItemType Directory -Force -Path $targetMachine | Out-Null
 # Only copy files whose target is missing: the output folder is live site data,
 # a rebuild must not overwrite tuned parameters (IP, machine number, accounts).
 # To force a refresh, delete the file in the output folder and rebuild.
+# 绿盾透明加密：config 源文件或复制进程可能把密文带到输出目录，程序解析 JSON 会失败，
+# 随后用默认值覆盖 SystemParam。PowerShell 在本机读到的是明文，这里对投放目标统一重写一遍。
+# 只处理 JSON/XML：含 NUL 或解析失败说明不是可读明文，保留原文件并告警，避免把乱码洗白。
+function Rewrite-PlainText([string]$Path) {
+    $ext = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
+    if ($ext -ne '.json' -and $ext -ne '.xml') { return }
+
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        if ([Array]::IndexOf($bytes, [byte]0) -ge 0) {
+            Write-Host "[config] WARN encrypted/binary content, skip rewrite: $Path"
+            return
+        }
+
+        $text = [System.IO.File]::ReadAllText($Path)
+        if ($ext -eq '.json') { $null = $text | ConvertFrom-Json }
+        else { $null = [xml]$text }
+
+        [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "[config] plain: $Path"
+    }
+    catch {
+        Write-Host "[config] WARN cannot rewrite (not plain text?): $Path; $($_.Exception.Message)"
+    }
+}
+
 function Copy-MissingFiles([string]$SourceDir, [string]$TargetDir, [string[]]$Skip = @()) {
     if (-not (Test-Path $SourceDir)) { return }
 
@@ -165,5 +191,45 @@ function DeployAiModel {
 }
 
 DeployAiModel
+
+# 绿盾透明加密：部分构建链下 PowerShell 子进程读到的是密文，JSON 校验会失败。
+# Git Bash 的 cat 在放行进程内读到明文，按字节重写输出目录的文本配置，不改编码。
+# 优先 Bash；找不到或失败时退回 PowerShell 的校验重写（只处理 JSON/XML）。
+function Rewrite-PlainTextTree([string]$Root) {
+    if (-not (Test-Path $Root)) { return }
+    Get-ChildItem -Path $Root -Recurse -File |
+        Where-Object { $_.Extension -in '.json', '.xml' } |
+        ForEach-Object { Rewrite-PlainText $_.FullName }
+}
+
+$bashScript = Join-Path $repo 'build\rewrite-config-plain.sh'
+$bash = $null
+foreach ($candidate in @(
+    "$env:ProgramFiles\Git\usr\bin\bash.exe",
+    "${env:ProgramFiles(x86)}\Git\usr\bin\bash.exe",
+    "$env:ProgramW6432\Git\usr\bin\bash.exe",
+    "$env:ProgramFiles\Git\bin\bash.exe")) {
+    if (Test-Path $candidate) { $bash = $candidate; break }
+}
+if (-not $bash) {
+    $cmd = Get-Command bash -ErrorAction SilentlyContinue
+    if ($cmd) { $bash = $cmd.Source }
+}
+
+$rewritten = $false
+if ($bash -and (Test-Path $bashScript)) {
+    Write-Host "[config] plain rewrite via bash: $bash"
+    & $bash $bashScript ($out.Replace('\', '/'))
+    $rewritten = ($LASTEXITCODE -eq 0)
+    if (-not $rewritten) { Write-Host "[config] WARN bash rewrite failed, fall back to PowerShell" }
+}
+else {
+    Write-Host "[config] WARN bash not found, fall back to PowerShell rewrite"
+}
+
+if (-not $rewritten) {
+    Rewrite-PlainTextTree $targetRoot
+    Rewrite-PlainTextTree (Join-Path $out 'AIModel')
+}
 
 Write-Host "[config] machine [$machine] config ensured under $targetRoot"

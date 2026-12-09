@@ -64,6 +64,13 @@ namespace FrameCommunity.DataOperation
                 try
                 {
                     result = JsonSerialization.JsonFileToObject<T>(fileFullPath);
+                    // JsonFileToObject 内部吞掉解析异常返回 null；这里补一次损坏备份，
+                    // 避免默认值 Save 直接覆盖现场原文件（与类注释承诺的 .bak 行为一致）。
+                    if ((object)result == null && new FileInfo(fileFullPath).Length > 0)
+                    {
+                        BackupBrokenFile();
+                        return default(T);
+                    }
                     // 运行时路径以本次读取位置为准，忽略文件里记录的旧机器路径
                     JsonSerializationOperation operation = result as JsonSerializationOperation;
                     if (operation != null)

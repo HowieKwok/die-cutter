@@ -57,7 +57,7 @@ namespace DevMgmt.Cameras.SDK
             get { return bo_jisuan; }
             set { bo_jisuan = value; }
         }
-        public virtual bool IsCameraStatue
+        public override bool IsCameraStatue
         {
             get { return L_Xfer.Grabbing; }
         }

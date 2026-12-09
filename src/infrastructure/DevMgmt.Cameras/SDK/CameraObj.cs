@@ -18,6 +18,8 @@ namespace DevMgmt.Cameras.SDK
     public abstract class CameraObj
     {
         #region filed
+        // 注意：本属性非 virtual，CameraHKControl/CameraHIK 等子类用同名属性遮蔽了它，
+        // 通过 CameraObj 引用读到的可能不是真实连接状态。判断连接请统一用 CameraDev.ConnStatus。
         protected bool connStatus = true;
         public  bool ConnStatus
         {
@@ -198,9 +200,9 @@ namespace DevMgmt.Cameras.SDK
         }
 
         /// <summary>
-        /// 相机是状态
+        /// 相机是状态。抽象属性，由各相机子类按内部采集标志实现。
         /// </summary>
-        public virtual bool IsCameraStatue
+        public abstract bool IsCameraStatue
         {
             get;
         }

@@ -1,3 +1,4 @@
+using DevMgmt;
 using Frame_Core;
 using Frame_Core.业务参数类;
 using Frame_Core.业务类;
@@ -292,6 +293,9 @@ namespace Mef_VisionFrame
             reason = null;
             try
             {
+                // 相机管理里可能被手动停采，开始膜卷前兜底恢复（幂等）
+                Project.Instance.M_CamParam.l_CameraDevs.StartGrabImage();
+
                 // 异常残留的发布器先停掉，避免第二份发布线程
                 if (!StopResultPublisher())
                 {

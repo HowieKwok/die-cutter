@@ -24,7 +24,8 @@ namespace Frame_Core
         /// <summary>
         /// 物料工艺类型
         /// </summary>
-        private MaterialCrafEnum _CraftType = (MaterialCrafEnum)0;
+        // 默认五金：配置缺失/损坏时按五金生成，避免默认 0 把现场机型覆盖成激光。
+        private MaterialCrafEnum _CraftType = (MaterialCrafEnum)1;
         public MaterialCrafEnum CraftType
         {
             get => _CraftType;

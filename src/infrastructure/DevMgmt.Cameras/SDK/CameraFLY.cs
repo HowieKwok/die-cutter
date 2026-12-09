@@ -58,6 +58,11 @@ namespace DevMgmt.Cameras.SDK
             get { return bo_jisuan; }
             set { bo_jisuan = value; }
         }
+        /// <summary>是否正在采集。</summary>
+        public override bool IsCameraStatue
+        {
+            get { return m_grabImages; }
+        }
         //public override string IsCameraStatue
         //{
         //    get { return camerastatue; }
@@ -186,6 +191,7 @@ namespace DevMgmt.Cameras.SDK
         /// <returns></returns>
         public override void DestroyCam()
         {
+            m_grabImages = false;
             try
             {
                 ;

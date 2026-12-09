@@ -1,4 +1,5 @@
 using DevMgmt.Cameras.Models;
+using DevMgmt;
 using DevMgmt.Cameras.Tool;
 using FrameCommunity;
 using FrameCommunity.Data;
@@ -39,6 +40,12 @@ namespace DevMgmt.Cameras.View
         private CameraDev _currentSelectedCamera;
         int camID = 0;
 
+        /// <summary>宿主注入的采集门控：返回 false 时采图按钮禁用。为 null 表示独立小工具，不限制。</summary>
+        public Func<bool> CanCollect { get; set; }
+
+        /// <summary>是否由主程序以 ShowCaptureControls 打开；只在此时做切换停采与关窗恢复。</summary>
+        private bool _captureGateInstalled;
+
         // 窗口全局缓存资源（构造函数只查一次）
         private readonly Style _cameraItemStyle;
         private readonly ContextMenu _cameraItemMenu;
@@ -55,6 +62,8 @@ namespace DevMgmt.Cameras.View
             _cameraItemMenu = (ContextMenu)FindResource("CameraItemMenu");
             DataContext = CameraVM;
             RefreshCameraList();
+            // 模态窗口打开期间运行状态不会变化，激活时补刷一次即可
+            Activated += (s, e) => RefreshCaptureButtons();
         }
 
 
@@ -188,6 +197,8 @@ namespace DevMgmt.Cameras.View
                 ShowCameraParameterPanel(lastCam);
                 SetSelectedItem(lastCam.CameraParameter.ID);
             }
+
+            RefreshCaptureButtons();
         }
 
         // 命名点击事件
@@ -196,9 +207,14 @@ namespace DevMgmt.Cameras.View
             if (!(sender is Button btn) || !(btn.Tag is int selectId)) return;
             if (_currentSelectedCamera != null && _currentSelectedCamera.CameraParameter.ID == selectId) return;
 
+            // 主程序入口下切换查看相机：先停旧相机采集，避免多路同时进队列
+            if (_captureGateInstalled && _currentSelectedCamera != null)
+                _currentSelectedCamera.StopGrabImage();
+
             _currentSelectedCamera = CameraVM.Params.l_CameraDevs.First(c => c.CameraParameter.ID == selectId);
             ShowCameraParameterPanel(_currentSelectedCamera);
             SetSelectedItem(selectId);
+            RefreshCaptureButtons();
         }
 
         /// <summary>
@@ -319,23 +335,29 @@ namespace DevMgmt.Cameras.View
         {
             try
             {
-                if (_currentSelectedCamera.Camera == null) return;
-                if (_currentSelectedCamera.Camera.ConnStatus)
-                {
-                    if (!thd_WorkClass.IsRunning)
-                    {
-                        thd_WorkClass.Start(50, "DevCam");
-                        thd_WorkClass.PerformWork -= ImgAcquisition;
-                        thd_WorkClass.PerformWork += ImgAcquisition;
-                    }
-                    _currentSelectedCamera.Camera.StartGrabImage();
-                   
-                }
-
-                else
+                if (_currentSelectedCamera == null || _currentSelectedCamera.Camera == null) return;
+                if (!_currentSelectedCamera.ConnStatus)
                 {
                     ErrorWorks.ErrorMessageShow(_currentSelectedCamera.CameraParameter.CameraName, ErrorWorks.GetErrorInfo((uint)ErrorCodeEnum.未连接));
+                    return;
                 }
+
+                // 预览线程与硬件采集解耦：相机可能已在生产采集中，点开始只为打开窗口画面
+                if (!thd_WorkClass.IsRunning)
+                {
+                    thd_WorkClass.Start(50, "DevCam");
+                    thd_WorkClass.PerformWork -= ImgAcquisition;
+                    thd_WorkClass.PerformWork += ImgAcquisition;
+                }
+
+                // 已采集时不再重复调 SDK Start（部分相机无内部幂等，会返回失败）
+                if (!_currentSelectedCamera.Camera.IsCameraStatue &&
+                    !_currentSelectedCamera.Camera.StartGrabImage())
+                {
+                    System.Windows.Forms.MessageBox.Show("开始采集失败，请检查相机连接与 SDK 状态。");
+                }
+
+                RefreshCaptureButtons();
             }
             catch (Exception ex)
             {
@@ -347,13 +369,20 @@ namespace DevMgmt.Cameras.View
         {
             try
             {
-                if (_currentSelectedCamera.Camera == null) return;
-                if (_currentSelectedCamera.Camera.ConnStatus)
-                    _currentSelectedCamera.Camera.StopGrabImage();
-                else
+                if (_currentSelectedCamera == null || _currentSelectedCamera.Camera == null) return;
+                if (!_currentSelectedCamera.ConnStatus)
                 {
                     ErrorWorks.ErrorMessageShow(_currentSelectedCamera.CameraParameter.CameraName, ErrorWorks.GetErrorInfo((uint)ErrorCodeEnum.未连接));
+                    return;
                 }
+
+                if (_currentSelectedCamera.Camera.IsCameraStatue &&
+                    !_currentSelectedCamera.Camera.StopGrabImage())
+                {
+                    System.Windows.Forms.MessageBox.Show("停止采集失败，请检查相机连接与 SDK 状态。");
+                }
+
+                RefreshCaptureButtons();
             }
             catch (Exception ex)
             {
@@ -383,6 +412,7 @@ namespace DevMgmt.Cameras.View
             try
             {
                 _currentSelectedCamera.ConnectCam();
+                RefreshCaptureButtons();
             }
             catch (Exception ex)
             {
@@ -394,10 +424,11 @@ namespace DevMgmt.Cameras.View
         {
             try
             {
-                if (_currentSelectedCamera.Camera == null) return;
-                if (_currentSelectedCamera.Camera.ConnStatus)
-                    _currentSelectedCamera.Camera.StopGrabImage();
+                if (_currentSelectedCamera == null || _currentSelectedCamera.Camera == null) return;
+                if (_currentSelectedCamera.ConnStatus)
+                    _currentSelectedCamera.StopGrabImage();
                 _currentSelectedCamera.CloseCam();
+                RefreshCaptureButtons();
             }
             catch (Exception ex)
             {
@@ -779,8 +810,12 @@ namespace DevMgmt.Cameras.View
         protected override void OnClosing(CancelEventArgs e)
         {
             // 1. 取消所有任务
-            
+
             thd_WorkClass.Stop();
+
+            // 主程序门控入口：关窗恢复全部相机采集，避免调试停采后开始膜卷整线无图
+            if (_captureGateInstalled)
+                CameraVM.Params.l_CameraDevs.StartGrabImage();
 
             base.OnClosing(e);
             // 1. 解除数据上下文（切断绑定链，关键）
@@ -837,11 +872,42 @@ namespace DevMgmt.Cameras.View
 
         public void HideSomeControls()
         {
+            _captureGateInstalled = false;
             OpenCam.Visibility=Visibility.Hidden;
             CloseCam.Visibility = Visibility.Hidden;
             StartCollecting.Visibility = Visibility.Hidden;
             StopCollecting.Visibility = Visibility.Hidden;
             ResetWindow.Visibility = Visibility.Hidden;
+        }
+
+        /// <summary>主程序入口：只开放开始/停止采集，连接与断开相机仍隐藏。</summary>
+        public void ShowCaptureControls()
+        {
+            _captureGateInstalled = true;
+            OpenCam.Visibility = Visibility.Hidden;
+            CloseCam.Visibility = Visibility.Hidden;
+            ResetWindow.Visibility = Visibility.Hidden;
+            StartCollecting.Visibility = Visibility.Visible;
+            StopCollecting.Visibility = Visibility.Visible;
+            RefreshCaptureButtons();
+        }
+
+        /// <summary>
+        /// 按门控与连接/采集状态刷新采图按钮。
+        /// 开始按钮只受连接与门控约束：相机已在采集时点击用于启动窗口预览线程。
+        /// </summary>
+        public void RefreshCaptureButtons()
+        {
+            if (StartCollecting == null || StopCollecting == null) return;
+
+            bool can = CanCollect == null || CanCollect();
+            bool conn = _currentSelectedCamera != null
+                        && _currentSelectedCamera.ConnStatus
+                        && _currentSelectedCamera.Camera != null;
+            bool grabbing = conn && _currentSelectedCamera.Camera.IsCameraStatue;
+
+            StartCollecting.IsEnabled = can && conn;
+            StopCollecting.IsEnabled = can && conn && grabbing;
         }
 
         public void VisibleSomeControls()

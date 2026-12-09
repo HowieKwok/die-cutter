@@ -63,8 +63,8 @@ namespace Frame_Core
                 }
             }
 
-            // 机型决定机型层目录，读不到就按默认机型检查
-            MaterialCrafEnum craftType = MaterialCrafEnum.激光模切一体机;
+            // 机型决定机型层目录，读不到就按默认机型（五金）检查
+            MaterialCrafEnum craftType = MaterialCrafEnum.五金模切;
             string systemParam = Path.Combine(root, "SystemParam.json");
             if (File.Exists(systemParam))
             {
@@ -108,7 +108,7 @@ namespace Frame_Core
         /// </summary>
         private static bool TryReadCraftType(string path, out MaterialCrafEnum craftType, out string error)
         {
-            craftType = MaterialCrafEnum.激光模切一体机;
+            craftType = MaterialCrafEnum.五金模切;
             error = null;
 
             string raw;
@@ -118,7 +118,8 @@ namespace Frame_Core
             }
             catch (Exception ex)
             {
-                error = "文件无法读取，" + ex.GetType().Name;
+                error = "文件无法读取，" + ex.GetType().Name +
+                    "（若同时伴随乱码，可能被透明加密，请检查白名单或重新投放明文配置）";
                 return false;
             }
 
@@ -129,7 +130,8 @@ namespace Frame_Core
             }
             catch (Exception ex)
             {
-                error = "JSON 格式错误，请用 UTF-8 重新保存：" + ex.Message;
+                error = "JSON 格式错误，请用 UTF-8 重新保存：" + ex.Message +
+                    "（若内容为乱码/无法阅读，可能是文件被透明加密，请检查白名单或重新投放明文配置）";
                 return false;
             }
 
