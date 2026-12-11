@@ -452,6 +452,7 @@ namespace Frame_Core.业务类
             bool infoHandedToEa = false;          // InfoImgInfo 本身交给了 EA 队列（首片分支）
             bool infoDelivered = false;           // 窗口已交给 Server 队列（所有权转移）
             bool frameImageAssignedToWindow = false; // 原图已挂到显示窗口
+            HObject poolImage = null;             // 两帧拼图池导出的外部图；未投递时 catch 归还
             try
             {
                 int ProcessID = process.processInfo.ProcessID;
@@ -608,11 +609,25 @@ namespace Frame_Core.业务类
                         HOperatorSet.CountSeconds(out HTuple start);
                         try
                         {
-                            HOperatorSet.ConcatObj(image1.ho_image, image2.ho_image, out concatImage);
-                            HOperatorSet.TileImagesOffset(concatImage, out CropPartParams.Image_part, (new HTuple(0)).TupleConcat(image1.imageHeight), (new HTuple(0)).TupleConcat(0),
-                                                         (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1),
-                                                          image1.imageWidth, image1.imageHeight + image2.imageHeight);
+                            // 池优先：预分配缓存 + memcpy + 零拷贝导出；失败则回退旧算子路径。
+                            poolImage = ProParam相机模切业务.TryStitchTwoFrames(image1.ho_image, image2.ho_image);
+                            if (poolImage != null)
+                            {
+                                CropPartParams.Image_part = poolImage;
+                            }
+                            else
+                            {
+                                HOperatorSet.ConcatObj(image1.ho_image, image2.ho_image, out concatImage);
+                                HOperatorSet.TileImagesOffset(concatImage, out CropPartParams.Image_part, (new HTuple(0)).TupleConcat(image1.imageHeight), (new HTuple(0)).TupleConcat(0),
+                                                             (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1),
+                                                              image1.imageWidth, image1.imageHeight + image2.imageHeight);
+                            }
                             flag = true;
+                        }
+                        catch (OutOfMemoryException)
+                        {
+                            // 内存已不可信，交给外层/看门狗，不在本层吞掉
+                            throw;
                         }
                         catch (Exception)
                         {
@@ -632,6 +647,7 @@ namespace Frame_Core.业务类
 
                         CropPartParams.m_fElapsedMs = (end1.D - start.D) * 1000.0;
                         CropPartParams.m_bRunSuccess = flag;
+                        TwoFrameStitchPool.LogTiming(camID, CropPartParams.m_fElapsedMs, poolImage != null);
 
                         if (flag)
                         {
@@ -963,6 +979,9 @@ namespace Frame_Core.业务类
                 {
                     try { InfoImgInfo?.Dispose(); } catch { }
                 }
+
+                // 池图未投递：归还租约；已投递则由显示/存图管线释放。
+                TwoFrameStitchPool.ReleaseUndeliveredStitchImage(poolImage, infoDelivered);
             }
         }
 

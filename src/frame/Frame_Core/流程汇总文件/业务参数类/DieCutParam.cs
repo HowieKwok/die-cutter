@@ -58,8 +58,29 @@ namespace Frame_Core.业务参数类
         /// </summary>
         public long nEAIndex = 1;
 
+        /// <summary>
+        /// 两帧拼图租约池；INIProduct 会 Dispose 本参数对象但不重建，池字段必须置空后下一卷懒建。
+        /// </summary>
+        private TwoFrameStitchPool _stitchPool;
+
+        /// <summary>
+        /// 尝试用租约池拼两帧；返回 null 表示不支持/池满/已关闭，调用方回退旧算子路径。
+        /// 返回图在交给显示/存图管线前不得 Dispose。
+        /// </summary>
+        public HObject TryStitchTwoFrames(HObject top, HObject bottom)
+        {
+            if (_stitchPool == null || _stitchPool.IsRetired)
+            {
+                _stitchPool = new TwoFrameStitchPool(_camID);
+            }
+            return _stitchPool.TryStitch(top, bottom);
+        }
+
         public override void Dispose()
         {
+            _stitchPool?.Dispose();
+            _stitchPool = null;
+
             foreach(var item in imageInfos)
             {
                 item?.Dispose();

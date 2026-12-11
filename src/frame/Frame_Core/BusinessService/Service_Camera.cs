@@ -14,6 +14,7 @@ namespace Frame_Core
         private const string DefaultCameraName = "DefaultCameraName";
         private const double DefaultCalibrationValue = 1.0;
         private const double DefaultImageSize = 100.0;
+        private const int DefaultStitchPoolCount = 3;
 
         // 使用属性缓存，避免多次访问
         private static List<CameraDev> CameraDevs
@@ -85,6 +86,16 @@ namespace Frame_Core
         {
             var param = GetCameraParam(index);
             return param?.ImageHeight ?? DefaultImageSize;
+        }
+
+        // 7. 获取两帧拼图缓存块数：0=关闭，钳位 0..4
+        public static int GetCam_StitchPoolCount(int index)
+        {
+            var param = GetCameraParam(index);
+            int count = param?.StitchPoolCount ?? DefaultStitchPoolCount;
+            if (count < 0) return 0;
+            if (count > 4) return 4;
+            return count;
         }
 
         public static CameraDev Get_CameraDev(int index)

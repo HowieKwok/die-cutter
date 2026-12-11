@@ -798,6 +798,7 @@
     <Compile Include="流程汇总文件\业务参数类\BaseProParam.cs" />
     <Compile Include="流程汇总文件\业务参数类\CutCorrectParam.cs" />
     <Compile Include="流程汇总文件\业务参数类\DieCutParam.cs" />
+    <Compile Include="流程汇总文件\业务参数类\TwoFrameStitchPool.cs" />
     <Compile Include="流程汇总文件\业务参数类\五金模切参数.cs" />
     <Compile Include="流程汇总文件\业务参数类\五金模切帧序号.cs" />
     <Compile Include="流程汇总文件\业务参数类\五金模切帧序号_线扫.cs" />
@@ -1042,4 +1043,4 @@
   -->
   <ItemGroup>
   </ItemGroup>
-</Project>
+</Project>

@@ -1137,6 +1137,8 @@ namespace Frame_Core.业务类
 
         public void ProProcess新相机裁图流程(Process process)
         {
+            HObject poolImage = null;      // 两帧拼图池导出的外部图；未投递时 catch 归还
+            bool imageDelivered = false;   // 窗口已交给 Server 队列
             try
             {
                 int ProcessID = process.processInfo.ProcessID;
@@ -1235,11 +1237,25 @@ namespace Frame_Core.业务类
                         HOperatorSet.CountSeconds(out HTuple start);
                         try
                         {
-                            HOperatorSet.ConcatObj(image1.ho_image, image2.ho_image, out CropPartParams.Image_part);
-                            HOperatorSet.TileImagesOffset(CropPartParams.Image_part, out CropPartParams.Image_part, (new HTuple(0)).TupleConcat(image1.imageHeight), (new HTuple(0)).TupleConcat(0),
-                                                         (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1),
-                                                          image1.imageWidth, image1.imageHeight + image2.imageHeight);
+                            // 池优先：预分配缓存 + memcpy + 零拷贝导出；失败则回退旧算子路径。
+                            poolImage = ProParam相机模切业务.TryStitchTwoFrames(image1.ho_image, image2.ho_image);
+                            if (poolImage != null)
+                            {
+                                CropPartParams.Image_part = poolImage;
+                            }
+                            else
+                            {
+                                HOperatorSet.ConcatObj(image1.ho_image, image2.ho_image, out CropPartParams.Image_part);
+                                HOperatorSet.TileImagesOffset(CropPartParams.Image_part, out CropPartParams.Image_part, (new HTuple(0)).TupleConcat(image1.imageHeight), (new HTuple(0)).TupleConcat(0),
+                                                             (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1),
+                                                              image1.imageWidth, image1.imageHeight + image2.imageHeight);
+                            }
                             flag = true;
+                        }
+                        catch (OutOfMemoryException)
+                        {
+                            // 内存已不可信，交给外层/看门狗，不在本层吞掉
+                            throw;
                         }
                         catch (Exception)
                         {
@@ -1254,6 +1270,7 @@ namespace Frame_Core.业务类
 
                         CropPartParams.m_fElapsedMs = (end1.D - start.D) * 1000.0;
                         CropPartParams.m_bRunSuccess = flag;
+                        TwoFrameStitchPool.LogTiming(camID, CropPartParams.m_fElapsedMs, poolImage != null);
 
                         if (flag)
                         {
@@ -1350,6 +1367,7 @@ namespace Frame_Core.业务类
                                 MessageNotify.AddErrorLog("裁剪后的图像不满足裁图条件\n" + "裁剪后的图像上边位置值:" + topLineTemp.ToString() + "\n裁剪后的图像下边位置值:" + bottomLineTemp.ToString() + "\n裁剪后的图像中间位置值:" + midLineTemp.ToString());
                                 HOperatorSet.CountSeconds(out Product模切帧图.detectionTime.Image_EndTime);
 
+                                imageDelivered = true;
                                 ProParam相机模切业务.ProductCallBack(Product模切帧图);
                                 return;
                             }
@@ -1416,6 +1434,7 @@ namespace Frame_Core.业务类
                                 //不应该失败，肯定跟参数设置有关
                                 MessageNotify.AddErrorLog("拼小图模块执行失败:" + "不应该失败，推理的肯定跟参数设置有关，检查参数");
                                 HOperatorSet.CountSeconds(out Product模切帧图.detectionTime.Image_EndTime);
+                                imageDelivered = true;
                                 ProParam相机模切业务.ProductCallBack(Product模切帧图);
                                 return;
 
@@ -1502,6 +1521,7 @@ namespace Frame_Core.业务类
                     HOperatorSet.CountSeconds(out Product模切帧图.detectionTime.Image_EndTime);
                     HTuple end = (Product模切帧图.detectionTime.Image_EndTime - Product模切帧图.detectionTime.Image_StartTime) * 1000;
                     ShowHalconWindow2.m_messageShowInfos.Add(new MessageShowInfo() { m_strMessage = $"当前耗时:{end.D.ToString("0.00")}" });
+                    imageDelivered = true;
                     ProParam相机模切业务.ProductCallBack(Product模切帧图);
 
 
@@ -1515,6 +1535,9 @@ namespace Frame_Core.业务类
                 Frame_Core.业务类.AlertCenter.Raise(
                     "流程异常_ProProcessCropBaseCam", "流程异常",
                     "ProProcessCropBaseCam():" + ee, Frame_Core.业务类.AlertPriority.Error);
+
+                // 池图未投递：归还租约；已投递则由显示/存图管线释放。
+                TwoFrameStitchPool.ReleaseUndeliveredStitchImage(poolImage, imageDelivered);
                 //throw;
             }
         }
