@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using HalconDotNet;
@@ -8,164 +10,120 @@ using LogTool;
 namespace Frame_Core.业务参数类
 {
     /// <summary>
-    /// 两帧拼图租约池：预分配非托管缓存，逐帧 memcpy，GenImage1Extern 零拷贝导出。
-    /// 导出图由显示/存图管线释放时，HALCON 通过 ClearProc 回调归还缓存块。
-    /// 块数在首次建池时读取相机配置；0=关闭，调用方回退到 ConcatObj+TileImagesOffset。
+    /// 相机级两帧拼图服务：缓存跨换卷持久存在，按相机配置块数、按实际帧尺寸生成代际。
+    /// 尺寸或块数变化时分配新一代并退休旧代，不要求旧代没有租约；主池满时启用一块溢出缓存，
+    /// 仍满才回退旧算子路径。缓存由显示/存图管线释放图像时通过 ClearProc 归还。
     /// </summary>
-    internal sealed class TwoFrameStitchPool : IDisposable
+    internal static class TwoFrameStitchPool
     {
         private const int MaxPoolCount = 4;
+        private const int OverflowBlocks = 1;
         private const int LeaseTimeoutMs = 10000;
         private const int WarnIntervalMs = 30000;
+        // 预留高度余量：吸收仿真/触发相位造成的行数小波动，避免每变高一点就换一代。
+        private const int HeightMarginRows = 256;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void ClearProcCallback(IntPtr pixelPointer);
 
-        // 静态委托与函数指针必须进程级存活：HALCON 可能在图像释放时回调。
+        // 静态委托与函数指针必须进程级存活：HALCON 在图像释放时回调。
         private static readonly ClearProcCallback ClearProcDelegate = OnImageReleased;
         private static readonly IntPtr ClearProcPointer = Marshal.GetFunctionPointerForDelegate(ClearProcDelegate);
-        private static readonly ConcurrentDictionary<IntPtr, TwoFrameStitchPool> Owners =
-            new ConcurrentDictionary<IntPtr, TwoFrameStitchPool>();
+        private static readonly ConcurrentDictionary<IntPtr, LeaseOwner> Owners =
+            new ConcurrentDictionary<IntPtr, LeaseOwner>();
+        private static readonly ConcurrentDictionary<int, CameraPool> Pools =
+            new ConcurrentDictionary<int, CameraPool>();
 
         // ClearProc 自检探针：独立 4 字节缓冲，不参与池块状态。
         private static readonly IntPtr ProbeBuffer = Marshal.AllocHGlobal(4);
         private static readonly object ProbeLock = new object();
         private static int _probeState; // 0=未验证 1=通过 -1=失败
-        private static volatile bool _disabled;
+        private static volatile bool _clearProcDisabled;
 
-        private sealed class Block
+        public struct StitchDiag
         {
-            public IntPtr Buffer;
-            public long Size;
-            public int Width;
-            public int CapacityHeight;
-            public bool Leased;
-            public DateTime LeasedSince;
+            public double PointerMs;
+            public double WaitMs;
+            public double CopyMs;
+            public double ExportMs;
+            public bool Pooled;
+            public string Reason;
         }
 
-        private readonly object _sync = new object();
-        private readonly int _camID;
-        private Block[] _blocks;
-        private bool _retired;
-        private bool _disposed;
-        private DateTime _lastWarnTime = DateTime.MinValue;
-        private DateTime _lastLeaseTimeoutLog = DateTime.MinValue;
+        private static readonly StitchDiag[] Diags = new StitchDiag[16];
 
-        public TwoFrameStitchPool(int camID)
+        private static void SetDiag(int camID, long t0, long tPointer, long tWait, long tCopy, long tExport, bool pooled, string reason)
         {
-            _camID = camID;
+            if (camID < 0 || camID >= Diags.Length) return;
+            double factor = 1000.0 / Stopwatch.Frequency;
+            Diags[camID] = new StitchDiag
+            {
+                PointerMs = (tPointer - t0) * factor,
+                WaitMs = (tWait - tPointer) * factor,
+                CopyMs = (tCopy - tWait) * factor,
+                ExportMs = (tExport - tCopy) * factor,
+                Pooled = pooled,
+                Reason = reason
+            };
         }
 
-        public bool IsRetired
+        public static bool GetLastDiag(int camID, out StitchDiag diag)
         {
-            get { lock (_sync) return _retired; }
-        }
-
-        public bool IsDisabled
-        {
-            get { return _disabled; }
+            if (camID >= 0 && camID < Diags.Length)
+            {
+                diag = Diags[camID];
+                return true;
+            }
+            diag = default(StitchDiag);
+            return false;
         }
 
         /// <summary>
-        /// 尝试拼两帧并返回外部图；不支持、池满或任何失败返回 null，由调用方回退旧算子路径。
+        /// 相机级入口：每相机一个持久池；不支持、池满或任何失败返回 null，由调用方回退旧算子路径。
         /// 成功返回的 HObject 由调用方移交给显示/存图管线，禁止业务代码提前 Dispose。
         /// </summary>
-        public HObject TryStitch(HObject top, HObject bottom)
+        public static HObject TryStitchTwoFrames(int camID, HObject top, HObject bottom)
         {
-            if (top == null || bottom == null || _disabled) return null;
-
-            IntPtr topPtr, bottomPtr;
-            int width, topHeight, bottomWidth, bottomHeight;
-            if (!TryGetBytePointer(top, out topPtr, out width, out topHeight)) return null;
-            if (!TryGetBytePointer(bottom, out bottomPtr, out bottomWidth, out bottomHeight)) return null;
-            if (bottomWidth != width)
+            long t0 = Stopwatch.GetTimestamp();
+            if (top == null || bottom == null || _clearProcDisabled)
             {
-                WarnRateLimited("两帧宽度不一致");
+                SetDiag(camID, t0, t0, t0, t0, t0, false, "池已禁用");
                 return null;
             }
 
-            int totalHeight = topHeight + bottomHeight;
-            if (totalHeight <= 0) return null;
-
-            Block block;
-            lock (_sync)
+            CameraPool pool;
+            if (!Pools.TryGetValue(camID, out pool))
             {
-                if (_retired) return null;
-                if (_blocks == null)
-                {
-                    int count = ClampCount(Service_Camera.GetCam_StitchPoolCount(_camID));
-                    if (count <= 0) return null;
-                    // 只按实测帧高预留，避免配置高度与实际不一致时放大内存。
-                    int capH = Math.Max(totalHeight, 2 * Math.Max(topHeight, bottomHeight));
-                    if (!BuildLocked(count, width, capH)) return null;
-                }
-                else if (_blocks[0].Width != width || totalHeight > _blocks[0].CapacityHeight)
-                {
-                    if (HasLeasesLocked())
-                    {
-                        WarnRateLimited("尺寸变化但仍有租约");
-                        return null;
-                    }
-                    int count = _blocks.Length;
-                    int capH = Math.Max(totalHeight, 2 * Math.Max(topHeight, bottomHeight));
-                    if (!BuildLocked(count, width, capH)) return null;
-                }
-
-                block = null;
-                for (int i = 0; i < _blocks.Length; i++)
-                {
-                    if (_blocks[i].Leased) continue;
-                    block = _blocks[i];
-                    block.Leased = true;
-                    block.LeasedSince = DateTime.UtcNow;
-                    break;
-                }
-                if (block == null)
-                {
-                    WarnRateLimited("池满");
-                    return null;
-                }
-                CheckLeaseTimeoutsLocked();
+                pool = Pools.GetOrAdd(camID, new CameraPool(camID));
             }
-
-            HObject image = null;
-            try
-            {
-                unsafe
-                {
-                    byte* destination = (byte*)block.Buffer.ToPointer();
-                    Buffer.MemoryCopy(topPtr.ToPointer(), destination, block.Size, (long)width * topHeight);
-                    Buffer.MemoryCopy(bottomPtr.ToPointer(), destination + (long)topHeight * width,
-                        block.Size - (long)topHeight * width, (long)width * bottomHeight);
-                }
-                // 只引用 validHeight 行；height 用实际总高，不用预留高度。
-                HOperatorSet.GenImage1Extern(out image, "byte", width, totalHeight, block.Buffer, new HTuple(ClearProcPointer));
-                return image;
-            }
-            catch (OutOfMemoryException)
-            {
-                ReleaseBlock(block);
-                throw;
-            }
-            catch (Exception ex)
-            {
-                ReleaseBlock(block);
-                AppLog.Error("两帧拼图导出失败：相机=" + _camID + "，块=" + block.Buffer + "，" + ex);
-                return null;
-            }
+            return pool.TryStitch(top, bottom);
         }
 
-        private static long _lastTimingLogTicks;
+        // 每个相机独立限频，避免一路的正常样本把另一路饿死。
+        private static readonly long[] LastTimingLogTicks = new long[16];
 
-        /// <summary>两帧拼图耗时诊断：全局每 10 秒最多一条，区分池/回退路径。</summary>
+        /// <summary>两帧拼图耗时诊断：正常样本全局每 10 秒最多一条；超过 50ms 的慢样本必记并带分段。</summary>
         public static void LogTiming(int camID, double elapsedMs, bool pooled)
         {
-            long now = DateTime.UtcNow.Ticks;
-            long last = Interlocked.Read(ref _lastTimingLogTicks);
-            if (last != 0 && (now - last) / TimeSpan.TicksPerSecond < 10) return;
-            if (Interlocked.CompareExchange(ref _lastTimingLogTicks, now, last) != last) return;
+            bool slow = elapsedMs >= 50;
+            if (!slow)
+            {
+                if (camID < 0 || camID >= LastTimingLogTicks.Length) return;
+                long now = DateTime.UtcNow.Ticks;
+                long last = Interlocked.Read(ref LastTimingLogTicks[camID]);
+                if (last != 0 && (now - last) / TimeSpan.TicksPerSecond < 10) return;
+                if (Interlocked.CompareExchange(ref LastTimingLogTicks[camID], now, last) != last) return;
+            }
+
+            StitchDiag diag;
+            GetLastDiag(camID, out diag);
+            string detail = slow
+                ? "（指针=" + diag.PointerMs.ToString("0.00") + " 等待=" + diag.WaitMs.ToString("0.00") +
+                  " 拷贝=" + diag.CopyMs.ToString("0.00") + " 导出=" + diag.ExportMs.ToString("0.00") +
+                  (string.IsNullOrEmpty(diag.Reason) ? "" : "，原因=" + diag.Reason) + "）"
+                : "";
             AppLog.Debug("两帧拼图耗时：相机=" + camID + "，路径=" + (pooled ? "池" : "回退") +
-                "，耗时=" + elapsedMs.ToString("0.00") + "ms");
+                "，耗时=" + elapsedMs.ToString("0.00") + "ms" + detail);
         }
 
         /// <summary>未投递的池图必须在这里归还；已投递则交给显示/存图管线，不补 Dispose。</summary>
@@ -174,41 +132,6 @@ namespace Frame_Core.业务参数类
             if (image == null || delivered) return;
             try { image.DisposeEx(); }
             catch { }
-        }
-
-        public void Dispose()
-        {
-            lock (_sync)
-            {
-                if (_disposed) return;
-                _disposed = true;
-                _retired = true;
-
-                int leased = LeaseCountLocked();
-                if (leased > 0)
-                {
-                    // 退休池不会再被 TryStitch 检查：只有超过租约阈值的块才是异常，
-                    // 正常在途保存（DisposeQueue 还会保留最新一张）用 Debug 记录，避免每次换卷刷 Error。
-                    DateTime now = DateTime.UtcNow;
-                    int stale = 0;
-                    if (_blocks != null)
-                    {
-                        for (int i = 0; i < _blocks.Length; i++)
-                        {
-                            Block block = _blocks[i];
-                            if (block != null && block.Leased && (now - block.LeasedSince).TotalMilliseconds > LeaseTimeoutMs) stale++;
-                        }
-                    }
-                    string message = "两帧拼图池退休时仍有 " + leased + " 个租约未归还：相机=" + _camID +
-                        "，块数=" + (_blocks == null ? 0 : _blocks.Length) + "；等待显示/存图管线释放。";
-                    if (stale > 0) AppLog.Error(message);
-                    else AppLog.Debug(message);
-                }
-                else
-                {
-                    FreeBlocksLocked();
-                }
-            }
         }
 
         private static void OnImageReleased(IntPtr pixelPointer)
@@ -221,179 +144,16 @@ namespace Frame_Core.业务参数类
                     return;
                 }
 
-                TwoFrameStitchPool pool;
-                if (Owners.TryGetValue(pixelPointer, out pool))
+                LeaseOwner owner;
+                if (Owners.TryGetValue(pixelPointer, out owner))
                 {
-                    pool.ReleasePointer(pixelPointer);
+                    owner.Pool.Release(owner);
                 }
             }
             catch
             {
                 // 回调线程不能把异常抛回 HALCON。
             }
-        }
-
-        private void ReleasePointer(IntPtr pixelPointer)
-        {
-            lock (_sync)
-            {
-                if (_blocks == null) return;
-                for (int i = 0; i < _blocks.Length; i++)
-                {
-                    Block block = _blocks[i];
-                    if (block.Buffer != pixelPointer) continue;
-                    block.Leased = false;
-                    block.LeasedSince = DateTime.MinValue;
-                    if (_retired && !HasLeasesLocked()) FreeBlocksLocked();
-                    return;
-                }
-            }
-        }
-
-        private void ReleaseBlock(Block block)
-        {
-            lock (_sync)
-            {
-                if (block == null) return;
-                block.Leased = false;
-                block.LeasedSince = DateTime.MinValue;
-                if (_retired && !HasLeasesLocked()) FreeBlocksLocked();
-            }
-        }
-
-        private bool BuildLocked(int count, int width, int capacityHeight)
-        {
-            if (!EnsureClearProc()) return false;
-
-            FreeBlocksLocked();
-
-            long bytes = checked((long)width * capacityHeight);
-            Block[] blocks = new Block[count];
-            int built = 0;
-            try
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    IntPtr buffer = Marshal.AllocHGlobal(new IntPtr(bytes));
-                    // 预触碰整块页，避免首片拼图触发大量缺页尖峰。
-                    for (long offset = 0; offset < bytes; offset += 4096)
-                    {
-                        Marshal.WriteByte(new IntPtr(buffer.ToInt64() + offset), 0);
-                    }
-
-                    Block block = new Block
-                    {
-                        Buffer = buffer,
-                        Size = bytes,
-                        Width = width,
-                        CapacityHeight = capacityHeight
-                    };
-                    Owners[buffer] = this;
-                    blocks[i] = block;
-                    built++;
-                }
-
-                _blocks = blocks;
-                AppLog.Info("两帧拼图池就绪：相机=" + _camID + "，块数=" + count + "，宽=" + width +
-                    "，预留高=" + capacityHeight + "，单块=" + (bytes / 1048576.0).ToString("0.0") + "MB");
-                return true;
-            }
-            catch (OutOfMemoryException)
-            {
-                FreeBuiltBlocks(blocks, built);
-                _blocks = null;
-                _disabled = true;
-                AppLog.Error("两帧拼图池分配失败(OOM)：相机=" + _camID + "，块数=" + count +
-                    "，单块=" + (bytes / 1048576.0).ToString("0.0") + "MB");
-                throw;
-            }
-            catch (Exception ex)
-            {
-                FreeBuiltBlocks(blocks, built);
-                _blocks = null;
-                _disabled = true;
-                AppLog.Error("两帧拼图池分配失败：相机=" + _camID + "，块数=" + count +
-                    "，单块=" + (bytes / 1048576.0).ToString("0.0") + "MB，" + ex);
-                return false;
-            }
-        }
-
-        private static void FreeBuiltBlocks(Block[] blocks, int built)
-        {
-            for (int i = 0; i < built; i++)
-            {
-                Block block = blocks[i];
-                if (block == null || block.Buffer == IntPtr.Zero) continue;
-                TwoFrameStitchPool ignored;
-                Owners.TryRemove(block.Buffer, out ignored);
-                Marshal.FreeHGlobal(block.Buffer);
-                block.Buffer = IntPtr.Zero;
-            }
-        }
-
-        private void FreeBlocksLocked()
-        {
-            if (_blocks == null) return;
-            // 只允许在无租约时调用，避免提前释放仍在使用的图。
-            if (HasLeasesLocked())
-            {
-                AppLog.Error("两帧拼图池尝试释放仍有租约的块：相机=" + _camID);
-                return;
-            }
-
-            for (int i = 0; i < _blocks.Length; i++)
-            {
-                Block block = _blocks[i];
-                if (block == null || block.Buffer == IntPtr.Zero) continue;
-                TwoFrameStitchPool ignored;
-                Owners.TryRemove(block.Buffer, out ignored);
-                Marshal.FreeHGlobal(block.Buffer);
-                block.Buffer = IntPtr.Zero;
-            }
-            _blocks = null;
-        }
-
-        private bool HasLeasesLocked()
-        {
-            return LeaseCountLocked() > 0;
-        }
-
-        private int LeaseCountLocked()
-        {
-            if (_blocks == null) return 0;
-            int count = 0;
-            for (int i = 0; i < _blocks.Length; i++)
-            {
-                if (_blocks[i] != null && _blocks[i].Leased) count++;
-            }
-            return count;
-        }
-
-        private void CheckLeaseTimeoutsLocked()
-        {
-            if (_blocks == null) return;
-            DateTime now = DateTime.UtcNow;
-            for (int i = 0; i < _blocks.Length; i++)
-            {
-                Block block = _blocks[i];
-                if (block == null || !block.Leased) continue;
-                double age = (now - block.LeasedSince).TotalMilliseconds;
-                if (age <= LeaseTimeoutMs) continue;
-
-                if ((now - _lastLeaseTimeoutLog).TotalMilliseconds < WarnIntervalMs) return;
-                _lastLeaseTimeoutLog = now;
-                AppLog.Error("两帧拼图租约超时：相机=" + _camID + "，块=" + i + "，地址=" + block.Buffer +
-                    "，年龄=" + age.ToString("0") + "ms；检查显示/存图队列或工艺编辑页是否长期持图。");
-                return;
-            }
-        }
-
-        private void WarnRateLimited(string reason)
-        {
-            DateTime now = DateTime.UtcNow;
-            if ((now - _lastWarnTime).TotalMilliseconds < WarnIntervalMs) return;
-            _lastWarnTime = now;
-            AppLog.Debug("两帧拼图回退旧路径：相机=" + _camID + "，原因=" + reason);
         }
 
         private static bool EnsureClearProc()
@@ -413,7 +173,7 @@ namespace Frame_Core.业务参数类
                 catch (Exception ex)
                 {
                     _probeState = -1;
-                    _disabled = true;
+                    _clearProcDisabled = true;
                     AppLog.Error("两帧拼图 ClearProc 探针创建失败，禁用拼图池：" + ex.Message);
                     return false;
                 }
@@ -430,7 +190,7 @@ namespace Frame_Core.业务参数类
                 if (Volatile.Read(ref _probeState) != 1)
                 {
                     _probeState = -1;
-                    _disabled = true;
+                    _clearProcDisabled = true;
                     AppLog.Error("两帧拼图 ClearProc 未在 500ms 内回调，禁用拼图池。");
                     return false;
                 }
@@ -477,6 +237,341 @@ namespace Frame_Core.业务参数类
             if (count < 0) return 0;
             if (count > MaxPoolCount) return MaxPoolCount;
             return count;
+        }
+
+        private sealed class LeaseOwner
+        {
+            public CameraPool Pool;
+            public Generation Generation;
+            public Block Block;
+        }
+
+        private sealed class Block
+        {
+            public IntPtr Buffer;
+            public long Size;
+            public int Width;
+            public int CapacityHeight;
+            public bool Leased;
+            public DateTime LeasedSince;
+            public Generation Generation;
+        }
+
+        private sealed class Generation
+        {
+            public Block[] Blocks;
+            public int Width;
+            public int CapacityHeight;
+            public bool Retired;
+            public bool Primary;
+            public int LeaseCount;
+        }
+
+        /// <summary>
+        /// 单相机池：持久存在；尺寸/块数变化用“新一代 + 退休旧代”替换，不要求旧代零租约。
+        /// </summary>
+        private sealed class CameraPool
+        {
+            private readonly object _sync = new object();
+            private readonly int _camID;
+            private readonly List<Generation> _generations = new List<Generation>();
+            private Generation _primary;
+            private Generation _overflow;
+            private bool _disabled;
+            private DateTime _lastLeaseTimeoutLog = DateTime.MinValue;
+
+            public CameraPool(int camID)
+            {
+                _camID = camID;
+            }
+
+            public HObject TryStitch(HObject top, HObject bottom)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                if (_disabled) return Fail(t0, t0, "相机池已禁用");
+
+                IntPtr topPtr, bottomPtr;
+                int width, topHeight, bottomWidth, bottomHeight;
+                if (!TryGetBytePointer(top, out topPtr, out width, out topHeight)) return Fail(t0, t0, "取指针失败");
+                if (!TryGetBytePointer(bottom, out bottomPtr, out bottomWidth, out bottomHeight)) return Fail(t0, t0, "取指针失败");
+                long tPointer = Stopwatch.GetTimestamp();
+                if (bottomWidth != width) return Fail(t0, tPointer, "宽度不一致");
+
+                int totalHeight = topHeight + bottomHeight;
+                if (totalHeight <= 0) return Fail(t0, tPointer, "高度无效");
+
+                int wantCount = ClampCount(Service_Camera.GetCam_StitchPoolCount(_camID));
+                if (wantCount <= 0)
+                {
+                    RetireAll();
+                    return Fail(t0, tPointer, "配置关闭");
+                }
+
+                if (!EnsureClearProc()) return Fail(t0, tPointer, "ClearProc不可用");
+
+                int capH = Math.Max(totalHeight, 2 * Math.Max(topHeight, bottomHeight) + HeightMarginRows);
+                Block block = null;
+                lock (_sync)
+                {
+                    // 判据看“本对总高是否装得下”，不要拿带余量的 capH 去比旧代容量；
+                    // 否则帧高只要比首对大一点就会无谓换代。
+                    if (_primary == null || _primary.Width != width || totalHeight > _primary.CapacityHeight ||
+                        _primary.Blocks.Length != wantCount)
+                    {
+                        // 块数变化但尺寸没变时沿用旧代容量，避免把池子缩小。
+                        int newCapH = capH;
+                        if (_primary != null && _primary.Width == width && _primary.CapacityHeight > newCapH)
+                        {
+                            newCapH = _primary.CapacityHeight;
+                        }
+                        Generation gen = AllocateGeneration(wantCount, width, newCapH, true);
+                        if (gen == null) return Fail(t0, tPointer, "建池失败");
+
+                        Generation oldPrimary = _primary;
+                        _primary = gen;
+                        _generations.Add(gen);
+                        if (oldPrimary != null) RetireLocked(oldPrimary);
+                        if (_overflow != null)
+                        {
+                            RetireLocked(_overflow);
+                            _overflow = null;
+                        }
+                        AppLog.Info("两帧拼图代际切换：相机=" + _camID + "，块数=" + gen.Blocks.Length +
+                            "，宽=" + gen.Width + "，预留高=" + gen.CapacityHeight +
+                            "，单块=" + (gen.Blocks[0].Size / 1048576.0).ToString("0.0") + "MB" +
+                            (oldPrimary == null ? "" : "；旧代租约=" + oldPrimary.LeaseCount));
+                    }
+
+                    block = TakeFreeLocked(_primary);
+                    if (block == null)
+                    {
+                        if (_overflow == null)
+                        {
+                            _overflow = AllocateGeneration(OverflowBlocks, _primary.Width, _primary.CapacityHeight, false);
+                            if (_overflow != null)
+                            {
+                                _generations.Add(_overflow);
+                                AppLog.Info("两帧拼图溢出层就绪：相机=" + _camID + "，块数=" + OverflowBlocks +
+                                    "，宽=" + _overflow.Width + "，预留高=" + _overflow.CapacityHeight);
+                            }
+                        }
+                        if (_overflow != null) block = TakeFreeLocked(_overflow);
+                    }
+                    if (block == null) return Fail(t0, tPointer, "主池和溢出层均满");
+                    CheckLeaseTimeoutsLocked();
+                }
+
+                long tWait = Stopwatch.GetTimestamp();
+                long tCopy = tWait;
+                HObject image = null;
+                try
+                {
+                    unsafe
+                    {
+                        byte* destination = (byte*)block.Buffer.ToPointer();
+                        Buffer.MemoryCopy(topPtr.ToPointer(), destination, block.Size, (long)width * topHeight);
+                        Buffer.MemoryCopy(bottomPtr.ToPointer(), destination + (long)topHeight * width,
+                            block.Size - (long)topHeight * width, (long)width * bottomHeight);
+                    }
+                    tCopy = Stopwatch.GetTimestamp();
+                    // 只引用 validHeight 行；height 用实际总高，不用预留高度。
+                    HOperatorSet.GenImage1Extern(out image, "byte", width, totalHeight, block.Buffer, new HTuple(ClearProcPointer));
+                    long tExport = Stopwatch.GetTimestamp();
+                    SetDiag(_camID, t0, tPointer, tWait, tCopy, tExport, true, null);
+                    return image;
+                }
+                catch (OutOfMemoryException)
+                {
+                    SetDiag(_camID, t0, tPointer, tWait, tCopy, Stopwatch.GetTimestamp(), false, "导出OOM");
+                    ReleaseBlock(block);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    SetDiag(_camID, t0, tPointer, tWait, tCopy, Stopwatch.GetTimestamp(), false, "导出失败");
+                    ReleaseBlock(block);
+                    AppLog.Error("两帧拼图导出失败：相机=" + _camID + "，块=" + block.Buffer + "，" + ex);
+                    return null;
+                }
+            }
+
+            public void Release(LeaseOwner owner)
+            {
+                if (owner == null) return;
+                ReleaseBlock(owner.Block);
+            }
+
+            private HObject Fail(long t0, long tPointer, string reason)
+            {
+                SetDiag(_camID, t0, tPointer, tPointer, tPointer, tPointer, false, reason);
+                return null;
+            }
+
+            private Block TakeFreeLocked(Generation gen)
+            {
+                if (gen == null) return null;
+                for (int i = 0; i < gen.Blocks.Length; i++)
+                {
+                    Block block = gen.Blocks[i];
+                    if (block.Leased) continue;
+                    block.Leased = true;
+                    block.LeasedSince = DateTime.UtcNow;
+                    gen.LeaseCount++;
+                    return block;
+                }
+                return null;
+            }
+
+            private Generation AllocateGeneration(int count, int width, int capacityHeight, bool primary)
+            {
+                long bytes = checked((long)width * capacityHeight);
+                Generation gen = new Generation
+                {
+                    Blocks = new Block[count],
+                    Width = width,
+                    CapacityHeight = capacityHeight,
+                    Primary = primary,
+                    LeaseCount = 0,
+                    Retired = false
+                };
+
+                int built = 0;
+                try
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        IntPtr buffer = Marshal.AllocHGlobal(new IntPtr(bytes));
+                        // 预触碰整块页，避免首片拼图触发大量缺页尖峰。
+                        for (long offset = 0; offset < bytes; offset += 4096)
+                        {
+                            Marshal.WriteByte(new IntPtr(buffer.ToInt64() + offset), 0);
+                        }
+
+                        Block block = new Block
+                        {
+                            Buffer = buffer,
+                            Size = bytes,
+                            Width = width,
+                            CapacityHeight = capacityHeight,
+                            Generation = gen
+                        };
+                        gen.Blocks[i] = block;
+                        Owners[buffer] = new LeaseOwner { Pool = this, Generation = gen, Block = block };
+                        built++;
+                    }
+                    return gen;
+                }
+                catch (OutOfMemoryException)
+                {
+                    FreePartial(gen, built);
+                    _disabled = true;
+                    AppLog.Error("两帧拼图池分配失败(OOM)：相机=" + _camID + "，块数=" + count +
+                        "，单块=" + (bytes / 1048576.0).ToString("0.0") + "MB");
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    FreePartial(gen, built);
+                    AppLog.Error("两帧拼图池分配失败：相机=" + _camID + "，块数=" + count +
+                        "，单块=" + (bytes / 1048576.0).ToString("0.0") + "MB，" + ex);
+                    return null;
+                }
+            }
+
+            private static void FreePartial(Generation gen, int built)
+            {
+                for (int i = 0; i < built; i++)
+                {
+                    Block block = gen.Blocks[i];
+                    if (block == null || block.Buffer == IntPtr.Zero) continue;
+                    LeaseOwner ignored;
+                    Owners.TryRemove(block.Buffer, out ignored);
+                    Marshal.FreeHGlobal(block.Buffer);
+                    block.Buffer = IntPtr.Zero;
+                    block.Leased = false;
+                }
+            }
+
+            private void RetireLocked(Generation gen)
+            {
+                if (gen == null) return;
+                gen.Retired = true;
+                if (gen.LeaseCount == 0) FreeGenerationLocked(gen);
+            }
+
+            private void RetireAll()
+            {
+                lock (_sync)
+                {
+                    if (_primary != null)
+                    {
+                        RetireLocked(_primary);
+                        _primary = null;
+                    }
+                    if (_overflow != null)
+                    {
+                        RetireLocked(_overflow);
+                        _overflow = null;
+                    }
+                }
+            }
+
+            private void ReleaseBlock(Block block)
+            {
+                if (block == null) return;
+                lock (_sync)
+                {
+                    if (!block.Leased) return;
+                    block.Leased = false;
+                    block.LeasedSince = DateTime.MinValue;
+                    Generation gen = block.Generation;
+                    if (gen != null)
+                    {
+                        gen.LeaseCount--;
+                        if (gen.LeaseCount < 0) gen.LeaseCount = 0;
+                        if (gen.Retired && gen.LeaseCount == 0) FreeGenerationLocked(gen);
+                    }
+                }
+            }
+
+            private void FreeGenerationLocked(Generation gen)
+            {
+                if (gen == null || gen.Blocks == null) return;
+                for (int i = 0; i < gen.Blocks.Length; i++)
+                {
+                    Block block = gen.Blocks[i];
+                    if (block == null || block.Buffer == IntPtr.Zero) continue;
+                    LeaseOwner ignored;
+                    Owners.TryRemove(block.Buffer, out ignored);
+                    Marshal.FreeHGlobal(block.Buffer);
+                    block.Buffer = IntPtr.Zero;
+                    block.Leased = false;
+                }
+                _generations.Remove(gen);
+            }
+
+            private void CheckLeaseTimeoutsLocked()
+            {
+                DateTime now = DateTime.UtcNow;
+                for (int g = 0; g < _generations.Count; g++)
+                {
+                    Generation gen = _generations[g];
+                    if (gen == null || gen.Blocks == null) continue;
+                    for (int i = 0; i < gen.Blocks.Length; i++)
+                    {
+                        Block block = gen.Blocks[i];
+                        if (block == null || !block.Leased) continue;
+                        double age = (now - block.LeasedSince).TotalMilliseconds;
+                        if (age <= LeaseTimeoutMs) continue;
+
+                        if ((now - _lastLeaseTimeoutLog).TotalMilliseconds < WarnIntervalMs) return;
+                        _lastLeaseTimeoutLog = now;
+                        AppLog.Error("两帧拼图租约超时：相机=" + _camID + "，块=" + i + "，地址=" + block.Buffer +
+                            "，年龄=" + age.ToString("0") + "ms；检查显示/存图队列或工艺编辑页是否长期持图。");
+                        return;
+                    }
+                }
+            }
         }
     }
 }
