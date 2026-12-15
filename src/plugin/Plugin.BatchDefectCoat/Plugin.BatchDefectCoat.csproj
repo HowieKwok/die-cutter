@@ -80,6 +80,7 @@
     <Reference Include="System.Data" />
     <Reference Include="System.Data.DataSetExtensions" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xaml" />
@@ -97,16 +98,24 @@
     <Compile Include="Core\Detection\IDefectDetector.cs" />
     <Compile Include="Core\Pipeline\DefectDetectPipeline.cs" />
     <Compile Include="Models\BatchDefectCoatObj.cs" />
+    <Compile Include="Models\BatchImageItem.cs" />
+    <Compile Include="Models\BatchRecordRow.cs" />
+    <Compile Include="Models\BatchExportData.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Services\DefaultConfigPathService.cs" />
+    <Compile Include="Services\ConfigHotReloadWatcher.cs" />
+    <Compile Include="Services\BatchExcelExporter.cs" />
+    <Compile Include="Services\BatchExportSettingsService.cs" />
+    <Compile Include="Services\FolderParamsService.cs" />
     <Compile Include="Services\HalconMouseInfoArgs.cs" />
     <Compile Include="Services\HalconPreviewAdapter.cs" />
     <Compile Include="Services\HalconViewRoiAdapter.cs" />
+    <Compile Include="Services\ModernFolderPicker.cs" />
     <Compile Include="ViewModels\BindableBase.cs" />
     <Compile Include="ViewModels\CoatPartitionParamViewModel.cs" />
     <Compile Include="ViewModels\CoatRoiParamViewModel.cs" />
     <Compile Include="ViewModels\BatchDefectCoatViewModel.cs" />
-    <Compile Include="ViewModels\PartitionDirectionOption.cs" />
+    <Compile Include="ViewModels\BatchDefectCoatViewModel.Batch.cs" />
     <Compile Include="ViewModels\RelayCommand.cs" />
     <Compile Include="Views\ClassifyResultWindow.xaml.cs">
       <DependentUpon>ClassifyResultWindow.xaml</DependentUpon>

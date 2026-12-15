@@ -49,6 +49,12 @@ namespace Plugin.BatchDefectCoat.Services
         /// <summary>释放标记，防止重复退订事件。</summary>
         private bool disposed;
 
+        /// <summary>批量或后台检测占用期间暂停交互式 HALCON 查询，避免与后台管线并发访问同一 HObject。</summary>
+        private bool interactionSuspended;
+
+        /// <summary>后台执行期间暂停叠加层重绘，防止访问正在被释放或重建的结果 Region。</summary>
+        private bool redrawSuspended;
+
         /// <summary>
         /// 创建主图窗口适配器并启用 ViewROI 操作。
         /// 构造时只创建控制器和事件绑定，不读取图像，也不改变业务参数。
@@ -75,6 +81,22 @@ namespace Plugin.BatchDefectCoat.Services
 
         /// <summary>暴露底层 HALCON 控件，供极少数外层需要访问控件对象的场景使用。</summary>
         public HWindowControl Window => window;
+
+        /// <summary>设置交互暂停状态：暂停时关闭 ViewROI 拖拽并忽略鼠标/ROI 的 HALCON 查询。</summary>
+        public void SetInteractionSuspended(bool suspended)
+        {
+            if (disposed || interactionSuspended == suspended) return;
+            interactionSuspended = suspended;
+            session.SetRoiOperate(!suspended);
+        }
+
+        /// <summary>后台检测执行期间暂停叠加层重绘，执行完成后恢复并主动刷新一次。</summary>
+        public void SetRedrawSuspended(bool suspended)
+        {
+            if (disposed || redrawSuspended == suspended) return;
+            redrawSuspended = suspended;
+            if (!suspended) Repaint();
+        }
 
         /// <summary>
         /// 根据参数刷新主图和当前 ViewROI。
@@ -269,6 +291,7 @@ namespace Plugin.BatchDefectCoat.Services
         /// </summary>
         private void OnRoiChanged(int value)
         {
+            if (disposed || interactionSuspended) return;
             if (HasObject(image))
             {
                 HOperatorSet.GenEmptyObj(out HObject tempRegion);
@@ -292,6 +315,7 @@ namespace Plugin.BatchDefectCoat.Services
         /// <summary>ViewROI 重绘后补画检测 ROI、屏蔽 ROI 和结果 Region。</summary>
         private void OnRedraw()
         {
+            if (disposed || redrawSuspended) return;
             try
             {
                 if (HasObject(roiRegion))
@@ -321,6 +345,7 @@ namespace Plugin.BatchDefectCoat.Services
         /// <summary>鼠标移动时输出坐标、灰度和当前 ROI 灰度均值。</summary>
         private void OnMouseMove(object sender, HMouseEventArgs e)
         {
+            if (disposed || interactionSuspended) return;
             MouseMoved?.Invoke(new HalconMouseInfoArgs
             {
                 Row = e.Y,

@@ -10,6 +10,7 @@ using System.ComponentModel;
 using System.ComponentModel.Composition;
 using System.Diagnostics;
 using System.IO;
+using System.Xml.Serialization;
 using Frame_Core.pluginParams;
 
 namespace Plugin.BatchDefectCoat.Models
@@ -346,6 +347,41 @@ namespace Plugin.BatchDefectCoat.Models
             ParamsDefectCoat loaded = new ParamsDefectCoat();
             loaded.Load<ParamsDefectCoat>(filePath);
             return loaded;
+        }
+
+        /// <summary>
+        /// 热加载专用只读入口：反序列化失败或文件不存在时只返回失败，不调用基类 Load 的自动回写默认参数，
+        /// 避免把编辑器正在保存的半写文件覆盖成默认参数。
+        /// </summary>
+        public static bool TryLoadParamsFile(string xmlFile, out ParamsDefectCoat loaded, out string error)
+        {
+            loaded = null;
+            error = string.Empty;
+            try
+            {
+                if (string.IsNullOrWhiteSpace(xmlFile) || !File.Exists(xmlFile))
+                {
+                    error = "参数文件不存在";
+                    return false;
+                }
+                using (FileStream stream = new FileStream(xmlFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    XmlSerializer serializer = new XmlSerializer(typeof(ParamsDefectCoat));
+                    loaded = serializer.Deserialize(stream) as ParamsDefectCoat;
+                }
+                if (loaded == null)
+                {
+                    error = "参数文件内容为空";
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                loaded = null;
+                error = ex.Message;
+                return false;
+            }
         }
 
         /// <summary>

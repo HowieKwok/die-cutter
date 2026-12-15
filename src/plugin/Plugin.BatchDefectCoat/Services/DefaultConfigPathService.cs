@@ -98,5 +98,28 @@ namespace Plugin.BatchDefectCoat.Services
         {
             return PathPortability.ToPortable(path);
         }
+
+        /// <summary>
+        /// 规范化主参数基路径。框架在 filePath 后自动追加 .xml，
+        /// 先去掉用户选择文件时带的 .xml 后缀，避免保存成 xxx.xml.xml。
+        /// </summary>
+        public static string NormalizeParamsBasePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            string trimmed = path.Trim();
+            if (trimmed.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                trimmed = trimmed.Substring(0, trimmed.Length - 4);
+            return trimmed;
+        }
+
+        /// <summary>把主参数基路径或完整路径解析为实际 XML 文件路径。</summary>
+        public static string ResolveParamsXmlFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            string trimmed = path.Trim();
+            if (trimmed.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                return trimmed;
+            return trimmed + ".xml";
+        }
     }
 }

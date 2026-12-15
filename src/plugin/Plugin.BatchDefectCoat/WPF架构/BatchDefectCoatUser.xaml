@@ -14,6 +14,7 @@
         <SolidColorBrush x:Key="LineCyan" Color="{DynamicResource Accent.Primary.Color}"/>
         <SolidColorBrush x:Key="LinePink" Color="{DynamicResource Accent.Secondary.Color}"/>
         <SolidColorBrush x:Key="InputBg" Color="{DynamicResource Surface.PanelDeep.Color}"/>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
 
         <Style TargetType="DataGrid">
             <Setter Property="Background" Value="{DynamicResource Surface.PanelDeep}"/>
@@ -46,25 +47,56 @@
             <ColumnDefinition Width="0.82*" MinWidth="450"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
-            <RowDefinition Height="54"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="118"/>
         </Grid.RowDefinitions>
 
-        <Border Grid.ColumnSpan="3" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineCyan}" BorderThickness="1" CornerRadius="6" Padding="12,8">
-            <DockPanel LastChildFill="False">
-                <TextBlock DockPanel.Dock="Left" Text="批量缺陷检测工具" FontWeight="Bold"/>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="加载图像" Command="{Binding LoadImageCommand}"/>
-                    <Button Content="图像适应" Click="OnFitImageClick"/>
-                    <Button Content="绘制ROI" Command="{Binding DrawRoiCommand}"/>
-                    <Button Content="执行检测" Command="{Binding DetectCommand}"/>
-                    <Button Content="分类规则设置" Command="{Binding ShowRuleSettingsCommand}"/>
-                    <Button Content="Show分类结果" Command="{Binding ShowClassifyCommand}"/>
-                    <Button Content="保存参数" Command="{Binding SaveParamsCommand}"/>
-                    <Button Content="读取参数" Command="{Binding LoadParamsCommand}"/>
+        <Border Grid.ColumnSpan="3" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineCyan}" BorderThickness="1" CornerRadius="6" Padding="12,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock Text="批量缺陷检测工具" FontWeight="Bold"/>
+                    <TextBlock Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding FolderPath}">
+                        <Run Text="文件夹："/><Run Text="{Binding FolderPath, Mode=OneWay}"/><Run Text="   图像数量："/><Run Text="{Binding FolderImageCount, Mode=OneWay}"/>
+                    </TextBlock>
+                    <TextBlock Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentImagePath}">
+                        <Run Text="图像："/><Run Text="{Binding CurrentImageDisplayPath, Mode=OneWay}"/>
+                    </TextBlock>
                 </StackPanel>
-            </DockPanel>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" IsEnabled="{Binding IsUiEditable}">
+                        <Button Content="加载图像" Command="{Binding LoadImageCommand}"/>
+                        <Button Content="图像适应" Click="OnFitImageClick"/>
+                        <Button Content="绘制ROI" Command="{Binding DrawRoiCommand}"/>
+                        <Button Content="执行" Command="{Binding DetectCommand}"/>
+                        <Button Content="分类规则设置" Command="{Binding ShowRuleSettingsCommand}"/>
+                        <Button Content="Show分类结果" Command="{Binding ShowClassifyCommand}"/>
+                        <Button Content="保存参数" Command="{Binding SaveParamsCommand}"/>
+                        <Button Content="读取参数" Command="{Binding LoadParamsCommand}"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                        <Button Content="加载文件夹" Command="{Binding LoadFolderCommand}" Margin="0,0,6,0"/>
+                        <Button Content="上一张" Command="{Binding PrevImageCommand}" Margin="0,0,6,0"/>
+                        <Button Content="下一张" Command="{Binding NextImageCommand}" Margin="0,0,6,0"/>
+                        <Button Content="{Binding BatchButtonText}" Command="{Binding BatchRunCommand}" MinWidth="86"/>
+                        <Button x:Name="BatchMenuButton" Content="▼" Click="OnBatchMenuClick" Visibility="{Binding IsBatchActive, Converter={StaticResource BoolToVis}}" MinWidth="28" Margin="2,0,6,0"/>
+                        <Popup x:Name="BatchActionPopup" PlacementTarget="{Binding ElementName=BatchMenuButton}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+                            <Border Background="{StaticResource PanelBg2}" BorderBrush="{StaticResource LineCyan}" BorderThickness="1" CornerRadius="4" Padding="4">
+                                <StackPanel>
+                                    <Button Content="{Binding BatchPauseActionText}" Click="OnBatchPauseClick" MinWidth="88" Margin="0,0,0,4"/>
+                                    <Button Content="结束" Click="OnBatchStopClick" MinWidth="88"/>
+                                </StackPanel>
+                            </Border>
+                        </Popup>
+                        <TextBlock Text="间隔(ms)" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                        <ctrl:NumericBox Width="96" VerticalAlignment="Center" Margin="0" Value="{Binding BatchIntervalMs, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="10" Maximum="5000" Increment="10" DecimalPlaces="0"/>
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
         </Border>
 
         <Grid Grid.Row="1" Grid.Column="0">
@@ -199,8 +231,8 @@
                 </Grid.RowDefinitions>
                 <TextBlock Text="缺陷检测参数与输出" FontWeight="Bold" Margin="0,0,0,10"/>
                 <TabControl Grid.Row="1">
-                    <TabItem Header="基础参数">
-                        <Border Background="{StaticResource PanelBg2}" Padding="10">
+                    <TabItem Header="基础参数" IsEnabled="{Binding IsUiEditable}">
+                        <Border Background="{StaticResource PanelBg2}" Padding="10" IsEnabled="{Binding IsUiEditable}">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
                                     <GroupBox Header="分类入口" Style="{StaticResource GroupBoxStyle}">
@@ -247,8 +279,8 @@
                         </Border>
                     </TabItem>
 
-                    <TabItem Header="ROI设置">
-                        <Border Background="{StaticResource PanelBg2}" Padding="10">
+                    <TabItem Header="ROI设置" IsEnabled="{Binding IsUiEditable}">
+                        <Border Background="{StaticResource PanelBg2}" Padding="10" IsEnabled="{Binding IsUiEditable}">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
                                     <GroupBox Header="检测区域与编辑对象" Style="{StaticResource GroupBoxStyle}">
@@ -331,8 +363,8 @@
                         </Border>
                     </TabItem>
 
-                    <TabItem Header="过滤条件">
-                        <ScrollViewer  VerticalScrollBarVisibility="Auto">
+                    <TabItem Header="过滤条件" IsEnabled="{Binding IsUiEditable}">
+                        <ScrollViewer  VerticalScrollBarVisibility="Auto" IsEnabled="{Binding IsUiEditable}">
                             <Border Background="{StaticResource PanelBg2}" Padding="10">
                                 <DockPanel LastChildFill="True">
                                     <StackPanel DockPanel.Dock="Top">
@@ -369,7 +401,10 @@
                                         </GroupBox>
                                         <UniformGrid Columns="4">
                                             <TextBlock Text="分段方向"/>
-                                            <ComboBox ItemsSource="{Binding PartitionDirections}" DisplayMemberPath="DisplayName" SelectedValuePath="Value" SelectedValue="{Binding Params.PartitionDirection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                            <ComboBox SelectedValue="{Binding PartitionDirection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" SelectedValuePath="Tag">
+                                                <ComboBoxItem Content="长向分段" Tag="{x:Static localModelsComm:PartitionSplitDirection.LongSide}"/>
+                                                <ComboBoxItem Content="宽向分段" Tag="{x:Static localModelsComm:PartitionSplitDirection.WideSide}"/>
+                                            </ComboBox>
                                             <TextBlock Text="分区数"/>
                                             <ctrl:NumericBox Value="{Binding Params.PartitionCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="1" Maximum="50" Increment="1" DecimalPlaces="0"/>
                                             <TextBlock Text="长度输入单位"/>
@@ -433,8 +468,8 @@
                         
                     </TabItem>
 
-                    <TabItem Header="输出结果">
-                        <Border Background="{StaticResource PanelBg2}" Padding="10">
+                    <TabItem Header="输出结果" IsEnabled="{Binding IsUiEditable}">
+                        <Border Background="{StaticResource PanelBg2}" Padding="10" IsEnabled="{Binding IsUiEditable}">
                             <DataGrid ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedResult, Mode=TwoWay}" AutoGenerateColumns="False">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="42"/>
@@ -453,8 +488,8 @@
                         </Border>
                     </TabItem>
 
-                    <TabItem Header="特征输出">
-                        <Border Background="{StaticResource PanelBg2}" Padding="10">
+                    <TabItem Header="特征输出" IsEnabled="{Binding IsUiEditable}">
+                        <Border Background="{StaticResource PanelBg2}" Padding="10" IsEnabled="{Binding IsUiEditable}">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="42"/>
@@ -517,6 +552,50 @@
                                         </DataGrid>
                                     </Grid>
                                 </GroupBox>
+                            </Grid>
+                        </Border>
+                    </TabItem>
+
+                    <TabItem Header="批量记录">
+                        <Border Background="{StaticResource PanelBg2}" Padding="10">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding BatchRecordSummaryText}" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="12,0,12,0">
+                                        <TextBlock Text="保存路径" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBox Width="260" VerticalAlignment="Center" IsEnabled="{Binding IsUiEditable}" ToolTip="{Binding BatchExportPath}" Text="{Binding BatchExportPath, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"/>
+                                        <CheckBox Content="导出阈值区域(蓝/黄)" IsChecked="{Binding ExportThresholdRegions, Mode=TwoWay}" IsEnabled="{Binding IsUiEditable}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Content="选择" Command="{Binding SelectBatchExportPathCommand}" MinWidth="58" Margin="0,0,6,0"/>
+                                    <Button Grid.Column="3" Content="清空" Command="{Binding ClearBatchRecordsCommand}" MinWidth="70"/>
+                                </Grid>
+                                <DataGrid Grid.Row="1" ItemsSource="{Binding ActiveBatchRecords}" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="索引" Binding="{Binding IndexText}" Width="50"/>
+                                        <DataGridTemplateColumn Header="图像" Width="170">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding FileName}" ToolTip="{Binding FullPath}"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="结果" Binding="{Binding Result}" Width="56"/>
+                                        <DataGridTextColumn Header="候选数" Binding="{Binding CandidateCount}" Width="66"/>
+                                        <DataGridTextColumn Header="分类摘要" Binding="{Binding ClassSummary}" Width="180"/>
+                                        <DataGridTextColumn Header="耗时(ms)" Binding="{Binding ElapsedMs}" Width="82"/>
+                                        <DataGridTextColumn Header="消息" Binding="{Binding Message}" Width="300"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
                             </Grid>
                         </Border>
                     </TabItem>

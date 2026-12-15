@@ -2,6 +2,7 @@ using DefectRuleClassifier.Core.Models;
 using Frame_Core;
 using HalconDotNet;
 using Plugin.BatchDefectCoat.Services;
+using Plugin.BatchDefectCoat.Models;
 using Plugin.BatchDefectCoat.ViewModels;
 using System.Windows;
 using System.Windows.Controls;
@@ -142,6 +143,29 @@ namespace Plugin.BatchDefectCoat.WPF架构
         }
 
        
+
+        /// <summary>批量执行下拉箭头点击：打开暂停/结束动作选择菜单。</summary>
+        private void OnBatchMenuClick(object sender, RoutedEventArgs e)
+        {
+            if (BatchActionPopup != null)
+                BatchActionPopup.IsOpen = !BatchActionPopup.IsOpen;
+        }
+
+        /// <summary>选择“暂停/继续”动作并关闭下拉菜单。</summary>
+        private void OnBatchPauseClick(object sender, RoutedEventArgs e)
+        {
+            vm?.SelectBatchAction(BatchAction.Pause);
+            if (BatchActionPopup != null)
+                BatchActionPopup.IsOpen = false;
+        }
+
+        /// <summary>选择“结束”动作并关闭下拉菜单。</summary>
+        private void OnBatchStopClick(object sender, RoutedEventArgs e)
+        {
+            vm?.SelectBatchAction(BatchAction.Stop);
+            if (BatchActionPopup != null)
+                BatchActionPopup.IsOpen = false;
+        }
 
         /// <summary>主图自适应显示按钮事件。</summary>
         private void OnFitImageClick(object sender, RoutedEventArgs e)

@@ -30,7 +30,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
     /// 主界面只负责参数绑定、ROI 同步、结果显示和宿主生命周期转发；
     /// 检测算法、分类调度和输出对象回写统一交给 BatchDefectCoatObj/DefectDetectPipeline。
     /// </summary>
-    public sealed class BatchDefectCoatViewModel : BindableBase, IPluginWpfView
+    public sealed partial class BatchDefectCoatViewModel : BindableBase, IPluginWpfView
     {
         /// <summary>当前页面绑定的插件对象。独立调试时默认创建；接入框架时由 BindPlugin 替换为宿主传入对象。</summary>
         private BatchDefectCoatObj plugin = new BatchDefectCoatObj();
@@ -95,11 +95,6 @@ namespace Plugin.BatchDefectCoat.ViewModels
             FeatureRows = new ObservableCollection<DefectFeatureSummaryRow>();
             FeatureDetailRows = new ObservableCollection<FeatureValueRow>();
             DebugLogs = new ObservableCollection<string>();
-            PartitionDirections = new ObservableCollection<PartitionDirectionOption>
-            {
-                new PartitionDirectionOption { Value = PartitionSplitDirection.LongSide, DisplayName = "长向分段" },
-                new PartitionDirectionOption { Value = PartitionSplitDirection.WideSide, DisplayName = "宽向分段" }
-            };
             FeatureTypes = new ObservableCollection<FeatureTypeOption>(FeatureCatalog.All);
             JudgeConditionModes = new ObservableCollection<JudgeConditionModeOption>
             {
@@ -109,12 +104,12 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 new JudgeConditionModeOption { Value = JudgeConditionMode.LengthOrWidthAndArea, DisplayName = "(长||宽)&&面积", Remark = "长度或宽度任意一项通过，并且面积通过" }
             };
       
-            LoadImageCommand = new RelayCommand(LoadImage);
+            LoadImageCommand = new RelayCommand(LoadImage, () => IsUiEditable);
             DrawRoiCommand = new RelayCommand(DrawRoi);
             GetRoiDataCommand = new RelayCommand(GetRoiData);
-            DetectCommand = new RelayCommand(Detect);
+            DetectCommand = new RelayCommand(Detect, () => IsUiEditable);
             ShowClassifyCommand = new RelayCommand(ShowClassifyResult);
-            ShowRuleSettingsCommand = new RelayCommand(ShowRuleSettings);
+            ShowRuleSettingsCommand = new RelayCommand(ShowRuleSettings, () => IsUiEditable);
             AddNgTypeCommand = new RelayCommand(AddNgType);
             DeleteNgTypeCommand = new RelayCommand(DeleteNgType, () => SelectedNgType != null);
             MoveNgUpCommand = new RelayCommand(() => MoveNgType(-1), () => SelectedNgType != null);
@@ -126,9 +121,9 @@ namespace Plugin.BatchDefectCoat.ViewModels
             SortFeatureRowsCommand = new RelayCommand(SortFeatureRows);
             GetAllFeaturesCommand = new RelayCommand(GetAllFeaturesForSelected, () => SelectedResult != null);
             ClearResultsCommand = new RelayCommand(ClearResults);
-            SaveParamsCommand = new RelayCommand(SaveParams);
-            LoadParamsCommand = new RelayCommand(LoadParams);
-            SelectFeatureRulePathCommand = new RelayCommand(SelectFeatureRulePath);
+            SaveParamsCommand = new RelayCommand(SaveParams, () => IsUiEditable);
+            LoadParamsCommand = new RelayCommand(LoadParams, () => IsUiEditable);
+            SelectFeatureRulePathCommand = new RelayCommand(SelectFeatureRulePath, () => IsUiEditable);
             AddMaskRoiCommand = new RelayCommand(AddMaskRoi);
             DeleteMaskRoiCommand = new RelayCommand(DeleteMaskRoi, () => SelectedMaskRoi != null);
             RebuildPartitionsCommand = new RelayCommand(RebuildPartitions);
@@ -147,6 +142,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             selectedFeature = selectedNgType == null ? null : selectedNgType.Features.FirstOrDefault();
             selectedFeatureOption = selectedFeature == null ? FeatureTypes.FirstOrDefault() : FeatureCatalog.Get(selectedFeature.FeatureType);
             UpdateRoiInfo();
+            InitializeBatchFeature();
             AddDebug("模块初始化完成。");
         }
 
@@ -172,8 +168,6 @@ namespace Plugin.BatchDefectCoat.ViewModels
         public ObservableCollection<FeatureValueRow> FeatureDetailRows { get; }
         /// <summary>界面调试日志集合，只用于排查流程，不写入参数文件。</summary>
         public ObservableCollection<string> DebugLogs { get; }
-        /// <summary>分区方向候选项，决定按局部 ROI 长向还是宽向切分。</summary>
-        public ObservableCollection<PartitionDirectionOption> PartitionDirections { get; }
         /// <summary>可选特征类型目录，由分类规则模块 FeatureCatalog 提供。</summary>
         public ObservableCollection<FeatureTypeOption> FeatureTypes { get; }
         /// <summary>长宽面积判定条件模式候选项，用于规则分类的二次判定。</summary>
@@ -247,6 +241,22 @@ namespace Plugin.BatchDefectCoat.ViewModels
         public string RoiInfo { get => roiInfo; set => SetProperty(ref roiInfo, value); }
         /// <summary>本次手动执行或宿主执行耗时显示文本，不写入参数。</summary>
         public string RunElapsedText { get => runElapsedText; set => SetProperty(ref runElapsedText, value); }
+        /// <summary>
+        /// 分段方向包装属性：提供变更通知并联动分区长度相关文本刷新。
+        /// </summary>
+        public PartitionSplitDirection PartitionDirection
+        {
+            get { return Params.PartitionDirection; }
+            set
+            {
+                if (Params.PartitionDirection == value) return;
+                Params.PartitionDirection = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(PartitionTotalLengthText));
+                OnPropertyChanged(nameof(PartitionFixedWidthText));
+            }
+        }
+
         /// <summary>
         /// 当前 ROI 编辑角色。
         /// Local 表示参数面板和 ViewROI 操作 Params.LocalRoi；Mask 表示操作 SelectedMaskRoi.Model。
@@ -441,6 +451,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 return;
             }
 
+            ResetBatchForRebind();
             if (!ReferenceEquals(plugin, typed))
                 plugin.ReleaseOutputs();
 
@@ -452,6 +463,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
             plugin.InitObj();
             RebuildUiAdaptersFromParams();
             RefreshBindings();
+            InitializeConfigWatcher();
+            OnPropertyChanged(nameof(IsUiEditable));
             AddDebug("已绑定宿主插件对象。");
         }
 
@@ -471,6 +484,10 @@ namespace Plugin.BatchDefectCoat.ViewModels
             halconView?.RefreshFromParams(Params, Params.ho_Image != null && Params.ho_Image.IsInitialized());
             SyncViewFromEditRoi();
             RefreshResultCollectionsFromParams();
+            OnPropertyChanged(nameof(PartitionDirection));
+            OnPropertyChanged(nameof(PartitionTotalLengthText));
+            OnPropertyChanged(nameof(PartitionFixedWidthText));
+            RefreshWatcherTargets();
         }
 
         /// <summary>
@@ -479,6 +496,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         public PluginViewActionResult RunFromHost()
         {
+            if (!IsUiEditable)
+                return PluginViewActionResult.Fail(IsClosed ? "插件页面已关闭。" : "批量执行或检测进行中，无法单次执行。");
             Stopwatch watch = Stopwatch.StartNew();
             try
             {
@@ -503,6 +522,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         public PluginViewActionResult SaveFromHost(string filePath)
         {
+            if (!IsUiEditable)
+                return PluginViewActionResult.Fail(IsClosed ? "插件页面已关闭。" : "批量执行或检测进行中，无法保存参数。");
             Stopwatch watch = Stopwatch.StartNew();
             try
             {
@@ -518,6 +539,11 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 plugin.moduleInfo.filePath = filePath;
                 plugin.Params.filePath = filePath;/*Path.ChangeExtension(filePath, null);*/
                 bool success = plugin.saveParams();
+                if (success)
+                {
+                    MarkOwnConfigFilesSaved();
+                    RefreshWatcherTargets();
+                }
                 AfterSave(success);
                 watch.Stop();
                 return success
@@ -582,6 +608,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         public void OnPluginExecutedFromOutside(PluginExecuteCompletedEventArgs e)
         {
+            if (!IsUiEditable) return;
             RefreshResultCollectionsFromParams();
             halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion);
             ShowPreprocessPreview(true);
@@ -625,6 +652,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         public void Close()
         {
+            SaveFolderParamsForCurrentFolder();
+            ShutdownBatchAndWatcher();
             if (halconView != null)
             {
                 halconView.RoiChanged -= OnRoiChanged;
@@ -677,7 +706,6 @@ namespace Plugin.BatchDefectCoat.ViewModels
             FeatureRows.Clear();
             FeatureDetailRows.Clear();
             DebugLogs.Clear();
-            PartitionDirections.Clear();
             FeatureTypes.Clear();
             JudgeConditionModes.Clear();
            
@@ -728,24 +756,43 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         private void LoadImage()
         {
+            if (!IsUiEditable) return;
             OpenFileDialog dialog = new OpenFileDialog { Filter = "图像文件|*.bmp;*.jpg;*.jpeg;*.png;*.tif;*.tiff|所有文件|*.*" };
             if (dialog.ShowDialog() != true) return;
+            try
+            {
+                LoadImageFile(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                StatusText = "导入图像失败：" + ex.Message;
+                AddDebug(StatusText);
+            }
+        }
+
+        /// <summary>
+        /// 统一图像加载入口：加载图像、文件夹首图、批量执行和上一张/下一张共用。
+        /// 只刷新当前图像相关显示，不修改文件夹信息、索引和批量记录表。
+        /// </summary>
+        private void LoadImageFile(string filePath)
+        {
             ClearResults();
+            halconView?.ClearImage();
             Params.ReleaseOwnedInputImage();
-            HOperatorSet.ReadImage(out Params.ho_Image, dialog.FileName);
+            HOperatorSet.ReadImage(out Params.ho_Image, filePath);
             Params.OwnsInputImage = true;
-            loadedImagePath = dialog.FileName;
-            ImageName = Path.GetFileName(dialog.FileName);
+            loadedImagePath = filePath;
+            CurrentImagePath = filePath;
+            ImageName = Path.GetFileName(filePath);
             HOperatorSet.GetImageSize(Params.ho_Image, out HTuple width, out HTuple height);
             ImageInfo = string.Format("图像大小(W*H): {0}*{1}", width, height);
-        
+
             halconView?.RefreshFromParams(Params, true);
             regionPreview?.ShowImage(Params.ho_Image, true);
             smallPreview?.ShowImage(Params.ho_Image, true);
             preprocessPreview?.ShowImage(Params.ho_Image, true);
-          
 
-            AddDebug("导入图像：" + dialog.FileName);
+            AddDebug("导入图像：" + filePath);
             StatusText = "已导入图像：" + ImageName;
         }
 
@@ -784,39 +831,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         private void Detect()
         {
-            GetRoiData();
-            ClearUiResultReferences();
-            Results.Clear();
-            ClassifyResults.Clear();
-            FeatureRows.Clear();
-            FeatureDetailRows.Clear();
-            DebugLogs.Clear();
-            AddDebug("开始检测。");
-            AddDebug(string.Format(
-                "参数：ReferenceGray={0}, UpOffset={1}, DownOffset={2}, Open={3}, Close={4}, MinArea={5}",
-                Params.ReferenceGray, Params.UpGrayOffset, Params.DownGrayOffset, Params.OpenRadius, Params.CloseRadius, Params.MinCandidateArea));
-
-            Stopwatch watch = Stopwatch.StartNew();
-            bool success = plugin.ExecuteObj();
-            watch.Stop();
-            RunElapsedText = string.Format("耗时：{0} ms", watch.ElapsedMilliseconds);
-            if (plugin.LastRunResult != null && plugin.LastRunResult.DetectResult != null)
-            {
-                halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion);
-                ShowPreprocessPreview(true);
-                OnPropertyChanged(nameof(Params));
-                OnPropertyChanged(nameof(PreprocessPreviewTitle));
-
-                foreach (string log in plugin.LastRunResult.DetectResult.DebugLogs)
-                    AddDebug(log);
-
-                RefreshResultCollectionsFromParams();
-            }
-            AddDebug("Elapsed=" + RunElapsedText);
-            AddDebug("检测结束：Success=" + success + "，候选数=" + Results.Count + "，外层表已同步规则分类结果。");
-            StatusText = success ? string.Format("检测完成，候选缺陷数：{0}。分类特征按规则按需计算，全部特征请点按钮获取。", Results.Count) : Params.m_strRunMessage;
-            // 强制回收 Gen0、Gen1、Gen2（完整回收）
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced);
+            if (!IsUiEditable) return;
+            ExecuteCurrentImageSingle(true);
         }
 
         /// <summary>
@@ -825,6 +841,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         private void ShowRuleSettings()
         {
+            if (!IsUiEditable) return;
             plugin.EnsureDefaultConfigPaths();
             OnPropertyChanged(nameof(Params));
             if (ruleSettingsWindow != null)
@@ -879,18 +896,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
         {
             RuleSettingsViewModel vm = sender as RuleSettingsViewModel;
             if (vm == null) return;
-
-            Params.RuleConfigPath = vm.RuleConfigPath;
-            CopyFeatureRuleConfig(vm.FeatureRuleConfig, plugin.FeatureRuleConfig);
-            plugin.CopyClassifierConfigs(vm.ModelRuleConfig, vm.AiRuleConfig);
-            plugin.InitObj();
-            SelectedNgType = plugin.FeatureRuleConfig.NgTypes.FirstOrDefault();
-            SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
-            StatusText = "分类规则已保存并重新加载。";
-            AddDebug("分类规则保存事件触发：已执行 InitObj() 重新加载分类对象。");
-            OnPropertyChanged(nameof(Params));
-            OnPropertyChanged(nameof(FeatureRuleConfig));
-            OnPropertyChanged(nameof(ModelClassifierConfig));
+            RequestRuleSettingsApply(vm);
         }
 
         /// <summary>
@@ -1177,14 +1183,22 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         private void SaveParams()
         {
+            if (!IsUiEditable) return;
             SyncParamsFromAdapterItems();
-            SaveFileDialog dialog = new SaveFileDialog { Filter = "XML参数|*.xml", FileName = "DefectCoatParams.xml" };
+            SaveFileDialog dialog = new SaveFileDialog { Filter = "XML参数|*.xml", FileName = "ParamsDefectCoat.xml" };
             if (dialog.ShowDialog() != true) return;
 
-            EnsureRuleConfigPathForParamFile(dialog.FileName);
+            string basePath = DefaultConfigPathService.NormalizeParamsBasePath(dialog.FileName);
+            EnsureRuleConfigPathForParamFile(basePath);
             SaveCurrentRuleConfig();
-            StatusText = plugin.SaveParams(dialog.FileName) ? "参数保存成功" : "参数保存失败";
-            AddDebug(StatusText + "：" + dialog.FileName);
+            bool saved = plugin.SaveParams(basePath);
+            StatusText = saved ? "参数保存成功" : "参数保存失败";
+            AddDebug(StatusText + "：" + DefaultConfigPathService.ResolveParamsXmlFile(basePath));
+            if (saved)
+            {
+                MarkOwnConfigFilesSaved();
+                RefreshWatcherTargets();
+            }
         }
 
         /// <summary>当主参数文件没有指定规则路径时，给它补一个默认分类规则路径。</summary>
@@ -1213,6 +1227,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 plugin.AiClassifierConfig.Save(plugin.FeatureRuleConfig.AiClassifierConfigPath);
                 plugin.FeatureRuleConfig.Save(Params.RuleConfigPath);
                 AddDebug("分类规则参数已保存：" + Params.RuleConfigPath);
+                MarkOwnConfigFilesSaved();
             }
             catch (Exception ex)
             {
@@ -1246,6 +1261,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         private void SelectFeatureRulePath()
         {
+            if (!IsUiEditable) return;
             SaveFileDialog dialog = new SaveFileDialog
             {
                 Filter = "分类规则参数|*.json",
@@ -1268,6 +1284,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 plugin.InitObj();
                 OnPropertyChanged(nameof(Params));
                 OnPropertyChanged(nameof(FeatureRuleConfig));
+                MarkOwnConfigFilesSaved();
+                RefreshWatcherTargets();
             }
             catch (Exception ex)
             {
@@ -1282,37 +1300,20 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         private void LoadParams()
         {
+            if (!IsUiEditable) return;
             OpenFileDialog dialog = new OpenFileDialog { Filter = "XML参数|*.xml" };
             if (dialog.ShowDialog() != true) return;
             try
             {
-                ParamsDefectCoat loaded = BatchDefectCoatObj.LoadParams(dialog.FileName);
-                // 加载参数只更新算法配置，不释放也不替换输入图像。
-                // 正式插件运行时图像由宿主写入 Params.ho_Image，Demo 手动打开图像时由 LoadImage 管理。
-                ClearResults();
-
-                CopyLoadedParams(loaded);
-                plugin.InitObj();
-                SelectedNgType = FeatureRuleConfig.NgTypes.FirstOrDefault();
-                SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
-                if (Params.ho_Image != null)
+                ParamsDefectCoat loaded;
+                string error;
+                if (!BatchDefectCoatObj.TryLoadParamsFile(dialog.FileName, out loaded, out error))
                 {
-                    halconView?.RefreshFromParams(Params, true);
-                    regionPreview?.ShowImage(Params.ho_Image, true);
-                    smallPreview?.ShowImage(Params.ho_Image, true);
-                    preprocessPreview?.ShowImage(Params.ho_Image, true);
+                    StatusText = "参数读取失败：" + error;
+                    AddDebug(StatusText);
+                    return;
                 }
-                else
-                {
-                    halconView?.ClearImage();
-                    regionPreview?.Clear();
-                    smallPreview?.Clear();
-                    preprocessPreview?.Clear();
-                }
-
-                SyncRectangle1FieldsFromEditRoi();
-                SyncViewFromEditRoi();
-                OnPropertyChanged(nameof(Params));
+                ApplyLoadedParams(loaded, dialog.FileName, true, false);
                 AddDebug("读取参数：" + dialog.FileName);
                 StatusText = Params.ho_Image != null ? "参数读取成功，保留当前图像并刷新参数和ROI。" : "参数读取成功，当前未传入图像，仅刷新参数和ROI。";
             }
