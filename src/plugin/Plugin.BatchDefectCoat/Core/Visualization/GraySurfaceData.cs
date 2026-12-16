@@ -33,10 +33,26 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
         public float[] SourceGray { get; set; }
         /// <summary>ROI 内每个像素的原始实际灰度（行优先，byte 缓冲，8 位图快速路径）。</summary>
         public byte[] SourceGrayBytes { get; set; }
-        /// <summary>局部背景残差缓冲（ROI 行优先），仅开启局部背景残差或特征模式时由提取器生成。</summary>
+        /// <summary>局部背景残差缓冲（ROI 行优先），仅检测模式开启局部背景残差时由提取器生成。</summary>
         public float[] SourceResidual { get; set; }
-        /// <summary>边缘强度缓冲（ROI 行优先），特征模式由 sobel_amp 生成。</summary>
-        public float[] SourceEdge { get; set; }
+        /// <summary>原图模式带符号特征响应缓冲（工作分辨率行优先），由 GrayFeatureEnhancer 生成。</summary>
+        public float[] SourceFeature { get; set; }
+        /// <summary>特征图工作宽度（可能小于 ROI 原始宽度）。</summary>
+        public int FeatureWidth { get; set; }
+        /// <summary>特征图工作高度（可能小于 ROI 原始高度）。</summary>
+        public int FeatureHeight { get; set; }
+        /// <summary>原图模式 CLAHE 增强灰度底图（工作分辨率行优先），用于山丘贴图。</summary>
+        public byte[] SourceEnhancedGray { get; set; }
+        /// <summary>增强底图宽度（与特征图工作分辨率一致）。</summary>
+        public int EnhancedWidth { get; set; }
+        /// <summary>增强底图高度（与特征图工作分辨率一致）。</summary>
+        public int EnhancedHeight { get; set; }
+        /// <summary>原图模式残差背景平台死区（暗侧，正值）。</summary>
+        public double FeatureDeadbandLow { get; set; }
+        /// <summary>原图模式残差背景平台死区（亮侧，正值）。</summary>
+        public double FeatureDeadbandHigh { get; set; }
+        /// <summary>原图模式 Sobel 边缘门限。</summary>
+        public double FeatureEdgeGate { get; set; }
         /// <summary>裁剪到 ROI 范围内的屏蔽矩形（整图像素坐标），用于精确绘制灰色置平层与屏蔽判断。</summary>
         public RoiRect[] MaskRects { get; set; } = new RoiRect[0];
 
@@ -139,18 +155,26 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             return 0;
         }
 
-        /// <summary>特征模式像素得分：局部残差与索贝尔边缘强度融合，正=亮/边缘向上，负=暗向下。</summary>
+        /// <summary>
+        /// 特征模式像素得分：按 ROI 原像素坐标映射到工作分辨率特征图（背景平台化 + CLAHE 辅助 + 边缘融合）。
+        /// </summary>
         public double ComputeFeatureScoreAt(int row, int col)
         {
-            if (SourceResidual == null || SourceEdge == null) return 0;
+            if (SourceFeature == null || FeatureWidth <= 0 || FeatureHeight <= 0) return 0;
             int localRow = row - SourceRow0;
             int localCol = col - SourceCol0;
             if (localRow < 0 || localRow >= SourceHeight || localCol < 0 || localCol >= SourceWidth)
                 return 0;
-            int index = localRow * SourceWidth + localCol;
-            if (index < 0 || index >= SourceResidual.Length || index >= SourceEdge.Length)
-                return 0;
-            return GraySurfaceNormalizer.CombineFeatureScore(SourceResidual[index], SourceEdge[index]);
+            int featureRow = (int)((localRow + 0.5) * FeatureHeight / SourceHeight);
+            int featureCol = (int)((localCol + 0.5) * FeatureWidth / SourceWidth);
+            if (featureRow < 0) featureRow = 0;
+            else if (featureRow >= FeatureHeight) featureRow = FeatureHeight - 1;
+            if (featureCol < 0) featureCol = 0;
+            else if (featureCol >= FeatureWidth) featureCol = FeatureWidth - 1;
+            int index = featureRow * FeatureWidth + featureCol;
+            if (index < 0 || index >= SourceFeature.Length) return 0;
+            double value = SourceFeature[index];
+            return double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
         }
 
         /// <summary>当前数据是否使用原图特征增强算法。</summary>
@@ -305,7 +329,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
     {
         /// <summary>按检测阈值计算亮/暗超阈偏差（检测模式）。</summary>
         ThresholdExcess = 0,
-        /// <summary>HALCON 局部背景残差 + sobel_amp 边缘强度融合的特征山丘（原图模式）。</summary>
+        /// <summary>背景平台化 + CLAHE 局部增强 + 边缘融合的特征山丘（原图模式）。</summary>
         FeatureMap = 1
     }
 
@@ -322,14 +346,15 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
         public List<GrayThresholdSegment> Segments { get; set; } = new List<GrayThresholdSegment>();
     }
 
-    /// <summary>三维曲面高度色带：暗超阈蓝→青，亮超阈黄→橙→红，避免中间接近白色导致山丘发白。</summary>
+    /// <summary>三维曲面高度色带：暗超阈蓝→青，零高度中性灰，亮超阈黄→橙→红，均匀区不因零值被高亮。</summary>
     public static class GraySurfacePalette
     {
-        private static readonly double[] Stops = { 0.0, 0.45, 0.5, 0.75, 1.0 };
+        private static readonly double[] Stops = { 0.0, 0.25, 0.5, 0.7, 0.85, 1.0 };
         private static readonly byte[][] Colors =
         {
             new byte[] { 40, 95, 235 },
-            new byte[] { 0, 215, 255 },
+            new byte[] { 0, 190, 230 },
+            new byte[] { 150, 158, 168 },
             new byte[] { 255, 225, 60 },
             new byte[] { 255, 145, 35 },
             new byte[] { 240, 45, 40 }

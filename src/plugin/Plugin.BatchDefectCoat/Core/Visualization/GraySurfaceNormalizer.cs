@@ -13,12 +13,6 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
     {
         /// <summary>显示网格单边最大格数。</summary>
         public const int DefaultMaxGridSize = 128;
-        /// <summary>特征模式：局部残差噪声死区（灰度级）。</summary>
-        public const double FeatureResidualDeadband = 1.5;
-        /// <summary>特征模式：Sobel 边缘强度噪声死区。</summary>
-        public const double FeatureEdgeDeadband = 6.0;
-        /// <summary>特征模式：边缘强度折算为等效灰度偏差的权重。</summary>
-        public const double FeatureEdgeWeight = 0.25;
 
         private struct LocalMask
         {
@@ -92,17 +86,16 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
 
             GraySurfaceOptions effectiveOptions = options ?? new GraySurfaceOptions();
             bool featureMode = effectiveOptions.Algorithm == GraySurfaceAlgorithm.FeatureMap;
-            bool useResidual = effectiveOptions.UseLocalBackgroundResidual
+            bool useResidual = !featureMode && effectiveOptions.UseLocalBackgroundResidual
                 && source.Residual != null && source.Residual.Length >= pixelCount;
-            float[] residualBuffer = source.Residual != null && source.Residual.Length >= pixelCount ? source.Residual : null;
-            float[] edgeBuffer = source.Edge != null && source.Edge.Length >= pixelCount ? source.Edge : null;
-            if (!featureMode && !useResidual) residualBuffer = null;
+            float[] residualBuffer = useResidual ? source.Residual : null;
             int globalRef = effectiveOptions.ReferenceGray;
             int globalUp = effectiveOptions.UpGrayOffset;
             int globalDown = effectiveOptions.DownGrayOffset;
 
             List<RoiRect> clippedMasks = new List<RoiRect>();
             List<LocalMask> localMasks = new List<LocalMask>();
+            List<RoiRect> localMaskRects = new List<RoiRect>();
             if (maskRects != null)
             {
                 foreach (RoiRect rect in maskRects)
@@ -119,6 +112,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     int localC2 = Math.Min(width - 1, c2 - source.Col0);
                     if (localR1 > localR2 || localC1 > localC2) continue;
                     localMasks.Add(new LocalMask { R1 = localR1, R2 = localR2, C1 = localC1, C2 = localC2 });
+                    localMaskRects.Add(new RoiRect(localR1, localC1, localR2, localC2));
                     clippedMasks.Add(new RoiRect(
                         source.Row0 + localR1, source.Col0 + localC1,
                         source.Row0 + localR2, source.Col0 + localC2));
@@ -166,6 +160,13 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 gridHeight = Math.Max(Math.Min(2, height), RoundPixel(height * factor));
                 if (gridWidth > width) gridWidth = width;
                 if (gridHeight > height) gridHeight = height;
+            }
+
+            if (featureMode)
+            {
+                return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
+                    clippedMasks, gridWidth, gridHeight, effectiveOptions,
+                    globalRef, globalUp, globalDown, cancellationToken);
             }
 
             int gridCount = gridWidth * gridHeight;
@@ -268,24 +269,6 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                                     cellHasMasked = true;
                                     continue;
                                 }
-                            }
-
-                            if (featureMode)
-                            {
-                                double edge = edgeBuffer != null ? edgeBuffer[index] : 0;
-                                if (!IsFinite(edge))
-                                {
-                                    invalidPixelCount++;
-                                    cellHasMasked = true;
-                                    continue;
-                                }
-                                double score = CombineFeatureScore(residual, edge);
-                                if (score != 0 && (!cellHasExcess || Math.Abs(score) > Math.Abs(cellPeakExcess)))
-                                {
-                                    cellPeakExcess = score;
-                                    cellHasExcess = true;
-                                }
-                                continue;
                             }
 
                             bool active;
@@ -428,7 +411,6 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 SourceGray = floatGray,
                 SourceGrayBytes = byteGray,
                 SourceResidual = residualBuffer,
-                SourceEdge = featureMode ? edgeBuffer : null,
                 MaskRects = clippedMasks.ToArray(),
                 Options = storedOptions,
                 MaxPositiveExcess = maxPositiveExcess,
@@ -447,18 +429,270 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             };
         }
 
-        /// <summary>融合局部残差与 Sobel 边缘强度：返回带符号特征得分（正=亮/边缘，负=暗）。</summary>
-        public static double CombineFeatureScore(double residual, double edge)
+        /// <summary>
+        /// 原图模式曲面构建：调用 GrayFeatureEnhancer 在低分辨率工作图上生成特征图，
+        /// 再按网格块聚合（块内取幅值前 25% 均值，符号取块内最大幅值像素），
+        /// 归一化采用非零块幅值的 P99.5 稳健分位并限幅到 [-1,1]。
+        /// </summary>
+        private static GraySurfaceData BuildFeatureSurface(GrayRoiSource source, byte[] byteGray, float[] floatGray,
+            List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
+            int gridWidth, int gridHeight, GraySurfaceOptions effectiveOptions,
+            int globalRef, int globalUp, int globalDown, CancellationToken cancellationToken)
         {
-            double residualAbs = Math.Abs(residual) - FeatureResidualDeadband;
-            if (residualAbs < 0) residualAbs = 0;
-            double residualScore = residual >= 0 ? residualAbs : -residualAbs;
-            double edgeAbs = edge - FeatureEdgeDeadband;
-            if (edgeAbs < 0) edgeAbs = 0;
-            double edgeScore = edgeAbs * FeatureEdgeWeight;
-            if (edgeScore <= 0) return residualScore;
-            double signedEdge = residual < 0 ? -edgeScore : edgeScore;
-            return Math.Abs(signedEdge) > Math.Abs(residualScore) ? signedEdge : residualScore;
+            int width = source.Width;
+            int height = source.Height;
+            int pixelCount = width * height;
+            GrayFeatureResult feature = GrayFeatureEnhancer.Analyze(source, localMaskRects, cancellationToken);
+            if (feature == null || feature.Feature == null || feature.Width <= 0 || feature.Height <= 0
+                || feature.Feature.Length < feature.Width * feature.Height)
+                return CreateEmpty(floatGray, byteGray, null, source.Row0, source.Col0, width, height, 0,
+                    clippedMasks.ToArray(), effectiveOptions);
+
+            GrayThresholdSegment[] storedSegments = effectiveOptions.Segments != null
+                ? effectiveOptions.Segments.ToArray()
+                : new GrayThresholdSegment[0];
+            GraySurfaceOptions storedOptions = new GraySurfaceOptions
+            {
+                Algorithm = GraySurfaceAlgorithm.FeatureMap,
+                ReferenceGray = globalRef,
+                UpGrayOffset = globalUp,
+                DownGrayOffset = globalDown,
+                UseLocalBackgroundResidual = false,
+                PartitionMode = effectiveOptions.Segments != null && effectiveOptions.Segments.Count > 0,
+                PartitionCount = effectiveOptions.Segments != null ? effectiveOptions.Segments.Count : 0,
+                Segments = new List<GrayThresholdSegment>(storedSegments)
+            };
+
+            int featureWidth = feature.Width;
+            int featureHeight = feature.Height;
+            int gridCount = gridWidth * gridHeight;
+            double[] cellValues = new double[gridCount];
+            bool[,] maskedGrid = new bool[gridHeight, gridWidth];
+            double maxPositive = 0;
+            double maxNegative = 0;
+            int maskedPixelCount = CountMaskedPixels(localMasks);
+            int invalidPixelCount = feature.InvalidPixelCount;
+            int maskedCellCount = 0;
+            int maxCellWidth = (featureWidth + gridWidth - 1) / gridWidth + 1;
+            int maxCellHeight = (featureHeight + gridHeight - 1) / gridHeight + 1;
+            float[] cellMagBuffer = new float[Math.Max(1, maxCellWidth * maxCellHeight)];
+            float[] featureMap = feature.Feature;
+
+            for (int gy = 0; gy < gridHeight; gy++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int rStart = gy * height / gridHeight;
+                int rEnd = (gy + 1) * height / gridHeight;
+                if (rEnd <= rStart) rEnd = Math.Min(height, rStart + 1);
+                int frStart = gy * featureHeight / gridHeight;
+                int frEnd = (gy + 1) * featureHeight / gridHeight;
+                if (frEnd <= frStart) frEnd = Math.Min(featureHeight, frStart + 1);
+                if (frStart >= featureHeight) frStart = featureHeight - 1;
+                if (frEnd > featureHeight) frEnd = featureHeight;
+                for (int gx = 0; gx < gridWidth; gx++)
+                {
+                    int cStart = gx * width / gridWidth;
+                    int cEnd = (gx + 1) * width / gridWidth;
+                    if (cEnd <= cStart) cEnd = Math.Min(width, cStart + 1);
+                    int fcStart = gx * featureWidth / gridWidth;
+                    int fcEnd = (gx + 1) * featureWidth / gridWidth;
+                    if (fcEnd <= fcStart) fcEnd = Math.Min(featureWidth, fcStart + 1);
+                    if (fcStart >= featureWidth) fcStart = featureWidth - 1;
+                    if (fcEnd > featureWidth) fcEnd = featureWidth;
+
+                    bool cellMasked = false;
+                    if (localMasks.Count > 0)
+                    {
+                        for (int m = 0; m < localMasks.Count; m++)
+                        {
+                            LocalMask mask = localMasks[m];
+                            if (mask.R1 < rEnd && mask.R2 >= rStart && mask.C1 < cEnd && mask.C2 >= cStart)
+                            {
+                                cellMasked = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    int cellIndex = gy * gridWidth + gx;
+                    if (cellMasked)
+                    {
+                        maskedGrid[gy, gx] = true;
+                        maskedCellCount++;
+                        cellValues[cellIndex] = 0;
+                        continue;
+                    }
+
+                    int nz = 0;
+                    double maxAbs = 0;
+                    double maxSigned = 0;
+                    int cellBufferLimit = cellMagBuffer.Length;
+                    for (int r = frStart; r < frEnd; r++)
+                    {
+                        int rowOffset = r * featureWidth;
+                        for (int c = fcStart; c < fcEnd; c++)
+                        {
+                            double value = featureMap[rowOffset + c];
+                            if (double.IsNaN(value) || double.IsInfinity(value)) continue;
+                            double abs = Math.Abs(value);
+                            if (abs > 0 && nz < cellBufferLimit)
+                            {
+                                cellMagBuffer[nz++] = (float)abs;
+                                if (abs > maxAbs)
+                                {
+                                    maxAbs = abs;
+                                    maxSigned = value;
+                                }
+                            }
+                        }
+                    }
+                    if (nz == 0)
+                    {
+                        cellValues[cellIndex] = 0;
+                        continue;
+                    }
+                    Array.Sort(cellMagBuffer, 0, nz);
+                    int topCount = Math.Max(1, (nz + 3) / 4);
+                    double sum = 0;
+                    for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
+                    double magnitude = sum / topCount;
+                    double signedValue = maxSigned >= 0 ? magnitude : -magnitude;
+                    cellValues[cellIndex] = signedValue;
+                    if (signedValue > maxPositive) maxPositive = signedValue;
+                    if (signedValue < 0 && -signedValue > maxNegative) maxNegative = -signedValue;
+                }
+            }
+
+            int ignoredCount = Math.Min(pixelCount, maskedPixelCount + invalidPixelCount);
+            int validCount = pixelCount - ignoredCount;
+            int unmaskedCellCount = gridCount - maskedCellCount;
+            if (unmaskedCellCount <= 0 || validCount <= 0)
+                return CreateEmpty(floatGray, byteGray, null, source.Row0, source.Col0, width, height,
+                    ignoredCount, clippedMasks.ToArray(), storedOptions);
+
+            // 稳健归一化：取非零块幅值的 P99.5，避免极端异常点压缩整体高度
+            int nonzeroCellCount = 0;
+            for (int i = 0; i < cellValues.Length; i++)
+                if (cellValues[i] != 0) nonzeroCellCount++;
+            double scale = 0;
+            if (nonzeroCellCount > 0)
+            {
+                double[] mags = new double[nonzeroCellCount];
+                int k = 0;
+                for (int i = 0; i < cellValues.Length; i++)
+                    if (cellValues[i] != 0) mags[k++] = Math.Abs(cellValues[i]);
+                Array.Sort(mags);
+                int pIndex = (int)Math.Floor((nonzeroCellCount - 1) * 0.995);
+                if (pIndex < 0) pIndex = 0;
+                if (pIndex >= nonzeroCellCount) pIndex = nonzeroCellCount - 1;
+                scale = mags[pIndex];
+            }
+            if (scale <= 1e-9) scale = Math.Max(maxPositive, maxNegative);
+
+            float[,] heights = new float[gridHeight, gridWidth];
+            bool anyNonZero = false;
+            if (scale > 1e-9)
+            {
+                for (int gy = 0; gy < gridHeight; gy++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    for (int gx = 0; gx < gridWidth; gx++)
+                    {
+                        if (maskedGrid[gy, gx])
+                        {
+                            heights[gy, gx] = 0;
+                            continue;
+                        }
+                        double z = cellValues[gy * gridWidth + gx] / scale;
+                        if (z > 1) z = 1;
+                        if (z < -1) z = -1;
+                        heights[gy, gx] = (float)z;
+                        if (Math.Abs(z) > 1e-9) anyNonZero = true;
+                    }
+                }
+            }
+
+            return new GraySurfaceData
+            {
+                GridWidth = gridWidth,
+                GridHeight = gridHeight,
+                SourceRow0 = source.Row0,
+                SourceCol0 = source.Col0,
+                SourceWidth = width,
+                SourceHeight = height,
+                Heights = heights,
+                Masked = maskedGrid,
+                SourceGray = floatGray,
+                SourceGrayBytes = byteGray,
+                SourceResidual = null,
+                SourceFeature = featureMap,
+                FeatureWidth = featureWidth,
+                FeatureHeight = featureHeight,
+                SourceEnhancedGray = feature.EnhancedGray,
+                EnhancedWidth = featureWidth,
+                EnhancedHeight = featureHeight,
+                MaskRects = clippedMasks.ToArray(),
+                Options = storedOptions,
+                MaxPositiveExcess = maxPositive,
+                MaxNegativeExcess = maxNegative,
+                MaxExcess = Math.Max(maxPositive, maxNegative),
+                ReferenceGray = globalRef,
+                UpGrayOffset = globalUp,
+                DownGrayOffset = globalDown,
+                UseLocalBackgroundResidual = false,
+                PartitionMode = storedOptions.PartitionMode,
+                PartitionCount = storedOptions.PartitionCount,
+                ValidPixelCount = validCount,
+                MaskedPixelCount = ignoredCount,
+                IsEmpty = false,
+                IsFlat = !anyNonZero,
+                FeatureDeadbandLow = feature.DeadbandLow,
+                FeatureDeadbandHigh = feature.DeadbandHigh,
+                FeatureEdgeGate = feature.EdgeGate
+            };
+        }
+
+        /// <summary>用坐标压缩法计算 ROI 局部屏蔽矩形并集覆盖的像素数。</summary>
+        private static int CountMaskedPixels(List<LocalMask> masks)
+        {
+            if (masks == null || masks.Count == 0) return 0;
+            List<int> rowEdges = new List<int>();
+            List<int> colEdges = new List<int>();
+            for (int i = 0; i < masks.Count; i++)
+            {
+                LocalMask mask = masks[i];
+                rowEdges.Add(mask.R1);
+                rowEdges.Add(mask.R2 + 1);
+                colEdges.Add(mask.C1);
+                colEdges.Add(mask.C2 + 1);
+            }
+            rowEdges.Sort();
+            colEdges.Sort();
+            long total = 0;
+            for (int r = 0; r < rowEdges.Count - 1; r++)
+            {
+                int r0 = rowEdges[r];
+                int r1 = rowEdges[r + 1];
+                if (r1 <= r0) continue;
+                for (int c = 0; c < colEdges.Count - 1; c++)
+                {
+                    int c0 = colEdges[c];
+                    int c1 = colEdges[c + 1];
+                    if (c1 <= c0) continue;
+                    bool covered = false;
+                    for (int m = 0; m < masks.Count; m++)
+                    {
+                        LocalMask mask = masks[m];
+                        if (mask.R1 <= r0 && mask.R2 >= r1 - 1 && mask.C1 <= c0 && mask.C2 >= c1 - 1)
+                        {
+                            covered = true;
+                            break;
+                        }
+                    }
+                    if (covered) total += (long)(r1 - r0) * (c1 - c0);
+                }
+            }
+            return total > int.MaxValue ? int.MaxValue : (int)total;
         }
 
         private static bool IsMasked(List<LocalMask> masks, int row, int col)

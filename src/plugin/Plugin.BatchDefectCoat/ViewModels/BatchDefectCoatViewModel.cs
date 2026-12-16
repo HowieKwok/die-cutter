@@ -188,6 +188,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                     }
                     isGraySurfaceVisible = true;
                     OnPropertyChanged(nameof(IsGraySurfaceVisible));
+                    if (IsUiEditable) halconView?.SyncRoiFromParams(Params);
                     RefreshGraySurface();
                 }
                 else
@@ -218,10 +219,13 @@ namespace Plugin.BatchDefectCoat.ViewModels
             graySurface?.AttachHostWindow(owner);
         }
 
-        /// <summary>请求刷新三维灰度分布统计窗；窗口不可见或批量执行期间忽略，刷新由控制器防抖合并。</summary>
+        /// <summary>
+        /// 请求刷新三维灰度分布统计窗：批量执行期间忽略；统计窗隐藏时由控制器缓存最新参数，
+        /// 窗口显示时自动补刷，不依赖调用方再点刷新按钮。
+        /// </summary>
         private void RefreshGraySurface()
         {
-            if (graySurface == null || !isGraySurfaceVisible) return;
+            if (graySurface == null) return;
             if (IsBatchActive) return;
             graySurface.RequestRefresh(Params);
         }
@@ -662,6 +666,9 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// <summary>宿主执行后通知入口，刷新耗时和成功/失败状态文本。</summary>
         public void AfterRun(bool success, long elapsedMs)
         {
+            // 宿主可能已替换输入图或 ROI，自动同步主图 ROI 框，无需用户再点“绘制/刷新ROI”
+            if (IsUiEditable && Params != null && Params.ho_Image != null)
+                halconView?.SyncRoiFromParams(Params);
             RunElapsedText = string.Format("耗时：{0} ms", elapsedMs);
             StatusText = success ? "宿主执行完成。" : Params.m_strRunMessage;
         }
@@ -693,6 +700,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
         {
             if (!IsUiEditable) return;
             RefreshResultCollectionsFromParams();
+            halconView?.SyncRoiFromParams(Params);
             halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion);
             ShowPreprocessPreview(true);
             RefreshGraySurface();

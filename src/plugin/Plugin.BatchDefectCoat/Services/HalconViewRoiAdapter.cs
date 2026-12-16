@@ -111,6 +111,27 @@ namespace Plugin.BatchDefectCoat.Services
             ShowImage(parameters.ho_Image, fit);
         }
 
+        /// <summary>
+        /// 自动同步 ViewROI 框与参数：图像变化时重载图像，否则只刷新 ROI 显示和坐标，
+        /// 供宿主执行回调、打开统计窗等路径调用，避免必须点击“绘制/刷新ROI”按钮。
+        /// </summary>
+        public void SyncRoiFromParams(ParamsDefectCoat parameters)
+        {
+            if (disposed || parameters == null) return;
+            bool imageChanged = !ReferenceEquals(image, parameters.ho_Image) || !HasObject(image);
+            if (imageChanged)
+            {
+                RefreshFromParams(parameters, true);
+                return;
+            }
+            SetViewRoiVisible(parameters.ShowViewRoi);
+            if (parameters.ShowViewRoi)
+            {
+                EnsureRectangle(parameters);
+                Repaint();
+            }
+        }
+
         /// <summary>显示主图。传入图像只保存引用，不 CopyObj，不 Dispose。</summary>
         public void ShowImage(HObject hoImage, bool fit)
         {
@@ -292,7 +313,9 @@ namespace Plugin.BatchDefectCoat.Services
         private void OnRoiChanged(int value)
         {
             if (disposed || interactionSuspended) return;
-            if (HasObject(image))
+            // 拖动过程中跳过 HALCON 灰度均值计算，避免每次鼠标移动都做 Region 运算卡住拖拽
+            bool isMoving = value == ROIController.EVENT_MOVING_ROI;
+            if (!isMoving && HasObject(image))
             {
                 HOperatorSet.GenEmptyObj(out HObject tempRegion);
                 if(maskRegion!=null)

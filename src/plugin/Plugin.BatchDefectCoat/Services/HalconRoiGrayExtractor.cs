@@ -29,26 +29,10 @@ namespace Plugin.BatchDefectCoat.Services
         /// <summary>
         /// 按 localRoi 裁剪原图并复制为托管灰度数组。
         /// 多通道图像按检测器相同规则转灰度；byte 图直接拷贝，其他数值类型转 real 后拷贝。
+        /// computeLocalBackgroundResidual 为 true 时额外计算 ROI 灰度减局部均值残差（检测模式局部背景残差使用）。
         /// 返回 false 时 error 给出可展示的中文原因，不抛异常。
         /// </summary>
-        public static bool TryExtract(HObject image, CoatRoiParam localRoi, out GrayRoiSource source, out string error)
-        {
-            return TryExtract(image, localRoi, false, out source, out error);
-        }
-
-        /// <summary>
-        /// 与上面重载一致；computeLocalBackgroundResidual 为 true 时额外计算 ROI 灰度减局部均值残差。
-        /// </summary>
         public static bool TryExtract(HObject image, CoatRoiParam localRoi, bool computeLocalBackgroundResidual,
-            out GrayRoiSource source, out string error)
-        {
-            return TryExtract(image, localRoi, computeLocalBackgroundResidual, false, out source, out error);
-        }
-
-        /// <summary>
-        /// 与上面重载一致；computeEdgeFeature 为 true 时额外用 HALCON sobel_amp 计算 ROI 边缘强度。
-        /// </summary>
-        public static bool TryExtract(HObject image, CoatRoiParam localRoi, bool computeLocalBackgroundResidual, bool computeEdgeFeature,
             out GrayRoiSource source, out string error)
         {
             source = null;
@@ -59,8 +43,6 @@ namespace Plugin.BatchDefectCoat.Services
             HObject realInputTemp = null;
             HObject meanTemp = null;
             HObject residualTemp = null;
-            HObject edgeRawTemp = null;
-            HObject edgeRealTemp = null;
             try
             {
                 if (!HasObject(image))
@@ -129,8 +111,7 @@ namespace Plugin.BatchDefectCoat.Services
                     Marshal.Copy(pointer, grayValues, 0, grayValues.Length);
 
                 float[] residualValues = null;
-                float[] edgeValues = null;
-                if (computeLocalBackgroundResidual || computeEdgeFeature)
+                if (computeLocalBackgroundResidual)
                 {
                     HObject realInput = pixelSource;
                     if (isByte)
@@ -138,35 +119,18 @@ namespace Plugin.BatchDefectCoat.Services
                         HOperatorSet.ConvertImageType(cropTemp, out realInputTemp, "real");
                         realInput = realInputTemp;
                     }
-                    if (computeLocalBackgroundResidual)
+                    int kernel = MakeOddKernel(Math.Min(width, height) / 8);
+                    HOperatorSet.MeanImage(realInput, out meanTemp, kernel, kernel);
+                    HOperatorSet.SubImage(realInput, meanTemp, out residualTemp, 1.0, 0.0);
+                    HOperatorSet.GetImagePointer1(residualTemp, out HTuple residualPointerTuple, out HTuple _,
+                        out HTuple residualWidthTuple, out HTuple residualHeightTuple);
+                    if (residualWidthTuple.I != width || residualHeightTuple.I != height)
                     {
-                        int kernel = MakeOddKernel(Math.Min(width, height) / 8);
-                        HOperatorSet.MeanImage(realInput, out meanTemp, kernel, kernel);
-                        HOperatorSet.SubImage(realInput, meanTemp, out residualTemp, 1.0, 0.0);
-                        HOperatorSet.GetImagePointer1(residualTemp, out HTuple residualPointerTuple, out HTuple _,
-                            out HTuple residualWidthTuple, out HTuple residualHeightTuple);
-                        if (residualWidthTuple.I != width || residualHeightTuple.I != height)
-                        {
-                            error = "局部背景残差尺寸不一致";
-                            return false;
-                        }
-                        residualValues = new float[width * height];
-                        Marshal.Copy(residualPointerTuple[0].IP, residualValues, 0, residualValues.Length);
+                        error = "局部背景残差尺寸不一致";
+                        return false;
                     }
-                    if (computeEdgeFeature)
-                    {
-                        HOperatorSet.SobelAmp(realInput, out edgeRawTemp, "sum_abs", 3);
-                        HOperatorSet.ConvertImageType(edgeRawTemp, out edgeRealTemp, "real");
-                        HOperatorSet.GetImagePointer1(edgeRealTemp, out HTuple edgePointerTuple, out HTuple _,
-                            out HTuple edgeWidthTuple, out HTuple edgeHeightTuple);
-                        if (edgeWidthTuple.I != width || edgeHeightTuple.I != height)
-                        {
-                            error = "边缘特征尺寸不一致";
-                            return false;
-                        }
-                        edgeValues = new float[width * height];
-                        Marshal.Copy(edgePointerTuple[0].IP, edgeValues, 0, edgeValues.Length);
-                    }
+                    residualValues = new float[width * height];
+                    Marshal.Copy(residualPointerTuple[0].IP, residualValues, 0, residualValues.Length);
                 }
 
                 source = new GrayRoiSource
@@ -177,8 +141,7 @@ namespace Plugin.BatchDefectCoat.Services
                     Height = height,
                     Gray = grayValues,
                     GrayBytes = byteValues,
-                    Residual = residualValues,
-                    Edge = edgeValues
+                    Residual = residualValues
                 };
                 return true;
             }
@@ -191,8 +154,6 @@ namespace Plugin.BatchDefectCoat.Services
             finally
             {
                 // 只释放本方法创建的临时对象，外部传入的 image 永不释放
-                edgeRealTemp?.Dispose();
-                edgeRawTemp?.Dispose();
                 residualTemp?.Dispose();
                 meanTemp?.Dispose();
                 realInputTemp?.Dispose();
@@ -367,7 +328,8 @@ namespace Plugin.BatchDefectCoat.Services
     }
 
     /// <summary>
-    /// 按 ROI 原始灰度与归一化高度生成山丘贴图：原图灰度与高度色带混合，保留图像细节并突出起伏。
+    /// 按 ROI 灰度与归一化高度生成山丘贴图：原图模式用 CLAHE 增强灰度作底图，
+    /// 零高度保持中性底图、高度越大色带越明显，均匀区不会被色带高亮。
     /// 纯计算 + 冻结位图，可在后台线程调用。
     /// </summary>
     public static class TerrainTextureBuilder
@@ -377,21 +339,54 @@ namespace Plugin.BatchDefectCoat.Services
             if (data == null || data.SourceWidth <= 0 || data.SourceHeight <= 0
                 || (data.SourceGray == null && data.SourceGrayBytes == null))
                 return null;
-            int sourcePixelCount = data.SourceWidth * data.SourceHeight;
+            int sourceWidth = data.SourceWidth;
+            int sourceHeight = data.SourceHeight;
+            int sourcePixelCount = sourceWidth * sourceHeight;
             if ((data.SourceGray == null || data.SourceGray.Length < sourcePixelCount)
                 && (data.SourceGrayBytes == null || data.SourceGrayBytes.Length < sourcePixelCount))
                 return null;
-            int w = data.SourceWidth;
-            int h = data.SourceHeight;
             int gw = Math.Max(1, data.GridWidth);
             int gh = Math.Max(1, data.GridHeight);
+
+            byte[] enhancedGray = null;
+            int w;
+            int h;
+            if (data.IsFeatureMap && data.SourceEnhancedGray != null
+                && data.EnhancedWidth > 0 && data.EnhancedHeight > 0
+                && data.SourceEnhancedGray.Length >= data.EnhancedWidth * data.EnhancedHeight)
+            {
+                enhancedGray = data.SourceEnhancedGray;
+                w = data.EnhancedWidth;
+                h = data.EnhancedHeight;
+            }
+            else
+            {
+                // 检测模式贴图限制最大边，避免整幅大 ROI 生成超大 BGRA 位图
+                const int maxTextureSize = 1024;
+                int maxSide = Math.Max(sourceWidth, sourceHeight);
+                if (maxSide > maxTextureSize)
+                {
+                    double factor = maxTextureSize / (double)maxSide;
+                    w = Math.Max(1, (int)Math.Round(sourceWidth * factor));
+                    h = Math.Max(1, (int)Math.Round(sourceHeight * factor));
+                }
+                else
+                {
+                    w = sourceWidth;
+                    h = sourceHeight;
+                }
+            }
+
             byte[] bgra = new byte[w * h * 4];
-            const double tint = 0.78;
+            const double maxTint = 0.78;
             for (int row = 0; row < h; row++)
             {
                 if ((row & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
                 int gy = Math.Min(gh - 1, row * gh / h);
                 int rowOffset = row * w;
+                int sourceRow = enhancedGray != null
+                    ? row
+                    : Math.Min(sourceHeight - 1, (int)((row + 0.5) * sourceHeight / h));
                 for (int col = 0; col < w; col++)
                 {
                     int idx = rowOffset + col;
@@ -412,12 +407,24 @@ namespace Plugin.BatchDefectCoat.Services
                         if (t < 0) t = 0;
                         if (t > 1) t = 1;
                         GraySurfacePalette.Sample(t, out byte cr, out byte cg, out byte cb);
-                        double gray = data.SourceGrayBytes != null && idx < data.SourceGrayBytes.Length
-                            ? data.SourceGrayBytes[idx]
-                            : (data.SourceGray != null && idx < data.SourceGray.Length ? data.SourceGray[idx] : 0);
+                        double gray;
+                        if (enhancedGray != null)
+                        {
+                            gray = enhancedGray[idx];
+                        }
+                        else
+                        {
+                            int sourceCol = Math.Min(sourceWidth - 1, (int)((col + 0.5) * sourceWidth / w));
+                            int sourceIdx = sourceRow * sourceWidth + sourceCol;
+                            gray = data.SourceGrayBytes != null && sourceIdx < data.SourceGrayBytes.Length
+                                ? data.SourceGrayBytes[sourceIdx]
+                                : (data.SourceGray != null && sourceIdx < data.SourceGray.Length ? data.SourceGray[sourceIdx] : 0);
+                        }
                         if (double.IsNaN(gray) || double.IsInfinity(gray)) gray = 0;
                         if (gray < 0) gray = 0;
                         if (gray > 255) gray = 255;
+                        // 零高度不叠色带，仅缺陷/边缘随幅值逐渐着色
+                        double tint = maxTint * Math.Min(1.0, Math.Abs(z) / 0.25);
                         r = (byte)Math.Round(cr * tint + gray * (1.0 - tint));
                         g = (byte)Math.Round(cg * tint + gray * (1.0 - tint));
                         b = (byte)Math.Round(cb * tint + gray * (1.0 - tint));

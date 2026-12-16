@@ -13,25 +13,8 @@
         <!-- 鼠标交互与 3D 视口都在 SurfaceHost 上，空背景区域也能响应拖拽和悬停 -->
         <Grid x:Name="SurfaceHost" Grid.Row="0" Background="{DynamicResource Surface.Canvas}" ClipToBounds="True"
               MouseDown="OnSurfaceMouseDown" MouseUp="OnSurfaceMouseUp" MouseMove="OnSurfaceMouseMove"
-              MouseWheel="OnSurfaceMouseWheel" MouseLeave="OnSurfaceMouseLeave" LostMouseCapture="OnSurfaceLostMouseCapture"
-              SizeChanged="OnSurfaceSizeChanged">
+              MouseWheel="OnSurfaceMouseWheel" MouseLeave="OnSurfaceMouseLeave" LostMouseCapture="OnSurfaceLostMouseCapture">
             <Viewport3D x:Name="SurfaceViewport" ClipToBounds="True"/>
-
-            <!-- 平面边缘标注：图像原点与尺寸，按相机投影到屏幕坐标 -->
-            <Canvas x:Name="LabelLayer" IsHitTestVisible="False">
-                <Line x:Name="OriginLeader" Stroke="{DynamicResource Accent.Primary}" StrokeThickness="1.5" Visibility="Collapsed"/>
-                <Line x:Name="SizeLeader" Stroke="{DynamicResource Accent.Primary}" StrokeThickness="1.5" Visibility="Collapsed"/>
-                <Border x:Name="OriginLabel" Canvas.Left="0" Canvas.Top="0"
-                        Background="{DynamicResource Surface.Panel}" BorderBrush="{DynamicResource Accent.Primary}"
-                        BorderThickness="1" CornerRadius="3" Padding="5,2" Opacity="0.92">
-                    <TextBlock x:Name="OriginLabelText" Text="原点 (0,0)"/>
-                </Border>
-                <Border x:Name="SizeLabel" Canvas.Left="0" Canvas.Top="0"
-                        Background="{DynamicResource Surface.Panel}" BorderBrush="{DynamicResource Accent.Primary}"
-                        BorderThickness="1" CornerRadius="3" Padding="5,2" Opacity="0.92">
-                    <TextBlock x:Name="SizeLabelText" Text="图像尺寸 --"/>
-                </Border>
-            </Canvas>
 
             <!-- 左上信息区 -->
             <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10"
@@ -41,6 +24,7 @@
                     <TextBlock x:Name="InfoText" Text="ROI: --"/>
                     <TextBlock x:Name="StatsText" Text="灰度统计: --" Margin="0,2,0,0"/>
                     <TextBlock x:Name="MaskLegendText" Text="屏蔽区域: 灰色置平" Margin="0,2,0,0"/>
+                    <TextBlock x:Name="CornerLegendText" Text="起点/终点: --" Margin="0,2,0,0"/>
                     <TextBlock x:Name="DefectLegendText" Text="缺陷标注: --" Margin="0,2,0,0" Visibility="Collapsed"/>
                     <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                         <TextBlock Text="模式:" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -88,7 +72,7 @@
                 <Image x:Name="ColorBarImage" Grid.Column="1" Width="240" Height="12" Stretch="Fill"/>
                 <TextBlock Grid.Column="2" Text="亮" VerticalAlignment="Center" Margin="4,0,0,0"/>
                 <TextBlock Grid.Column="3" Text="统计: LocalRoi - 屏蔽ROI（不含位置跟随）" VerticalAlignment="Center" Margin="14,0,0,0"/>
-                <TextBlock Grid.Column="4" Text="平面: 原图  X=列 Y=行  Z=超阈偏差（亮上/暗下）" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                <TextBlock Grid.Column="4" Text="平面: 原图  X=列 Y=行  Z=特征/超阈偏差（亮上/暗下）" VerticalAlignment="Center" Margin="14,0,0,0"/>
             </Grid>
         </Border>
     </Grid>

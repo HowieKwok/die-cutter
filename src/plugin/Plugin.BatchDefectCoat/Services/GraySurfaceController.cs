@@ -60,6 +60,10 @@ namespace Plugin.BatchDefectCoat.Services
         private GraySurfaceWindow window;
         private Window hostWindow;
         private ParamsDefectCoat pendingParameters;
+        /// <summary>最近一次请求刷新时的参数；窗口未显示时也保留，显示时用于补刷。</summary>
+        private ParamsDefectCoat lastParameters;
+        /// <summary>控制器维护的统计窗显示状态，不依赖 WPF Window.IsVisible 的首次显示时序。</summary>
+        private bool isWindowShown;
         private bool disposed;
         private int refreshGeneration;
         private CancellationTokenSource inFlightCts;
@@ -102,19 +106,30 @@ namespace Plugin.BatchDefectCoat.Services
             {
                 GraySurfaceWindow target = EnsureWindow();
                 if (target == null) return false;
+                isWindowShown = true;
                 if (!target.IsVisible)
                     target.Show();
                 target.Activate();
+                // 首次 Show 后立即用最近参数补刷，不等调用方再次请求
+                ScheduleRefresh();
                 return true;
             }
             catch (Exception ex)
             {
                 log?.Invoke("显示三维灰度分布窗口失败：" + ex.Message);
+                isWindowShown = false;
                 if (window != null)
                 {
                     if (!window.IsLoaded)
                     {
-                        try { window.Closing -= OnWindowClosing; window.ModeChanged -= OnWindowModeChanged; window.DisplayOptionsChanged -= OnDisplayOptionsChanged; window.Close(); }
+                        try
+                        {
+                            window.Loaded -= OnWindowLoaded;
+                            window.Closing -= OnWindowClosing;
+                            window.ModeChanged -= OnWindowModeChanged;
+                            window.DisplayOptionsChanged -= OnDisplayOptionsChanged;
+                            window.Close();
+                        }
                         catch { }
                         window = null;
                     }
@@ -128,15 +143,30 @@ namespace Plugin.BatchDefectCoat.Services
         }
 
         /// <summary>
-        /// 请求刷新曲面。窗口不可见或已释放时直接忽略；多次请求在防抖间隔内合并为最后一次。
+        /// 请求刷新曲面。参数始终记录为最新值；窗口未显示时只缓存，窗口显示后立即补刷；
+        /// 多次请求在防抖间隔内合并为最后一次。
         /// </summary>
         public void RequestRefresh(ParamsDefectCoat parameters)
         {
             if (disposed || parameters == null) return;
-            if (window == null || !window.IsVisible) return;
-            pendingParameters = parameters;
+            lastParameters = parameters;
+            if (!isWindowShown) return;
+            ScheduleRefresh();
+        }
+
+        private void ScheduleRefresh()
+        {
+            if (disposed || !isWindowShown || lastParameters == null) return;
+            pendingParameters = lastParameters;
             refreshTimer.Stop();
             refreshTimer.Start();
+        }
+
+        private void OnWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            if (disposed || !isWindowShown) return;
+            // 首次加载完成后补一次刷新，兜底窗口显示早期被合并/未启动的请求
+            ScheduleRefresh();
         }
 
         /// <summary>隐藏并销毁统计窗，停止计时器与后台刷新；之后不再回调 ViewModel。</summary>
@@ -144,15 +174,18 @@ namespace Plugin.BatchDefectCoat.Services
         {
             if (disposed) return;
             disposed = true;
+            isWindowShown = false;
             refreshGeneration++;
             CancelInFlight();
             refreshTimer.Stop();
             refreshTimer.Tick -= OnRefreshTimerTick;
             pendingParameters = null;
+            lastParameters = null;
             ClearPlaneCache();
             ReleaseSnapshotCache();
             if (window != null)
             {
+                window.Loaded -= OnWindowLoaded;
                 window.Closing -= OnWindowClosing;
                 window.ModeChanged -= OnWindowModeChanged;
                 window.DisplayOptionsChanged -= OnDisplayOptionsChanged;
@@ -169,7 +202,14 @@ namespace Plugin.BatchDefectCoat.Services
             if (window != null)
             {
                 // 窗口曾被关闭或上次 Show 失败，丢弃旧实例重新创建
-                try { window.Closing -= OnWindowClosing; window.ModeChanged -= OnWindowModeChanged; window.DisplayOptionsChanged -= OnDisplayOptionsChanged; } catch { }
+                try
+                {
+                    window.Loaded -= OnWindowLoaded;
+                    window.Closing -= OnWindowClosing;
+                    window.ModeChanged -= OnWindowModeChanged;
+                    window.DisplayOptionsChanged -= OnDisplayOptionsChanged;
+                }
+                catch { }
                 window = null;
             }
             try
@@ -181,6 +221,7 @@ namespace Plugin.BatchDefectCoat.Services
                     catch (Exception ex) { log?.Invoke("设置三维统计窗Owner失败：" + ex.Message); }
                 }
                 PositionWindow(created);
+                created.Loaded += OnWindowLoaded;
                 created.Closing += OnWindowClosing;
                 created.ModeChanged += OnWindowModeChanged;
                 created.DisplayOptionsChanged += OnDisplayOptionsChanged;
@@ -224,12 +265,13 @@ namespace Plugin.BatchDefectCoat.Services
 
         private void HideWindow(bool notify)
         {
+            isWindowShown = false;
             CancelInFlight();
             refreshGeneration++;
             pendingParameters = null;
             ClearPlaneCache();
             ReleaseSnapshotCache();
-            if (window != null && window.IsVisible)
+            if (window != null)
             {
                 try
                 {
@@ -274,7 +316,8 @@ namespace Plugin.BatchDefectCoat.Services
         private void OnRefreshTimerTick(object sender, EventArgs e)
         {
             refreshTimer.Stop();
-            RefreshNow(pendingParameters);
+            if (disposed || !isWindowShown) return;
+            RefreshNow(pendingParameters ?? lastParameters);
         }
 
         private void OnWindowModeChanged(GraySurfaceViewMode mode)
@@ -282,7 +325,7 @@ namespace Plugin.BatchDefectCoat.Services
             if (disposed) return;
             CancelInFlight();
             refreshGeneration++;
-            if (pendingParameters != null) RequestRefresh(pendingParameters);
+            if (lastParameters != null) RequestRefresh(lastParameters);
         }
 
         private void OnDisplayOptionsChanged()
@@ -290,7 +333,7 @@ namespace Plugin.BatchDefectCoat.Services
             if (disposed) return;
             CancelInFlight();
             refreshGeneration++;
-            if (pendingParameters != null) RequestRefresh(pendingParameters);
+            if (lastParameters != null) RequestRefresh(lastParameters);
         }
 
         /// <summary>
@@ -441,7 +484,7 @@ namespace Plugin.BatchDefectCoat.Services
 
         private void RefreshNow(ParamsDefectCoat parameters)
         {
-            if (disposed || window == null || !window.IsVisible) return;
+            if (disposed || !isWindowShown || window == null) return;
             GraySurfaceViewMode mode = window.ViewMode;
             GraySurfaceOptions options = BuildSurfaceOptions(parameters, window.UseLocalBackgroundResidual);
             options.Algorithm = mode == GraySurfaceViewMode.Detection
@@ -511,8 +554,8 @@ namespace Plugin.BatchDefectCoat.Services
                     {
                         token.ThrowIfCancellationRequested();
                         bool featureMode = options.Algorithm == GraySurfaceAlgorithm.FeatureMap;
-                        bool needResidual = featureMode || options.UseLocalBackgroundResidual;
-                        if (!HalconRoiGrayExtractor.TryExtract(taskImage, roiCopy, needResidual, featureMode,
+                        bool needResidual = !featureMode && options.UseLocalBackgroundResidual;
+                        if (!HalconRoiGrayExtractor.TryExtract(taskImage, roiCopy, needResidual,
                             out GrayRoiSource source, out string extractError))
                         {
                             error = extractError;
@@ -570,7 +613,7 @@ namespace Plugin.BatchDefectCoat.Services
             GraySurfaceViewMode mode, IList<GraySurfaceDefect> defects, string error)
         {
             if (disposed || generation != refreshGeneration) return;
-            if (window == null || !window.IsVisible) return;
+            if (!isWindowShown || window == null) return;
             if (!string.IsNullOrEmpty(error))
             {
                 SafeShowMessage(error);

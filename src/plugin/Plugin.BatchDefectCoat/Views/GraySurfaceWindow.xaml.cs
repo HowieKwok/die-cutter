@@ -174,7 +174,8 @@ namespace Plugin.BatchDefectCoat.Views
 
             bool validSurface = data != null && !data.IsEmpty;
             bool hasGrid = validSurface && data.GridWidth >= 2 && data.GridHeight >= 2;
-            bool hasTerrain = hasGrid && !data.IsFlat;
+            // 原图模式即使全平也铺一层增强底图曲面，使 ROI 内均匀区与特征区连续
+            bool hasTerrain = hasGrid && (!data.IsFlat || data.IsFeatureMap);
             double hx0 = 0, hx1 = 0, hy0 = 0, hy1 = 0;
             if (hasTerrain)
             {
@@ -204,8 +205,8 @@ namespace Plugin.BatchDefectCoat.Views
                 InfoText.Text = "ROI: --";
                 StatsText.Text = "灰度统计: --";
                 MaskLegendText.Text = "屏蔽区域: 灰色置平";
+                if (CornerLegendText != null) CornerLegendText.Text = "起点/终点: --";
                 DefectLegendText.Visibility = Visibility.Collapsed;
-                UpdateProjectedLabels();
                 return;
             }
 
@@ -216,9 +217,11 @@ namespace Plugin.BatchDefectCoat.Views
                 data.GridWidth, data.GridHeight, imageWidth, imageHeight);
             if (data.IsFeatureMap)
             {
-                StatsText.Text = string.Format("特征: 局部残差+边缘  最大特征 亮+{0:F1} 暗-{1:F1}  [原图]{2}",
+                StatsText.Text = string.Format(
+                    "特征: 背景平台化+CLAHE  背景死区 -{0:F1}/+{1:F1}  边缘门限 {2:F1}  最大特征 亮+{3:F1} 暗-{4:F1}  [原图]{5}",
+                    data.FeatureDeadbandLow, data.FeatureDeadbandHigh, data.FeatureEdgeGate,
                     data.MaxPositiveExcess, data.MaxNegativeExcess,
-                    data.IsFlat ? "  未检出特征（平面仅显示原图）" : string.Empty);
+                    data.IsFlat ? "  未检出特征（曲面平整）" : string.Empty);
             }
             else
             {
@@ -251,7 +254,12 @@ namespace Plugin.BatchDefectCoat.Views
                 DefectLegendText.Visibility = Visibility.Collapsed;
                 DefectLegendText.Text = "缺陷标注: --";
             }
-            UpdateProjectedLabels();
+            if (CornerLegendText != null)
+            {
+                CornerLegendText.Text = string.Format(
+                    "绿钉=起点 (列0, 行0)  橙钉=终点 (列{0}, 行{1})  尺寸 {2}×{3}",
+                    imageWidth - 1, imageHeight - 1, imageWidth, imageHeight);
+            }
         }
 
         /// <summary>窗口隐藏时释放大块位图与灰度缓冲，重新显示时由刷新重建。</summary>
@@ -282,15 +290,12 @@ namespace Plugin.BatchDefectCoat.Views
             InfoText.Text = "ROI: --";
             StatsText.Text = "灰度统计: --";
             MaskLegendText.Text = "屏蔽区域: 灰色置平";
+            if (CornerLegendText != null) CornerLegendText.Text = "起点/终点: --";
             if (DefectLegendText != null)
             {
                 DefectLegendText.Visibility = Visibility.Collapsed;
                 DefectLegendText.Text = "缺陷标注: --";
             }
-            if (OriginLabel != null) OriginLabel.Visibility = Visibility.Collapsed;
-            if (SizeLabel != null) SizeLabel.Visibility = Visibility.Collapsed;
-            if (OriginLeader != null) OriginLeader.Visibility = Visibility.Collapsed;
-            if (SizeLeader != null) SizeLeader.Visibility = Visibility.Collapsed;
         }
 
         private void SetupScene()
@@ -513,8 +518,11 @@ namespace Plugin.BatchDefectCoat.Views
 
         private bool IsTerrainCellRendered(int gx, int gy)
         {
-            if (data == null || data.IsFlat || data.GridWidth < 2 || data.GridHeight < 2) return false;
+            if (data == null || data.GridWidth < 2 || data.GridHeight < 2) return false;
             if (gx < 0 || gy < 0 || gx >= data.GridWidth - 1 || gy >= data.GridHeight - 1) return false;
+            // 原图模式整幅 ROI 都由增强贴图曲面覆盖，均匀区为 z=0 平面
+            if (data.IsFeatureMap) return true;
+            if (data.IsFlat) return false;
             float[,] heights = displayHeights ?? data.Heights;
             const double eps = 1e-6;
             return Math.Abs(heights[gy, gx]) > eps
@@ -524,8 +532,8 @@ namespace Plugin.BatchDefectCoat.Views
         }
 
         /// <summary>
-        /// 展示高度对稀疏峰做 3×3 有符号扩散（中心 1、十字 0.65、对角 0.42），
-        /// 让单格小缺陷显示为可辨识的小山丘而非细针。
+        /// 展示高度：原图模式做 3×3 高斯平滑抑制毛刺；
+        /// 检测模式对稀疏峰做 3×3 有符号扩散（中心 1、十字 0.65、对角 0.42），让单格小缺陷可辨识。
         /// </summary>
         private void BuildDisplayHeights()
         {
@@ -534,6 +542,35 @@ namespace Plugin.BatchDefectCoat.Views
                 return;
             int gw = data.GridWidth;
             int gh = data.GridHeight;
+            if (data.IsFeatureMap)
+            {
+                float[,] smoothed = new float[gh, gw];
+                for (int gy = 0; gy < gh; gy++)
+                {
+                    for (int gx = 0; gx < gw; gx++)
+                    {
+                        if (data.Masked[gy, gx]) continue;
+                        double sum = 0;
+                        double weightSum = 0;
+                        for (int dy = -1; dy <= 1; dy++)
+                        {
+                            int ny = gy + dy;
+                            if (ny < 0 || ny >= gh) continue;
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                int nx = gx + dx;
+                                if (nx < 0 || nx >= gw || data.Masked[ny, nx]) continue;
+                                double weight = dx == 0 && dy == 0 ? 4.0 : (dx == 0 || dy == 0 ? 2.0 : 1.0);
+                                sum += data.Heights[ny, nx] * weight;
+                                weightSum += weight;
+                            }
+                        }
+                        smoothed[gy, gx] = weightSum > 0 ? (float)(sum / weightSum) : 0f;
+                    }
+                }
+                displayHeights = smoothed;
+                return;
+            }
             float[,] expanded = new float[gh, gw];
             const double eps = 1e-6;
             for (int gy = 0; gy < gh; gy++)
@@ -803,7 +840,6 @@ namespace Plugin.BatchDefectCoat.Views
             camera.UpDirection = new Vector3D(0, 0, 1);
             camera.NearPlaneDistance = Math.Max(0.01, distance * 0.002);
             camera.FarPlaneDistance = Math.Max(100.0, distance * 50 + Math.Max(imageWidth, imageHeight) * 4);
-            UpdateProjectedLabels();
         }
 
         private void ResetCamera()
@@ -814,94 +850,6 @@ namespace Plugin.BatchDefectCoat.Views
             distance = maxDim * 1.25;
             target = new Point3D(imageWidth * 0.5, imageHeight * 0.5, heightAmp * 0.25);
             UpdateCamera();
-        }
-
-        private bool TryProject(Point3D world, out Point screen)
-        {
-            screen = new Point();
-            if (SurfaceViewport == null || SurfaceViewport.ActualWidth <= 0 || SurfaceViewport.ActualHeight <= 0)
-                return false;
-            Vector3D forward = camera.LookDirection;
-            if (forward.Length < 1e-9) return false;
-            forward.Normalize();
-            Vector3D up = camera.UpDirection;
-            Vector3D right = Vector3D.CrossProduct(forward, up);
-            if (right.Length < 1e-9) return false;
-            right.Normalize();
-            up = Vector3D.CrossProduct(right, forward);
-            up.Normalize();
-            Vector3D rel = world - camera.Position;
-            double z = Vector3D.DotProduct(rel, forward);
-            if (z <= Math.Max(0.001, camera.NearPlaneDistance)) return false;
-            double f = 1.0 / Math.Tan(camera.FieldOfView * Math.PI / 360.0);
-            double aspect = SurfaceViewport.ActualWidth / SurfaceViewport.ActualHeight;
-            double nx = Vector3D.DotProduct(rel, right) / z * f / aspect;
-            double ny = Vector3D.DotProduct(rel, up) / z * f;
-            screen = new Point(
-                (nx * 0.5 + 0.5) * SurfaceViewport.ActualWidth,
-                (1.0 - (ny * 0.5 + 0.5)) * SurfaceViewport.ActualHeight);
-            return true;
-        }
-
-        private void UpdateProjectedLabels()
-        {
-            if (OriginLabel == null || SizeLabel == null) return;
-            if (planeImage == null || imageWidth <= 0 || imageHeight <= 0)
-            {
-                OriginLabel.Visibility = Visibility.Collapsed;
-                SizeLabel.Visibility = Visibility.Collapsed;
-                if (OriginLeader != null) OriginLeader.Visibility = Visibility.Collapsed;
-                if (SizeLeader != null) SizeLeader.Visibility = Visibility.Collapsed;
-                return;
-            }
-            OriginLabelText.Text = "原点 (列0, 行0)";
-            SizeLabelText.Text = string.Format("终点 (列{0}, 行{1})  尺寸 {2}×{3}",
-                imageWidth - 1, imageHeight - 1, imageWidth, imageHeight);
-            bool okOrigin = TryProject(new Point3D(0, imageHeight - 1, 0), out Point originScreen);
-            Rect originRect = PlaceLabel(OriginLabel, originScreen, okOrigin, 16, 16, false);
-            UpdateLeader(OriginLeader, originScreen, originRect, okOrigin);
-            bool okEnd = TryProject(new Point3D(imageWidth - 1, 0, 0), out Point endScreen);
-            Rect endRect = PlaceLabel(SizeLabel, endScreen, okEnd, -16, -16, true);
-            UpdateLeader(SizeLeader, endScreen, endRect, okEnd);
-        }
-
-        private Rect PlaceLabel(FrameworkElement label, Point screen, bool visible, double dx, double dy, bool useRightBottom)
-        {
-            if (!visible)
-            {
-                label.Visibility = Visibility.Collapsed;
-                return Rect.Empty;
-            }
-            label.Visibility = Visibility.Visible;
-            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            Size size = label.DesiredSize;
-            double left = useRightBottom ? screen.X + dx - size.Width : screen.X + dx;
-            double top = useRightBottom ? screen.Y + dy - size.Height : screen.Y + dy;
-            left = Clamp(left, 4, Math.Max(4, SurfaceHost.ActualWidth - size.Width - 4));
-            top = Clamp(top, 4, Math.Max(4, SurfaceHost.ActualHeight - size.Height - 4));
-            Canvas.SetLeft(label, left);
-            Canvas.SetTop(label, top);
-            return new Rect(left, top, size.Width, size.Height);
-        }
-
-        private static void UpdateLeader(System.Windows.Shapes.Line line, Point marker, Rect labelRect, bool visible)
-        {
-            if (line == null) return;
-            if (!visible || labelRect.IsEmpty)
-            {
-                line.Visibility = Visibility.Collapsed;
-                return;
-            }
-            line.Visibility = Visibility.Visible;
-            line.X1 = marker.X;
-            line.Y1 = marker.Y;
-            line.X2 = Clamp(marker.X, labelRect.Left, labelRect.Right);
-            line.Y2 = Clamp(marker.Y, labelRect.Top, labelRect.Bottom);
-        }
-
-        private void OnSurfaceSizeChanged(object sender, SizeChangedEventArgs e)
-        {
-            UpdateProjectedLabels();
         }
 
         private void OnSurfaceMouseDown(object sender, MouseButtonEventArgs e)
