@@ -453,7 +453,7 @@
 
 
 
-                <!--  NG小图  -->
+                <!--  缺陷小图  -->
                 <Grid
                     x:Name="NGSmallImageRow"
                     Grid.Row="6"
@@ -468,7 +468,7 @@
 
                     <Label
                         Grid.Column="0"
-                        Content="NG小图"
+                        Content="缺陷小图"
                         Style="{StaticResource LabelStyle}" />
                     <ComboBox
                         x:Name="NGSmallImageFormatComboBox"

@@ -334,9 +334,10 @@ namespace Mef_VisionFrame
         }
 
         /// <summary>
-        /// 切换到目标配方：写 SystemParam.RecipeName 后退出程序，由下次启动生效。
+        /// 切换到目标配方：只在设备真正空闲时允许，写入 SystemParam.RecipeName 后
+        /// 走统一 AppRestart 协调器自动重启生效（释放设备→退出→引导等待旧 PID→拉起新进程）。
         ///
-        /// 三条约束按顺序：拿不到目标 → 提示；已是当前配方 → 提示；生产中 → 拒绝。
+        /// 三条约束按顺序：拿不到目标 → 提示；已是当前配方 → 提示；非空闲 → 拒绝。
         /// 只有全部通过才读盘加载，避免用户取消后 CurrentCraftBase 与 craftBase 指不同配方。
         /// </summary>
         private void SwitchToRecipe(CraftRow row)
@@ -349,48 +350,104 @@ namespace Mef_VisionFrame
                 return;
             }
 
-            if (Project.Instance.Is_MojuanStart)
+            ServerBase server = ProjectFactory.F_Server == null ? null : ProjectFactory.F_Server.WorkServerBase;
+            if (server == null)
             {
-                MessageBox.Show("正在生产中，不能切换配方。请先停机。");
+                MessageBox.Show("服务尚未就绪，无法切换配方。");
                 return;
             }
 
-            if (M_FormCraftBase != null && M_FormCraftBase.HasUnsavedChanges)
+            string idleReason;
+            if (!server.TryBeginIdleSwitch(out idleReason))
             {
-                DialogResult unsaved = MessageBox.Show(
-                    "当前配方有未保存的修改，切换生产配方后将丢失。是否继续？",
-                    "未保存的修改", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                if (unsaved != DialogResult.Yes)
+                MessageBox.Show("当前无法切换配方：" + Environment.NewLine + (idleReason ?? "设备不在空闲状态。"),
+                    "切换配方", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            CraftBase originalCraft = Project.Instance.craftBase;
+            string originalRecipeName = VM.systemInfo.RecipeName;
+            bool handedOff = false;
+            try
+            {
+                if (M_FormCraftBase != null && M_FormCraftBase.HasUnsavedChanges)
                 {
-                    RestoreCurrentRecipeRow();
+                    DialogResult unsaved = MessageBox.Show(
+                        "当前配方有未保存的修改，切换生产配方后将丢失。是否继续？",
+                        "未保存的修改", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (unsaved != DialogResult.Yes)
+                    {
+                        RestoreCurrentRecipeRow();
+                        return;
+                    }
+                }
+
+                CraftBase target = Craft_ModelService.GetCraft(VM.CraftBasePath, MachineType, row.CraftName);
+                if (target == null)
+                {
+                    MessageBox.Show($"配方【{row.CraftName}】加载失败，无法切换。");
                     return;
                 }
-            }
 
-            CraftBase target = Craft_ModelService.GetCraft(VM.CraftBasePath, MachineType, row.CraftName);
-            if (target == null)
+                string str = "";
+                str += $"是否切换配方?\r\n 切换后软件将自动重启并生效。";
+                str += $"\r\n 当前配方：{VM.M_craftBase.RecipeName}，工艺极性：{VM.M_craftBase.Electrode}";
+                str += $"\r\n 切换配方：{target.RecipeName}，工艺极性：{target.Electrode}";
+
+                if (MessageBox.Show(str, "切换配方", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                // 弹窗期间状态可能变化，保存前在切换互斥保护下再次校验空闲。
+                if (!server.TryCheckIdleForSwitch(out idleReason))
+                {
+                    MessageBox.Show("状态已变化，已取消切换配方：" + Environment.NewLine + (idleReason ?? "设备不再空闲。"),
+                        "切换配方", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                Project.Instance.craftBase = target;
+                VM.systemInfo.RecipeName = target.RecipeName;
+                if (!VM.systemInfo.Save())
+                {
+                    Project.Instance.craftBase = originalCraft;
+                    VM.systemInfo.RecipeName = originalRecipeName;
+                    MessageBox.Show("配方切换配置保存失败，请检查 SystemParam.json 是否可写。", "保存失败",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                string restartError;
+                if (!AppRestart.TryScheduleRelaunch(out restartError))
+                {
+                    Project.Instance.craftBase = originalCraft;
+                    VM.systemInfo.RecipeName = originalRecipeName;
+                    bool rollbackSaved = false;
+                    try { rollbackSaved = VM.systemInfo.Save(); }
+                    catch (Exception ex)
+                    {
+                        try { Log4netRecord.ErrorLog.Error("切换配方：回滚配方配置异常", ex); } catch { }
+                    }
+                    try { Log4netRecord.ErrorLog.Error("切换配方：拉起重启引导失败：" + restartError); } catch { }
+
+                    string rollbackText = rollbackSaved
+                        ? "已恢复原配方，请排查后重试。"
+                        : "回滚原配方配置失败，请核对 SystemParam.json 后再操作。";
+                    MessageBox.Show("重启程序失败：" + restartError + "。" + Environment.NewLine + rollbackText,
+                        "重启失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                M_FormCraftBase?.MarkSaved();
+                handedOff = true;
+                this.Hide();
+                AppRestart.ReleaseDevicesAndExit();
+            }
+            finally
             {
-                MessageBox.Show($"配方【{row.CraftName}】加载失败，无法切换。");
-                return;
+                if (!handedOff) server.EndIdleSwitch();
             }
-
-            string str = "";
-            str += $"是否切换配方?\r\n 切换后软件将自动关闭，请手动重启生效。";
-            str += $"\r\n 当前配方：{VM.M_craftBase.RecipeName}，工艺极性：{VM.M_craftBase.Electrode}";
-            str += $"\r\n 切换配方：{target.RecipeName}，工艺极性：{target.Electrode}";
-
-            if (MessageBox.Show(str, "切换配方", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-            {
-                return;
-            }
-
-            Project.Instance.craftBase = target;
-            M_FormCraftBase?.MarkSaved();
-            VM.systemInfo.RecipeName = target.RecipeName;
-            VM.systemInfo.Save();
-            this.Hide();
-
-            Environment.Exit(0); //关闭整个工程
         }
 
         private void tableCrafts_CellMouseClick(object sender, DataGridViewCellMouseEventArgs e)

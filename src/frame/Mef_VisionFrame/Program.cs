@@ -16,12 +16,25 @@ namespace Mef_VisionFrame
         [STAThread]
         static void Main()
         {
+            // 统一参数根路径：所有基于 Environment.CurrentDirectory 的配置/插件路径都以程序目录为准，
+            // 避免 Release 从其它工作目录启动时“保存到一个目录、重启后读另一个目录”。
+            Environment.CurrentDirectory = AppDomain.CurrentDomain.BaseDirectory;
+
+            string[] startupArgs = Environment.GetCommandLineArgs();
+
+            // relaunch 引导模式：只等旧进程退出后拉起新进程，不初始化任何业务与设备。
+            int relaunchPid;
+            if (AppRestart.TryGetRelaunchPid(startupArgs, out relaunchPid))
+            {
+                AppRestart.RunRelaunchHelper(relaunchPid);
+                return;
+            }
+
             // 必须在任何 MessageBox/窗体创建之前安装：后台线程与 UI 线程都要留下崩溃日志
             Mef_VisionFrame.Diagnostics.UnattendedGuard.Install();
 
-            // 自重启场景：切换运行模式后由旧进程拉起新进程并带 --restart，
-            // 此时两个进程短暂并存，不能被下面的单实例检查误拦退出。
-            string[] startupArgs = Environment.GetCommandLineArgs();
+            // 自重启场景：由 relaunch 引导在旧进程退出后拉起新进程并带 --restart，
+            // 新进程放行单实例检查（引导进程可能尚未完全退出）。
             bool restarting = startupArgs.Any(a => string.Equals(a, "--restart", StringComparison.OrdinalIgnoreCase));
             if (!restarting && System.Diagnostics.Process.GetProcessesByName(System.Diagnostics.Process.GetCurrentProcess().ProcessName).Length > 1)
             {

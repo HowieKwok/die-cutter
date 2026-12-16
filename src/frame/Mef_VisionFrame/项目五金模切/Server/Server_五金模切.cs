@@ -159,6 +159,12 @@ namespace Mef_VisionFrame
         {
             try
             {
+                if (IsIdleSwitchInProgress)
+                {
+                    AppLog.Warn("正在切换运行配置，拒绝启动流程。");
+                    return false;
+                }
+
                 // 序列器封组窗口与合并槽等待必须同源：两套超时不一致会让迟到帧在两边错号。
                 Frame_Core.业务参数类.五金模切帧序号.Size.WindowMilliseconds = ReadSizeWaitMs();
                 Frame_Core.业务参数类.五金模切帧序号.Size.MaxJoinIdleMilliseconds = ReadSizeMaxJoinIdleMs();
@@ -260,6 +266,76 @@ namespace Mef_VisionFrame
             AppLog.Info("五金模切不再支持 CCD 软件复位，请使用【结束膜卷】/【开始膜卷】。");
         }
 
+        /// <summary>
+        /// 五金空闲守卫：必须是控制器 Idle（Paused 不是空闲），且帧/结果/在途缓存全部清空。
+        /// </summary>
+        public override bool TryCheckIdleForSwitch(out string reason)
+        {
+            MetalRunController run = RunControl;
+            if (run == null)
+            {
+                reason = "运行控制器尚未就绪。";
+                return false;
+            }
+
+            if (run.State != MetalRunState.Idle)
+            {
+                switch (run.State)
+                {
+                    case MetalRunState.Running:
+                        reason = "当前正在运行，请先结束膜卷并回到空闲状态后再切换。";
+                        break;
+                    case MetalRunState.Paused:
+                        reason = "当前处于暂停状态，请先结束膜卷并回到空闲状态后再切换。";
+                        break;
+                    case MetalRunState.Stopping:
+                        reason = "正在停止排空，请等待排空结束后再切换。";
+                        break;
+                    case MetalRunState.Faulted:
+                        reason = "当前为故障态，请重启软件后再切换。";
+                        break;
+                    default:
+                        reason = "当前不是空闲状态，无法切换模式。";
+                        break;
+                }
+                return false;
+            }
+
+            if (run.StepBusy || run.IsEndPending)
+            {
+                reason = "当前仍有单步或结束确认在途，无法切换模式。";
+                return false;
+            }
+
+            if (!TryCheckCommonIdleForSwitch(out reason)) return false;
+
+            MetalRunPending pending;
+            try
+            {
+                pending = InspectPending() ?? new MetalRunPending();
+            }
+            catch (Exception ex)
+            {
+                reason = "读取待处理缓存失败：" + ex.Message;
+                return false;
+            }
+
+            if (pending.FrameQueueCount > 0 || pending.CallbackInFlight > 0)
+            {
+                reason = "仍有图片缓存未处理：" + pending.FrameDetail;
+                return false;
+            }
+
+            if (pending.DrainRemaining > 0 || pending.InFlightProductCount > 0)
+            {
+                reason = "仍有结果或在途产品未处理：" + pending.ToDisplayText();
+                return false;
+            }
+
+            reason = null;
+            return true;
+        }
+
         #endregion
 
         #region 膜卷
@@ -267,6 +343,11 @@ namespace Mef_VisionFrame
         /// <summary>兼容旧调用：界面新代码直接走 RunControl.StartFilmRoll。</summary>
         public override bool StartFilmRoll(string filmRollName)
         {
+            if (IsIdleSwitchInProgress)
+            {
+                MessageBox.Show("正在切换运行配置，请稍候。");
+                return false;
+            }
             if (RunControl == null)
             {
                 MessageBox.Show("运行控制器未初始化");

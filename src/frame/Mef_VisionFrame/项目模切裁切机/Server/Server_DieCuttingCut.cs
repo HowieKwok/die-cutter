@@ -9,6 +9,7 @@ using Eholly.Lib.Controls;
 using Eholly.ZChart.Models;
 using EHolly.FormControl;
 using Frame_Core;
+using Frame_Core.业务参数类;
 using Frame_Core.流程汇总文件.产品类;
 using FrameCommunity;
 using FrameCommunity.PID;
@@ -59,6 +60,8 @@ namespace Mef_VisionFrame
         UC_DieCuttingCut View => ProjectFactory.F_View.ProjectView as UC_DieCuttingCut;
         public Model_DieCuttingCut Data;
         private Frame_Core.业务参数类.PLC心跳驱动 _heartbeat;
+        /// <summary>DataSave 是否正在取队列/写盘；空闲切换守卫必须等待其结束，避免退出时截断 CSV。</summary>
+        private volatile bool _dataSaveInProgress;
         public override event Action RefreshToolView;
         public override event Action InitView;
         public override event Action RefreshView;
@@ -2626,11 +2629,88 @@ namespace Mef_VisionFrame
 
         // 旧仿真取图（SimLoadImage）已移除：仿真改由 SimCamera 取图，与真机走同一条队列与回调路径。
 
+        /// <summary>
+        /// 激光空闲守卫：跨机型通用检查 + 激光产品/尺寸合片/保存队列必须清空。
+        /// </summary>
+        public override bool TryCheckIdleForSwitch(out string reason)
+        {
+            if (!TryCheckCommonIdleForSwitch(out reason)) return false;
+
+            // EA 待处理队列（imageInfos 是拼大图滚动窗口，不能作为空闲依据）。
+            foreach (KeyValuePair<int, BaseProParam> pair in Project.Instance.baseProDevice.m_DicCamOperaParam)
+            {
+                DieCutParam cut = pair.Value as DieCutParam;
+                if (cut == null) continue;
+
+                int eaCount;
+                lock (cut.m_lImgInfolock)
+                {
+                    eaCount = cut.imageEAInfos == null ? 0 : cut.imageEAInfos.Count;
+                }
+                if (eaCount > 0)
+                {
+                    string camName = string.IsNullOrEmpty(cut.strCamreaName) ? ("相机" + pair.Key) : cut.strCamreaName;
+                    reason = "仍有 EA 图像缓存未处理：" + camName + " " + eaCount + " 张。";
+                    return false;
+                }
+            }
+
+            if (Data != null)
+            {
+                int productQueue = Data.ALine_DieCutEAProduct.Count
+                                 + Data.BLine_DieCutEAProduct.Count
+                                 + Data.Station1_Product.Count;
+                if (productQueue > 0)
+                {
+                    reason = "仍有产品结果队列未处理：" + productQueue + " 项。";
+                    return false;
+                }
+
+                int pendingSize = 0;
+                lock (Data._sync)
+                {
+                    pendingSize = Data._pending.Count;
+                }
+                if (pendingSize > 0)
+                {
+                    reason = "尺寸工位仍有未凑齐产品：" + pendingSize + " 组。";
+                    return false;
+                }
+
+                if (Data.DefectStation_BindingDatasSave.Count > 0
+                    || Data.SizeStation_BindingDatasSave.Count > 0)
+                {
+                    reason = "仍有统计数据待保存。";
+                    return false;
+                }
+
+                if (_dataSaveInProgress)
+                {
+                    reason = "数据正在写盘，请稍候再切换。";
+                    return false;
+                }
+
+                if (!Data.DataSaveQueue.Data.IsEmpty)
+                {
+                    reason = "仍有数据保存队列未处理。";
+                    return false;
+                }
+            }
+
+            reason = null;
+            return true;
+        }
 
         public override bool StartFilmRoll(string filmRollName)
         {
             return ExecuteMethodClass.ExecuteMethodContainErrShow(() =>
             {
+                if (IsIdleSwitchInProgress)
+                {
+                    System.Windows.Forms.MessageBox.Show("正在切换运行配置，请稍候。");
+                    return false;
+                }
+
                 //用正则表达式判断是否为合法的膜卷号，合法的膜卷号由数字和字母和正常符号（-）并且无空格
                 if (!System.Text.RegularExpressions.Regex.IsMatch(filmRollName, "^[a-zA-Z0-9-]+$"))
                 {
@@ -2717,6 +2797,11 @@ namespace Mef_VisionFrame
         {
             return ExecuteMethodClass.ExecuteMethodContainErrShow(() =>
             {
+                if (IsIdleSwitchInProgress)
+                {
+                    System.Windows.Forms.MessageBox.Show("正在切换运行配置，请稍候。");
+                    return false;
+                }
                 if (!Project.Instance.Is_MojuanStart)
                 {
                     // Project.Instance.m_SlaveMachine.Remo.SendMsg("FJ_ERROR", "副机开始运行失败");
@@ -2882,10 +2967,12 @@ namespace Mef_VisionFrame
 
         public override void DataSave()
         {
-            ExecuteMethodClass.ExecuteMethod(() =>
+            _dataSaveInProgress = true;
+            try
             {
-                if (Project.Instance.Is_MojuanStart)
+                ExecuteMethodClass.ExecuteMethod(() =>
                 {
+                    // 停止膜卷后仍要排空统计保存队列，否则残留数据既会丢失，也会永久阻塞模式切换。
                     if (Data.DefectStation_BindingDatasSave.Count > 0)
                     {
                         var RowData = Data.DefectStation_BindingDatasSave.Dequeue().ToDataList();
@@ -2899,29 +2986,31 @@ namespace Mef_VisionFrame
                         FileOperationCSV.WriteData_CSV(Data.Station3_StatisticsPath, RowData, "极片尺寸工位数据统计");
                     }
 
-                }
+                    var dataSaveClasses = Data.DataSaveQueue.Data.DequeueBatch();
+                    var dataSaveClassesGroupBy = dataSaveClasses.GroupBy(p => p.FileSave_Path).ToList();
+
+                    foreach (var item in dataSaveClassesGroupBy)
+                    {
+                        var firstItem = item.First();
 
 
-                var dataSaveClasses = Data.DataSaveQueue.Data.DequeueBatch();
-                var dataSaveClassesGroupBy = dataSaveClasses.GroupBy(p => p.FileSave_Path).ToList();
+                        // 收集所有行
+                        var allRows = item
+                            .Where(x => x.rowDatas != null && x.rowDatas.Count > 0)
+                            .SelectMany(x => x.rowDatas)
+                            .ToList();
 
-                foreach (var item in dataSaveClassesGroupBy)
-                {
-                    var firstItem = item.First();
+                        // 如果没有数据，跳过
+                        if (allRows.Count == 0) continue;
 
-
-                    // 收集所有行
-                    var allRows = item
-                        .Where(x => x.rowDatas != null && x.rowDatas.Count > 0)
-                        .SelectMany(x => x.rowDatas)
-                        .ToList();
-
-                    // 如果没有数据，跳过
-                    if (allRows.Count == 0) continue;
-
-                    FileOperationCSV.WriteData_CSV(firstItem.FileSave_Path, firstItem.FileSave_Title.ToArray(), allRows, firstItem.Source);
-                }
-            });
+                        FileOperationCSV.WriteData_CSV(firstItem.FileSave_Path, firstItem.FileSave_Title.ToArray(), allRows, firstItem.Source);
+                    }
+                });
+            }
+            finally
+            {
+                _dataSaveInProgress = false;
+            }
         }
 
         public override void DataProcess()
