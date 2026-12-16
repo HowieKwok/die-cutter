@@ -55,6 +55,13 @@ namespace Plugin.BatchDefectCoat.WPF架构
 
             vm.AttachHalconView(new HalconViewRoiAdapter(mainHalconWindow));
             vm.AttachPreviewWindows(regionHalconWindow, smallHalconWindow, preprocessHalconWindow);
+            Loaded += OnViewLoaded;
+        }
+
+        /// <summary>页面加载后把宿主窗口交给 ViewModel，供三维统计窗设置 Owner 与初始位置。</summary>
+        private void OnViewLoaded(object sender, RoutedEventArgs e)
+        {
+            vm?.AttachHostWindow(Window.GetWindow(this));
         }
 
         /// <summary>宿主读取插件对象入口，直接转发给 ViewModel。</summary>

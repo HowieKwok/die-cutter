@@ -322,6 +322,9 @@ namespace Plugin.BatchDefectCoat.ViewModels
 
         private void NotifyBatchStateChanged()
         {
+            // 批量执行期间（含暂停）自动隐藏三维统计窗并取消图标选中；结束后保持隐藏由用户手动再开
+            if (IsBatchActive && isGraySurfaceVisible)
+                IsGraySurfaceVisible = false;
             OnPropertyChanged(nameof(BatchState));
             OnPropertyChanged(nameof(BatchButtonText));
             OnPropertyChanged(nameof(BatchPauseActionText));
@@ -1988,6 +1991,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             SyncRectangle1FieldsFromEditRoi();
             SyncViewFromEditRoi();
             OnPropertyChanged(nameof(Params));
+            OnPropertyChanged(nameof(EnableMaskRoi));
             OnPropertyChanged(nameof(PartitionDirection));
             OnPropertyChanged(nameof(PartitionTotalLengthText));
             OnPropertyChanged(nameof(PartitionFixedWidthText));
