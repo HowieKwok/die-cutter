@@ -48,6 +48,14 @@ namespace Plugin.DefectCoat.ViewModels
         private HalconPreviewAdapter smallPreview;
         /// <summary>预处理图预览适配器；用于显示 ho_PreprocessImage 和分类叠加区域。</summary>
         private HalconPreviewAdapter preprocessPreview;
+        /// <summary>三维灰度分布统计窗协调器；负责窗口显隐、防抖刷新和关闭拦截。</summary>
+        private GraySurfaceController graySurface;
+        /// <summary>三维灰度分布统计窗是否可见，与主图标题栏图标选中状态双向绑定。</summary>
+        private bool isGraySurfaceVisible;
+        /// <summary>ROI 拖动中延迟到左键松开后再刷新三维统计图的计时器。</summary>
+        private System.Windows.Threading.DispatcherTimer roiReleaseTimer;
+        /// <summary>ROI 拖动期间存在待执行的松开后刷新。</summary>
+        private bool pendingRoiReleaseRefresh;
         /// <summary>主界面状态栏文本，仅用于界面提示，不参与参数保存。</summary>
         private string statusText = "等待导入图像";
         /// <summary>主图鼠标所在位置、灰度等信息文本，由 HalconViewRoiAdapter 鼠标事件刷新。</summary>
@@ -147,6 +155,7 @@ namespace Plugin.DefectCoat.ViewModels
             selectedFeature = selectedNgType == null ? null : selectedNgType.Features.FirstOrDefault();
             selectedFeatureOption = selectedFeature == null ? FeatureTypes.FirstOrDefault() : FeatureCatalog.Get(selectedFeature.FeatureType);
             UpdateRoiInfo();
+            graySurface = new GraySurfaceController(OnGraySurfaceVisibilityChanged, AddDebug);
             AddDebug("模块初始化完成。");
         }
 
@@ -156,6 +165,75 @@ namespace Plugin.DefectCoat.ViewModels
         public IPlugin PluginObject => plugin;
         /// <summary>提供给宿主框架读取的参数基类引用，实际类型应为 ParamsDefectCoat。</summary>
         public PluginParamsBase PluginParams => plugin.PluginParams;
+
+        /// <summary>
+        /// 三维灰度分布统计窗是否可见，与主图标题栏切换图标双向绑定。
+        /// 设为 true 时显示并刷新；设为 false 时隐藏。
+        /// </summary>
+        public bool IsGraySurfaceVisible
+        {
+            get { return isGraySurfaceVisible; }
+            set
+            {
+                if (isGraySurfaceVisible == value) return;
+                if (value)
+                {
+                    if (graySurface == null || !graySurface.SetVisible(true))
+                    {
+                        // 窗口创建或显示失败时保持未选中，避免状态与界面不一致
+                        OnPropertyChanged(nameof(IsGraySurfaceVisible));
+                        return;
+                    }
+                    isGraySurfaceVisible = true;
+                    OnPropertyChanged(nameof(IsGraySurfaceVisible));
+                    halconView?.SyncRoiFromParams(Params);
+                    RefreshGraySurface();
+                }
+                else
+                {
+                    isGraySurfaceVisible = false;
+                    OnPropertyChanged(nameof(IsGraySurfaceVisible));
+                    graySurface?.SetVisible(false);
+                }
+            }
+        }
+
+        /// <summary>启用屏蔽ROI开关的界面包装；Params 本身不通知属性变更，切换后需要主动刷新三维灰度图。</summary>
+        public bool EnableMaskRoi
+        {
+            get { return Params != null && Params.EnableMaskRoi; }
+            set
+            {
+                if (Params == null || Params.EnableMaskRoi == value) return;
+                Params.EnableMaskRoi = value;
+                OnPropertyChanged(nameof(EnableMaskRoi));
+                RefreshGraySurface();
+            }
+        }
+
+        /// <summary>页面加载后把宿主窗口交给三维统计窗协调器，用于设置 Owner 与初始位置。</summary>
+        public void AttachHostWindow(Window owner)
+        {
+            graySurface?.AttachHostWindow(owner);
+        }
+
+        /// <summary>
+        /// 请求刷新三维灰度分布统计窗：统计窗隐藏时由控制器缓存最新参数，
+        /// 窗口显示时自动补刷，不依赖调用方再点刷新按钮。
+        /// </summary>
+        private void RefreshGraySurface()
+        {
+            if (graySurface == null) return;
+            graySurface.RequestRefresh(Params);
+        }
+
+        /// <summary>统计窗被用户点击关闭按钮（等同隐藏）时同步图标状态，不反向调用 SetVisible。</summary>
+        private void OnGraySurfaceVisibilityChanged(bool visible)
+        {
+            if (isGraySurfaceVisible == visible) return;
+            isGraySurfaceVisible = visible;
+            OnPropertyChanged(nameof(IsGraySurfaceVisible));
+        }
         /// <summary>主检测结果表数据源。集合项持有 HObject 结果引用，清空或释放前必须先解除选中引用。</summary>
         public ObservableCollection<NgDefectResult> Results { get; }
         /// <summary>分类结果窗口数据源。与 Params.NgResults 同步，不单独拥有结果对象释放权。</summary>
@@ -466,11 +544,13 @@ namespace Plugin.DefectCoat.ViewModels
             OnPropertyChanged(nameof(FeatureRuleConfig));
             OnPropertyChanged(nameof(ModelClassifierConfig));
             OnPropertyChanged(nameof(ShowViewRoi));
+            OnPropertyChanged(nameof(EnableMaskRoi));
             SyncRectangle1FieldsFromEditRoi();
             UpdateRoiInfo();
             halconView?.RefreshFromParams(Params, Params.ho_Image != null && Params.ho_Image.IsInitialized());
             SyncViewFromEditRoi();
             RefreshResultCollectionsFromParams();
+            RefreshGraySurface();
         }
 
         /// <summary>
@@ -553,6 +633,9 @@ namespace Plugin.DefectCoat.ViewModels
         /// <summary>宿主执行后通知入口，刷新耗时和成功/失败状态文本。</summary>
         public void AfterRun(bool success, long elapsedMs)
         {
+            // 宿主可能已替换输入图或 ROI，自动同步主图 ROI 框，无需用户再点“绘制/刷新ROI”
+            if (Params != null && Params.ho_Image != null)
+                halconView?.SyncRoiFromParams(Params);
             RunElapsedText = string.Format("耗时：{0} ms", elapsedMs);
             StatusText = success ? "宿主执行完成。" : Params.m_strRunMessage;
         }
@@ -583,8 +666,10 @@ namespace Plugin.DefectCoat.ViewModels
         public void OnPluginExecutedFromOutside(PluginExecuteCompletedEventArgs e)
         {
             RefreshResultCollectionsFromParams();
+            halconView?.SyncRoiFromParams(Params);
             halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion);
             ShowPreprocessPreview(true);
+            RefreshGraySurface();
             RunElapsedText = string.Format("耗时：{0} ms", e == null ? Params.m_fElapsedMs : e.ElapsedMs);
             StatusText = e == null ? Params.m_strRunMessage : e.Message;
         }
@@ -625,6 +710,19 @@ namespace Plugin.DefectCoat.ViewModels
         /// </summary>
         public void Close()
         {
+            pendingRoiReleaseRefresh = false;
+            if (roiReleaseTimer != null)
+            {
+                roiReleaseTimer.Stop();
+                roiReleaseTimer.Tick -= OnRoiReleaseTimerTick;
+                roiReleaseTimer = null;
+            }
+            if (graySurface != null)
+            {
+                graySurface.Dispose();
+                graySurface = null;
+            }
+            isGraySurfaceVisible = false;
             if (halconView != null)
             {
                 halconView.RoiChanged -= OnRoiChanged;
@@ -743,7 +841,7 @@ namespace Plugin.DefectCoat.ViewModels
             regionPreview?.ShowImage(Params.ho_Image, true);
             smallPreview?.ShowImage(Params.ho_Image, true);
             preprocessPreview?.ShowImage(Params.ho_Image, true);
-          
+            RefreshGraySurface();
 
             AddDebug("导入图像：" + dialog.FileName);
             StatusText = "已导入图像：" + ImageName;
@@ -774,6 +872,7 @@ namespace Plugin.DefectCoat.ViewModels
             OnPropertyChanged(nameof(Params));
             RefreshEditRoiBindings();
             UpdateRoiInfo();
+            RefreshGraySurface();
             AddDebug("ROI数据已同步：" + RoiInfo);
             StatusText = "ROI数据已同步到参数。";
         }
@@ -1749,6 +1848,7 @@ namespace Plugin.DefectCoat.ViewModels
 
             NormalizeRoiDerivedFields(roi);
             halconView?.SyncActiveRectangle1(roi.Row1, roi.Col1, roi.Row2, roi.Col2);
+            RefreshGraySurface();
         }
 
         /// <summary>刷新当前编辑 ROI 对应的适配项属性通知。</summary>
@@ -1827,11 +1927,61 @@ namespace Plugin.DefectCoat.ViewModels
             return roi == null ? 0 : (Math.Min(roi.Col1, roi.Col2) + Math.Max(roi.Col1, roi.Col2)) / 2.0;
         }
 
-        /// <summary>主图 ViewROI 拖拽完成后的回调，立即把图上框坐标回写到当前编辑 ROI。</summary>
+        /// <summary>
+        /// 主图 ViewROI 变化回调：拖动过程中为 EVENT_MOVING_ROI，松开鼠标为 EVENT_UPDATE_ROI。
+        /// 四坐标立即回写；三维统计图按决策只在松开鼠标后刷新，避免拖动期间重算卡住鼠标。
+        /// </summary>
         private void OnRoiChanged()
         {
             PullViewRoiToEditModel();
             UpdateRoiInfo();
+            if (IsLeftMouseButtonDown())
+            {
+                pendingRoiReleaseRefresh = true;
+                EnsureRoiReleaseTimer();
+                roiReleaseTimer.Stop();
+                roiReleaseTimer.Start();
+                return;
+            }
+            StopRoiReleaseTimer();
+            pendingRoiReleaseRefresh = false;
+            RefreshGraySurface();
+        }
+
+        /// <summary>判断左键是否仍按下，用于区分 ViewROI 拖动中回调与鼠标松开回调。</summary>
+        private static bool IsLeftMouseButtonDown()
+        {
+            try
+            {
+                return (System.Windows.Forms.Control.MouseButtons & System.Windows.Forms.MouseButtons.Left) != System.Windows.Forms.MouseButtons.None;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void EnsureRoiReleaseTimer()
+        {
+            if (roiReleaseTimer != null) return;
+            roiReleaseTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background);
+            roiReleaseTimer.Interval = TimeSpan.FromMilliseconds(120);
+            roiReleaseTimer.Tick += OnRoiReleaseTimerTick;
+        }
+
+        private void OnRoiReleaseTimerTick(object sender, EventArgs e)
+        {
+            if (IsLeftMouseButtonDown()) return;
+            StopRoiReleaseTimer();
+            if (!pendingRoiReleaseRefresh) return;
+            pendingRoiReleaseRefresh = false;
+            RefreshGraySurface();
+        }
+
+        private void StopRoiReleaseTimer()
+        {
+            if (roiReleaseTimer != null && roiReleaseTimer.IsEnabled)
+                roiReleaseTimer.Stop();
         }
 
         /// <summary>刷新规则编辑相关命令的 CanExecute 状态。</summary>
