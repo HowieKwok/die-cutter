@@ -430,9 +430,8 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
         }
 
         /// <summary>
-        /// 原图模式曲面构建：调用 GrayFeatureEnhancer 在低分辨率工作图上生成特征图，
-        /// 再按网格块聚合（块内取幅值前 25% 均值，符号取块内最大幅值像素），
-        /// 归一化采用非零块幅值的 P99.5 稳健分位并限幅到 [-1,1]。
+        /// 原图模式曲面构建：调用 GrayFeatureEnhancer 在低分辨率工作图上生成局部统计特征与高度，
+        /// 再按网格块聚合局部高度（块内取幅值前 25% 均值，符号取块内最大幅值像素），直接输出 [-1,1] 高度。
         /// </summary>
         private static GraySurfaceData BuildFeatureSurface(GrayRoiSource source, byte[] byteGray, float[] floatGray,
             List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
@@ -443,8 +442,10 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             int height = source.Height;
             int pixelCount = width * height;
             GrayFeatureResult feature = GrayFeatureEnhancer.Analyze(source, localMaskRects, cancellationToken);
-            if (feature == null || feature.Feature == null || feature.Width <= 0 || feature.Height <= 0
-                || feature.Feature.Length < feature.Width * feature.Height)
+            if (feature == null || feature.Feature == null || feature.HeightMap == null
+                || feature.Width <= 0 || feature.Height <= 0
+                || feature.Feature.Length < feature.Width * feature.Height
+                || feature.HeightMap.Length < feature.Width * feature.Height)
                 return CreateEmpty(floatGray, byteGray, null, source.Row0, source.Col0, width, height, 0,
                     clippedMasks.ToArray(), effectiveOptions);
 
@@ -477,6 +478,8 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             int maxCellHeight = (featureHeight + gridHeight - 1) / gridHeight + 1;
             float[] cellMagBuffer = new float[Math.Max(1, maxCellWidth * maxCellHeight)];
             float[] featureMap = feature.Feature;
+            float[] heightMap = feature.HeightMap;
+            bool[] outputValidMap = feature.OutputValid;
 
             for (int gy = 0; gy < gridHeight; gy++)
             {
@@ -526,13 +529,29 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     int nz = 0;
                     double maxAbs = 0;
                     double maxSigned = 0;
+                    double cellRawPos = 0;
+                    double cellRawNeg = 0;
+                    bool cellHasInvalid = false;
                     int cellBufferLimit = cellMagBuffer.Length;
                     for (int r = frStart; r < frEnd; r++)
                     {
                         int rowOffset = r * featureWidth;
                         for (int c = fcStart; c < fcEnd; c++)
                         {
-                            double value = featureMap[rowOffset + c];
+                            int featureIndex = rowOffset + c;
+                            if (outputValidMap != null && featureIndex < outputValidMap.Length
+                                && !outputValidMap[featureIndex])
+                            {
+                                cellHasInvalid = true;
+                                continue;
+                            }
+                            double rawValue = featureMap[featureIndex];
+                            if (!double.IsNaN(rawValue) && !double.IsInfinity(rawValue))
+                            {
+                                if (rawValue > cellRawPos) cellRawPos = rawValue;
+                                else if (rawValue < 0 && -rawValue > cellRawNeg) cellRawNeg = -rawValue;
+                            }
+                            double value = heightMap[featureIndex];
                             if (double.IsNaN(value) || double.IsInfinity(value)) continue;
                             double abs = Math.Abs(value);
                             if (abs > 0 && nz < cellBufferLimit)
@@ -546,11 +565,20 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                             }
                         }
                     }
+                    if (cellHasInvalid)
+                    {
+                        maskedGrid[gy, gx] = true;
+                        maskedCellCount++;
+                        cellValues[cellIndex] = 0;
+                        continue;
+                    }
                     if (nz == 0)
                     {
                         cellValues[cellIndex] = 0;
                         continue;
                     }
+                    if (cellRawPos > maxPositive) maxPositive = cellRawPos;
+                    if (cellRawNeg > maxNegative) maxNegative = cellRawNeg;
                     Array.Sort(cellMagBuffer, 0, nz);
                     int topCount = Math.Max(1, (nz + 3) / 4);
                     double sum = 0;
@@ -558,8 +586,6 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     double magnitude = sum / topCount;
                     double signedValue = maxSigned >= 0 ? magnitude : -magnitude;
                     cellValues[cellIndex] = signedValue;
-                    if (signedValue > maxPositive) maxPositive = signedValue;
-                    if (signedValue < 0 && -signedValue > maxNegative) maxNegative = -signedValue;
                 }
             }
 
@@ -570,48 +596,27 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 return CreateEmpty(floatGray, byteGray, null, source.Row0, source.Col0, width, height,
                     ignoredCount, clippedMasks.ToArray(), storedOptions);
 
-            // 稳健归一化：取非零块幅值的 P99.5，避免极端异常点压缩整体高度
-            int nonzeroCellCount = 0;
-            for (int i = 0; i < cellValues.Length; i++)
-                if (cellValues[i] != 0) nonzeroCellCount++;
-            double scale = 0;
-            if (nonzeroCellCount > 0)
-            {
-                double[] mags = new double[nonzeroCellCount];
-                int k = 0;
-                for (int i = 0; i < cellValues.Length; i++)
-                    if (cellValues[i] != 0) mags[k++] = Math.Abs(cellValues[i]);
-                Array.Sort(mags);
-                int pIndex = (int)Math.Floor((nonzeroCellCount - 1) * 0.995);
-                if (pIndex < 0) pIndex = 0;
-                if (pIndex >= nonzeroCellCount) pIndex = nonzeroCellCount - 1;
-                scale = mags[pIndex];
-            }
-            if (scale <= 1e-9) scale = Math.Max(maxPositive, maxNegative);
-
             float[,] heights = new float[gridHeight, gridWidth];
             bool anyNonZero = false;
-            if (scale > 1e-9)
+            for (int gy = 0; gy < gridHeight; gy++)
             {
-                for (int gy = 0; gy < gridHeight; gy++)
+                cancellationToken.ThrowIfCancellationRequested();
+                for (int gx = 0; gx < gridWidth; gx++)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    for (int gx = 0; gx < gridWidth; gx++)
+                    if (maskedGrid[gy, gx])
                     {
-                        if (maskedGrid[gy, gx])
-                        {
-                            heights[gy, gx] = 0;
-                            continue;
-                        }
-                        double z = cellValues[gy * gridWidth + gx] / scale;
-                        if (z > 1) z = 1;
-                        if (z < -1) z = -1;
-                        heights[gy, gx] = (float)z;
-                        if (Math.Abs(z) > 1e-9) anyNonZero = true;
+                        heights[gy, gx] = 0;
+                        continue;
                     }
+                    double z = cellValues[gy * gridWidth + gx];
+                    if (z > 1) z = 1;
+                    if (z < -1) z = -1;
+                    heights[gy, gx] = (float)z;
+                    if (Math.Abs(z) > 1e-9) anyNonZero = true;
                 }
             }
 
+            GrayLocalField localField = feature.LocalField;
             return new GraySurfaceData
             {
                 GridWidth = gridWidth,
@@ -626,6 +631,9 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 SourceGrayBytes = byteGray,
                 SourceResidual = null,
                 SourceFeature = featureMap,
+                SourceFeatureHeight = heightMap,
+                FeatureValid = feature.OutputValid,
+                FeatureLocalField = localField,
                 FeatureWidth = featureWidth,
                 FeatureHeight = featureHeight,
                 SourceEnhancedGray = feature.EnhancedGray,
@@ -646,9 +654,16 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 MaskedPixelCount = ignoredCount,
                 IsEmpty = false,
                 IsFlat = !anyNonZero,
-                FeatureDeadbandLow = feature.DeadbandLow,
-                FeatureDeadbandHigh = feature.DeadbandHigh,
-                FeatureEdgeGate = feature.EdgeGate
+                FeatureDeadbandLow = localField != null ? localField.DeadbandLowMedian : feature.DeadbandLow,
+                FeatureDeadbandLowMin = localField != null ? localField.DeadbandLowMin : feature.DeadbandLow,
+                FeatureDeadbandLowMax = localField != null ? localField.DeadbandLowMax : feature.DeadbandLow,
+                FeatureDeadbandHigh = localField != null ? localField.DeadbandHighMedian : feature.DeadbandHigh,
+                FeatureDeadbandHighMin = localField != null ? localField.DeadbandHighMin : feature.DeadbandHigh,
+                FeatureDeadbandHighMax = localField != null ? localField.DeadbandHighMax : feature.DeadbandHigh,
+                FeatureEdgeGate = localField != null ? localField.EdgeGateMedian : feature.EdgeGate,
+                FeatureEdgeGateMin = localField != null ? localField.EdgeGateMin : feature.EdgeGate,
+                FeatureEdgeGateMax = localField != null ? localField.EdgeGateMax : feature.EdgeGate,
+                FeatureNoiseSigma = localField != null ? localField.SigmaMedian : feature.NoiseSigma
             };
         }
 

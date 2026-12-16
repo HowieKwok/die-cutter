@@ -4,8 +4,8 @@ using System.Collections.Generic;
 namespace Plugin.DefectCoat.Core.Visualization
 {
     /// <summary>
-    /// 三维灰度曲面数据快照：超阈偏差高度网格、屏蔽标记、超阈统计与用于 tooltip 的原灰度缓冲。
-    /// 高度定义已由“ROI 均值/标准差归一化”改为“相对检测阈值的超阈偏差”，未超阈区域高度为 0。
+    /// 三维灰度曲面数据快照：高度网格、屏蔽标记、特征/超阈统计与用于 tooltip 的源灰度缓冲。
+    /// 原图模式高度为局部信噪比软饱和高度 [-1,1]，检测模式为相对阈值的超阈偏差归一化高度。
     /// 生成后不再修改，界面层只读使用。
     /// </summary>
     public sealed class GraySurfaceData
@@ -24,7 +24,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         /// <summary>ROI 像素高度。</summary>
         public int SourceHeight { get; set; }
 
-        /// <summary>超阈偏差归一化高度，范围 [-1,1]：正=亮缺陷向上、负=暗缺陷向下；未超阈/屏蔽为 0。</summary>
+        /// <summary>曲面高度网格，范围 [-1,1]：正=亮缺陷向上、负=暗缺陷向下；未超阈/屏蔽为 0。</summary>
         public float[,] Heights { get; set; }
         /// <summary>网格屏蔽标记，块内含屏蔽/无效像素时为 true。</summary>
         public bool[,] Masked { get; set; }
@@ -35,8 +35,14 @@ namespace Plugin.DefectCoat.Core.Visualization
         public byte[] SourceGrayBytes { get; set; }
         /// <summary>局部背景残差缓冲（ROI 行优先），仅检测模式开启局部背景残差时由提取器生成。</summary>
         public float[] SourceResidual { get; set; }
-        /// <summary>原图模式带符号特征响应缓冲（工作分辨率行优先），由 GrayFeatureEnhancer 生成。</summary>
+        /// <summary>原图模式带符号原始特征响应缓冲（工作分辨率行优先），由 GrayFeatureEnhancer 生成。</summary>
         public float[] SourceFeature { get; set; }
+        /// <summary>原图模式工作分辨率局部软饱和高度（[-1,1]，行优先）。</summary>
+        public float[] SourceFeatureHeight { get; set; }
+        /// <summary>原图模式工作分辨率有效掩膜（false=屏蔽或无效像素块）。</summary>
+        public bool[] FeatureValid { get; set; }
+        /// <summary>原图模式局部统计参数场。</summary>
+        public GrayLocalField FeatureLocalField { get; set; }
         /// <summary>特征图工作宽度（可能小于 ROI 原始宽度）。</summary>
         public int FeatureWidth { get; set; }
         /// <summary>特征图工作高度（可能小于 ROI 原始高度）。</summary>
@@ -47,12 +53,26 @@ namespace Plugin.DefectCoat.Core.Visualization
         public int EnhancedWidth { get; set; }
         /// <summary>增强底图高度（与特征图工作分辨率一致）。</summary>
         public int EnhancedHeight { get; set; }
-        /// <summary>原图模式残差背景平台死区（暗侧，正值）。</summary>
+        /// <summary>原图模式局部死区中位值（暗侧，正值；摘要显示，不是全局阈值）。</summary>
         public double FeatureDeadbandLow { get; set; }
-        /// <summary>原图模式残差背景平台死区（亮侧，正值）。</summary>
+        /// <summary>原图模式局部死区暗侧最小值。</summary>
+        public double FeatureDeadbandLowMin { get; set; }
+        /// <summary>原图模式局部死区暗侧最大值。</summary>
+        public double FeatureDeadbandLowMax { get; set; }
+        /// <summary>原图模式局部死区中位值（亮侧，正值；摘要显示，不是全局阈值）。</summary>
         public double FeatureDeadbandHigh { get; set; }
-        /// <summary>原图模式 Sobel 边缘门限。</summary>
+        /// <summary>原图模式局部死区亮侧最小值。</summary>
+        public double FeatureDeadbandHighMin { get; set; }
+        /// <summary>原图模式局部死区亮侧最大值。</summary>
+        public double FeatureDeadbandHighMax { get; set; }
+        /// <summary>原图模式局部边缘门限中位值。</summary>
         public double FeatureEdgeGate { get; set; }
+        /// <summary>原图模式局部边缘门限最小值。</summary>
+        public double FeatureEdgeGateMin { get; set; }
+        /// <summary>原图模式局部边缘门限最大值。</summary>
+        public double FeatureEdgeGateMax { get; set; }
+        /// <summary>原图模式局部噪声标准差中位值。</summary>
+        public double FeatureNoiseSigma { get; set; }
         /// <summary>裁剪到 ROI 范围内的屏蔽矩形（整图像素坐标），用于精确绘制灰色置平层与屏蔽判断。</summary>
         public RoiRect[] MaskRects { get; set; } = new RoiRect[0];
 
@@ -63,7 +83,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         public double MaxPositiveExcess { get; set; }
         /// <summary>暗缺陷最大超阈灰度差（暗阈值以下超出量，存正值）。</summary>
         public double MaxNegativeExcess { get; set; }
-        /// <summary>正/负超阈幅度最大值，用于高度归一化。</summary>
+        /// <summary>正/负超阈幅度最大值（原始灰度当量摘要）。</summary>
         public double MaxExcess { get; set; }
 
         public int ReferenceGray { get; set; }
@@ -156,25 +176,102 @@ namespace Plugin.DefectCoat.Core.Visualization
         }
 
         /// <summary>
-        /// 特征模式像素得分：按 ROI 原像素坐标映射到工作分辨率特征图（背景平台化 + CLAHE 辅助 + 边缘融合）。
+        /// 特征模式原始像素得分：按 ROI 原像素坐标映射到工作分辨率特征图。
         /// </summary>
         public double ComputeFeatureScoreAt(int row, int col)
         {
-            if (SourceFeature == null || FeatureWidth <= 0 || FeatureHeight <= 0) return 0;
+            if (!TryMapFeatureCoords(row, col, out int index, out double _, out double _)) return 0;
+            if (SourceFeature == null || index < 0 || index >= SourceFeature.Length) return 0;
+            double value = SourceFeature[index];
+            return double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
+        }
+
+        /// <summary>特征模式局部软饱和高度 z（工作分辨率最近邻取值）。</summary>
+        public double ComputeFeatureHeightAt(int row, int col)
+        {
+            if (!TryMapFeatureCoords(row, col, out int index, out double _, out double _)) return 0;
+            if (SourceFeatureHeight == null || index < 0 || index >= SourceFeatureHeight.Length) return 0;
+            double value = SourceFeatureHeight[index];
+            return double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
+        }
+
+        /// <summary>
+        /// 读取特征模式像素的原始特征、局部高度与双线性插值局部参数；屏蔽或无效返回 false。
+        /// </summary>
+        public bool TryGetFeatureInfoAt(int row, int col, out double rawFeature, out double height,
+            out GrayLocalParams local)
+        {
+            rawFeature = 0;
+            height = 0;
+            local = new GrayLocalParams();
+            if (IsEmpty || IsSourcePixelMasked(row, col)) return false;
             int localRow = row - SourceRow0;
             int localCol = col - SourceCol0;
             if (localRow < 0 || localRow >= SourceHeight || localCol < 0 || localCol >= SourceWidth)
-                return 0;
-            int featureRow = (int)((localRow + 0.5) * FeatureHeight / SourceHeight);
-            int featureCol = (int)((localCol + 0.5) * FeatureWidth / SourceWidth);
+                return false;
+            if (SourceGray != null)
+            {
+                int sourceIndex = localRow * SourceWidth + localCol;
+                if (sourceIndex >= 0 && sourceIndex < SourceGray.Length)
+                {
+                    double sourceValue = SourceGray[sourceIndex];
+                    if (double.IsNaN(sourceValue) || double.IsInfinity(sourceValue)) return false;
+                }
+            }
+            if (!TryMapFeatureCoords(row, col, out int index, out double workCol, out double workRow))
+                return false;
+            if (FeatureValid != null && index >= 0 && index < FeatureValid.Length && !FeatureValid[index])
+                return false;
+            if (Masked != null && GridWidth > 0 && GridHeight > 0)
+            {
+                // 与 Normalizer 网格块 [gy*H/G,(gy+1)*H/G) 完全一致的反查
+                int gridRow = (int)(((long)localRow + 1) * GridHeight - 1) / SourceHeight;
+                int gridCol = (int)(((long)localCol + 1) * GridWidth - 1) / SourceWidth;
+                if (gridRow < 0) gridRow = 0;
+                else if (gridRow >= GridHeight) gridRow = GridHeight - 1;
+                if (gridCol < 0) gridCol = 0;
+                else if (gridCol >= GridWidth) gridCol = GridWidth - 1;
+                if (gridRow < Masked.GetLength(0) && gridCol < Masked.GetLength(1) && Masked[gridRow, gridCol])
+                    return false;
+            }
+            if (SourceFeature != null && index >= 0 && index < SourceFeature.Length)
+            {
+                double v = SourceFeature[index];
+                if (!double.IsNaN(v) && !double.IsInfinity(v)) rawFeature = v;
+            }
+            if (SourceFeatureHeight != null && index >= 0 && index < SourceFeatureHeight.Length)
+            {
+                double z = SourceFeatureHeight[index];
+                if (!double.IsNaN(z) && !double.IsInfinity(z)) height = z;
+            }
+            if (FeatureLocalField != null)
+                FeatureLocalField.Sample(workCol, workRow, out local);
+            return true;
+        }
+
+        private bool TryMapFeatureCoords(int row, int col, out int index, out double workCol, out double workRow)
+        {
+            index = -1;
+            workCol = 0;
+            workRow = 0;
+            if (FeatureWidth <= 0 || FeatureHeight <= 0
+                || (SourceFeature == null && SourceFeatureHeight == null))
+                return false;
+            int localRow = row - SourceRow0;
+            int localCol = col - SourceCol0;
+            if (localRow < 0 || localRow >= SourceHeight || localCol < 0 || localCol >= SourceWidth)
+                return false;
+            workCol = (localCol + 0.5) * FeatureWidth / (double)SourceWidth - 0.5;
+            workRow = (localRow + 0.5) * FeatureHeight / (double)SourceHeight - 0.5;
+            // 与 DownsampleExtrema 工作块 [wy*H/WH,(wy+1)*H/WH) 一致的反查
+            int featureRow = (int)(((long)localRow + 1) * FeatureHeight - 1) / SourceHeight;
+            int featureCol = (int)(((long)localCol + 1) * FeatureWidth - 1) / SourceWidth;
             if (featureRow < 0) featureRow = 0;
             else if (featureRow >= FeatureHeight) featureRow = FeatureHeight - 1;
             if (featureCol < 0) featureCol = 0;
             else if (featureCol >= FeatureWidth) featureCol = FeatureWidth - 1;
-            int index = featureRow * FeatureWidth + featureCol;
-            if (index < 0 || index >= SourceFeature.Length) return 0;
-            double value = SourceFeature[index];
-            return double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
+            index = featureRow * FeatureWidth + featureCol;
+            return true;
         }
 
         /// <summary>当前数据是否使用原图特征增强算法。</summary>

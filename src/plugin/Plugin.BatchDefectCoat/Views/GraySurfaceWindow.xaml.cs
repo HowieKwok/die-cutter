@@ -155,6 +155,7 @@ namespace Plugin.BatchDefectCoat.Views
             heightAmp = Math.Max(1.0, Math.Max(imageWidth, imageHeight) * HeightAmplitudeRatio);
             data = surfaceData;
             viewMode = mode;
+            UpdateZLegendText();
             defectMarkers = defects ?? new List<GraySurfaceDefect>();
             suppressModeEvent = true;
             int targetModeIndex = mode == GraySurfaceViewMode.Detection ? 1 : 0;
@@ -218,9 +219,12 @@ namespace Plugin.BatchDefectCoat.Views
             if (data.IsFeatureMap)
             {
                 StatsText.Text = string.Format(
-                    "特征: 背景平台化+CLAHE  背景死区 -{0:F1}/+{1:F1}  边缘门限 {2:F1}  最大特征 亮+{3:F1} 暗-{4:F1}  [原图]{5}",
-                    data.FeatureDeadbandLow, data.FeatureDeadbandHigh, data.FeatureEdgeGate,
-                    data.MaxPositiveExcess, data.MaxNegativeExcess,
+                    "局部特征: 暗死区 中位{0}[{1}~{2}] 亮死区 中位{3}[{4}~{5}] σ中位{6} 边缘门限 中位{7}[{8}~{9}] 最大特征 亮+{10} 暗-{11} [原图]{12}",
+                    FormatMetric(data.FeatureDeadbandLow), FormatMetric(data.FeatureDeadbandLowMin), FormatMetric(data.FeatureDeadbandLowMax),
+                    FormatMetric(data.FeatureDeadbandHigh), FormatMetric(data.FeatureDeadbandHighMin), FormatMetric(data.FeatureDeadbandHighMax),
+                    FormatMetric(data.FeatureNoiseSigma),
+                    FormatMetric(data.FeatureEdgeGate), FormatMetric(data.FeatureEdgeGateMin), FormatMetric(data.FeatureEdgeGateMax),
+                    FormatMetric(data.MaxPositiveExcess), FormatMetric(data.MaxNegativeExcess),
                     data.IsFlat ? "  未检出特征（曲面平整）" : string.Empty);
             }
             else
@@ -262,6 +266,15 @@ namespace Plugin.BatchDefectCoat.Views
             }
         }
 
+        /// <summary>按当前原图/检测模式刷新底部 Z 轴图例文案，空数据与提前返回路径也保持一致。</summary>
+        private void UpdateZLegendText()
+        {
+            if (ZLegendText == null) return;
+            ZLegendText.Text = viewMode == GraySurfaceViewMode.Detection
+                ? "平面: 预处理图  X=列 Y=行  Z=超阈偏差（亮上/暗下）"
+                : "平面: 原图  X=列 Y=行  Z=局部信噪比高度（亮上/暗下，±1饱和）";
+        }
+
         /// <summary>窗口隐藏时释放大块位图与灰度缓冲，重新显示时由刷新重建。</summary>
         public void ReleaseData()
         {
@@ -290,6 +303,7 @@ namespace Plugin.BatchDefectCoat.Views
             InfoText.Text = "ROI: --";
             StatsText.Text = "灰度统计: --";
             MaskLegendText.Text = "屏蔽区域: 灰色置平";
+            UpdateZLegendText();
             if (CornerLegendText != null) CornerLegendText.Text = "起点/终点: --";
             if (DefectLegendText != null)
             {
@@ -634,6 +648,7 @@ namespace Plugin.BatchDefectCoat.Views
                 : GraySurfaceViewMode.OriginalImage;
             if (mode == viewMode) return;
             viewMode = mode;
+            UpdateZLegendText();
             bool detectionMode = mode == GraySurfaceViewMode.Detection;
             if (LocalBackgroundCheck != null) LocalBackgroundCheck.IsEnabled = detectionMode;
             if (DefectMarkerCheck != null) DefectMarkerCheck.IsEnabled = detectionMode;
@@ -1018,21 +1033,33 @@ namespace Plugin.BatchDefectCoat.Views
                     }
                     else
                     {
-                        double excess = data.ComputePixelExcess(row, col, gray);
-                        string excessText;
                         if (data.IsFeatureMap)
                         {
-                            excessText = excess > 0
-                                ? string.Format("亮特征 +{0:0.##}", excess)
-                                : (excess < 0 ? string.Format("暗特征 -{0:0.##}", -excess) : "无明显特征");
+                            if (data.TryGetFeatureInfoAt(row, col, out double rawFeature, out double localZ,
+                                out GrayLocalParams local))
+                            {
+                                string featureText = rawFeature > 0
+                                    ? "亮特征 +" + FormatMetric(rawFeature)
+                                    : (rawFeature < 0 ? "暗特征 -" + FormatMetric(-rawFeature) : "无明显特征");
+                                text = string.Format(
+                                    "行 {0}  列 {1}  灰度 {2}  {3}  局部高度 z={4}  局部死区 -{5}/+{6}  σ={7}",
+                                    row, col, FormatMetric(gray), featureText, FormatMetric(localZ),
+                                    FormatMetric(local.DeadbandLow), FormatMetric(local.DeadbandHigh),
+                                    FormatMetric(local.Sigma));
+                            }
+                            else
+                            {
+                                text = string.Format("行 {0}  列 {1}  屏蔽/无效区域", row, col);
+                            }
                         }
                         else
                         {
-                            excessText = excess > 0
+                            double excess = data.ComputePixelExcess(row, col, gray);
+                            string excessText = excess > 0
                                 ? string.Format("亮超阈 +{0:0.##}", excess)
                                 : (excess < 0 ? string.Format("暗超阈 -{0:0.##}", -excess) : "未超阈");
+                            text = string.Format("行 {0}  列 {1}  灰度 {2:0.##}  {3}", row, col, gray, excessText);
                         }
-                        text = string.Format("行 {0}  列 {1}  灰度 {2:0.##}  {3}", row, col, gray, excessText);
                     }
                 }
             }
@@ -1067,6 +1094,16 @@ namespace Plugin.BatchDefectCoat.Views
             if (tooltipTimer != null && tooltipTimer.IsEnabled) tooltipTimer.Stop();
             if (TooltipBorder != null)
                 TooltipBorder.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>局部统计数值自适应格式：小量级（非 byte 浮点）使用科学计数，避免显示成 0.0。</summary>
+        private static string FormatMetric(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return "0";
+            double abs = Math.Abs(value);
+            if (abs == 0) return "0";
+            if (abs < 0.01) return value.ToString("0.###E+0");
+            return value.ToString("0.##");
         }
 
         private static double Clamp(double value, double min, double max)

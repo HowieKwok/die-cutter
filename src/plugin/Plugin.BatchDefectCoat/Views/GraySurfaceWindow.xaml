@@ -72,7 +72,7 @@
                 <Image x:Name="ColorBarImage" Grid.Column="1" Width="240" Height="12" Stretch="Fill"/>
                 <TextBlock Grid.Column="2" Text="亮" VerticalAlignment="Center" Margin="4,0,0,0"/>
                 <TextBlock Grid.Column="3" Text="统计: LocalRoi - 屏蔽ROI（不含位置跟随）" VerticalAlignment="Center" Margin="14,0,0,0"/>
-                <TextBlock Grid.Column="4" Text="平面: 原图  X=列 Y=行  Z=特征/超阈偏差（亮上/暗下）" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                <TextBlock x:Name="ZLegendText" Grid.Column="4" Text="平面: 原图  X=列 Y=行  Z=局部信噪比高度/超阈偏差（亮上/暗下）" VerticalAlignment="Center" Margin="14,0,0,0"/>
             </Grid>
         </Border>
     </Grid>
