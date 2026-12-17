@@ -71,6 +71,7 @@ namespace Plugin.BatchDefectCoat.Services
         private ImageSnapshot cachedSnapshot;
         private GrayImagePlane cachedPlane;
         private HObject cachedPlaneImage;
+        private bool parallelConfigLogged;
 
         /// <summary>
         /// 创建控制器。visibilityChanged 用于窗口被用户关闭（隐藏）时通知 ViewModel 同步图标状态。
@@ -126,8 +127,7 @@ namespace Plugin.BatchDefectCoat.Services
                         {
                             window.Loaded -= OnWindowLoaded;
                             window.Closing -= OnWindowClosing;
-                            window.ModeChanged -= OnWindowModeChanged;
-                            window.DisplayOptionsChanged -= OnDisplayOptionsChanged;
+                            window.GridSizeChanged -= OnGridSizeChanged;
                             window.Close();
                         }
                         catch { }
@@ -187,8 +187,7 @@ namespace Plugin.BatchDefectCoat.Services
             {
                 window.Loaded -= OnWindowLoaded;
                 window.Closing -= OnWindowClosing;
-                window.ModeChanged -= OnWindowModeChanged;
-                window.DisplayOptionsChanged -= OnDisplayOptionsChanged;
+                window.GridSizeChanged -= OnGridSizeChanged;
                 try { window.Close(); }
                 catch (Exception ex) { log?.Invoke("关闭三维统计窗失败：" + ex.Message); }
                 window = null;
@@ -206,8 +205,7 @@ namespace Plugin.BatchDefectCoat.Services
                 {
                     window.Loaded -= OnWindowLoaded;
                     window.Closing -= OnWindowClosing;
-                    window.ModeChanged -= OnWindowModeChanged;
-                    window.DisplayOptionsChanged -= OnDisplayOptionsChanged;
+                    window.GridSizeChanged -= OnGridSizeChanged;
                 }
                 catch { }
                 window = null;
@@ -223,8 +221,7 @@ namespace Plugin.BatchDefectCoat.Services
                 PositionWindow(created);
                 created.Loaded += OnWindowLoaded;
                 created.Closing += OnWindowClosing;
-                created.ModeChanged += OnWindowModeChanged;
-                created.DisplayOptionsChanged += OnDisplayOptionsChanged;
+                created.GridSizeChanged += OnGridSizeChanged;
                 window = created;
                 return window;
             }
@@ -320,132 +317,12 @@ namespace Plugin.BatchDefectCoat.Services
             RefreshNow(pendingParameters ?? lastParameters);
         }
 
-        private void OnWindowModeChanged(GraySurfaceViewMode mode)
+        private void OnGridSizeChanged()
         {
             if (disposed) return;
             CancelInFlight();
             refreshGeneration++;
             if (lastParameters != null) RequestRefresh(lastParameters);
-        }
-
-        private void OnDisplayOptionsChanged()
-        {
-            if (disposed) return;
-            CancelInFlight();
-            refreshGeneration++;
-            if (lastParameters != null) RequestRefresh(lastParameters);
-        }
-
-        /// <summary>
-        /// 按当前检测参数构造曲面阈值选项，分区切分与 HalconThresholdDefectDetector 保持同一规则；
-        /// 仅当局部 ROI 检测开启时进入分区模式，否则使用全局阈值。
-        /// </summary>
-        public static GraySurfaceOptions BuildSurfaceOptions(ParamsDefectCoat parameters, bool useLocalBackgroundResidual)
-        {
-            GraySurfaceOptions options = new GraySurfaceOptions
-            {
-                ReferenceGray = parameters == null ? 128 : parameters.ReferenceGray,
-                UpGrayOffset = parameters == null ? 35 : parameters.UpGrayOffset,
-                DownGrayOffset = parameters == null ? 35 : parameters.DownGrayOffset,
-                UseLocalBackgroundResidual = useLocalBackgroundResidual
-            };
-            if (parameters == null || parameters.DetectMode != DetectRangeMode.LocalRoi
-                || !parameters.EnableLocalRoi || parameters.LocalRoi == null)
-                return options;
-
-            options.PartitionMode = true;
-            CoatRoiParam totalRoi = parameters.LocalRoi;
-            double row1 = Math.Min(totalRoi.Row1, totalRoi.Row2);
-            double row2 = Math.Max(totalRoi.Row1, totalRoi.Row2);
-            double col1 = Math.Min(totalRoi.Col1, totalRoi.Col2);
-            double col2 = Math.Max(totalRoi.Col1, totalRoi.Col2);
-            bool splitByWideSide = parameters.PartitionDirection == PartitionSplitDirection.WideSide;
-            int partitionCount = Math.Max(1, parameters.PartitionCount);
-            double totalLength = splitByWideSide ? Math.Max(1, col2 - col1) : Math.Max(1, row2 - row1);
-
-            List<CoatPartitionParam> parts = new List<CoatPartitionParam>();
-            for (int i = 0; i < partitionCount; i++)
-            {
-                CoatPartitionParam source = parameters.Partitions != null && i < parameters.Partitions.Count
-                    && parameters.Partitions[i] != null
-                    ? parameters.Partitions[i].Clone()
-                    : CreateDefaultPartition(parameters, i + 1);
-                parts.Add(source);
-            }
-
-            double fixedSum = 0;
-            int autoCount = 0;
-            foreach (CoatPartitionParam part in parts)
-            {
-                if (part.Length <= 0)
-                    part.SetLengthFromSystem(totalLength / partitionCount);
-                if (part.IsLengthFixed) fixedSum += Math.Max(0, part.Length);
-                else autoCount++;
-            }
-            if (autoCount > 0)
-            {
-                double autoLength = Math.Max(1, (totalLength - fixedSum) / autoCount);
-                foreach (CoatPartitionParam part in parts)
-                    if (!part.IsLengthFixed) part.SetLengthFromSystem(autoLength);
-            }
-
-            double consumed = 0;
-            foreach (CoatPartitionParam part in parts)
-            {
-                double segRow1 = row1;
-                double segRow2 = row2;
-                double segCol1 = col1;
-                double segCol2 = col2;
-                if (splitByWideSide)
-                {
-                    segCol1 = col1 + consumed;
-                    segCol2 = Math.Min(col2, segCol1 + Math.Max(1, part.Length));
-                }
-                else
-                {
-                    segRow1 = row1 + consumed;
-                    segRow2 = Math.Min(row2, segRow1 + Math.Max(1, part.Length));
-                }
-                consumed += part.Length;
-                int r1 = RoundPixel(segRow1);
-                int r2 = RoundPixel(segRow2);
-                int c1 = RoundPixel(segCol1);
-                int c2 = RoundPixel(segCol2);
-                if (r1 > r2 || c1 > c2) continue;
-                options.Segments.Add(new GrayThresholdSegment
-                {
-                    Row1 = r1,
-                    Row2 = r2,
-                    Col1 = c1,
-                    Col2 = c2,
-                    ReferenceGray = part.ReferenceGray,
-                    UpGrayOffset = part.UpGrayOffset,
-                    DownGrayOffset = part.DownGrayOffset,
-                    Enabled = part.Enabled
-                });
-            }
-            options.PartitionCount = parts.Count;
-            return options;
-        }
-
-        private static CoatPartitionParam CreateDefaultPartition(ParamsDefectCoat parameters, int index)
-        {
-            return new CoatPartitionParam
-            {
-                Index = index,
-                Name = "分区" + index,
-                Enabled = true,
-                ReferenceGray = parameters.ReferenceGray,
-                UpGrayOffset = parameters.UpGrayOffset,
-                DownGrayOffset = parameters.DownGrayOffset
-            };
-        }
-
-        private static int RoundPixel(double value)
-        {
-            if (value <= int.MinValue) return int.MinValue + 1;
-            if (value >= int.MaxValue) return int.MaxValue;
-            return (int)Math.Round(value, MidpointRounding.AwayFromZero);
         }
 
         private static CoatRoiParam CopyRoi(CoatRoiParam roi)
@@ -485,25 +362,23 @@ namespace Plugin.BatchDefectCoat.Services
         private void RefreshNow(ParamsDefectCoat parameters)
         {
             if (disposed || !isWindowShown || window == null) return;
-            GraySurfaceViewMode mode = window.ViewMode;
-            GraySurfaceOptions options = BuildSurfaceOptions(parameters, window.UseLocalBackgroundResidual);
-            options.Algorithm = mode == GraySurfaceViewMode.Detection
-                ? GraySurfaceAlgorithm.ThresholdExcess
-                : GraySurfaceAlgorithm.FeatureMap;
-            HObject sourceImage = mode == GraySurfaceViewMode.Detection
-                ? (parameters == null ? null : parameters.ho_PreprocessImage)
-                : (parameters == null ? null : parameters.ho_Image);
+            if (!parallelConfigLogged)
+            {
+                parallelConfigLogged = true;
+                log?.Invoke("三维灰度统计图并行配置：CPU 逻辑核 " + Environment.ProcessorCount
+                    + "，并行度上限 " + ParallelWork.MaxDegree);
+            }
+            int maxGrid = window.MaxGridSize;
+            HObject sourceImage = parameters == null ? null : parameters.ho_Image;
             if (parameters == null || !HasImage(sourceImage))
             {
-                SafeShowMessage(mode == GraySurfaceViewMode.Detection
-                    ? "检测模式: 请先执行检测生成预处理图"
-                    : "当前无图像");
+                SafeShowMessage("当前无图像");
                 return;
             }
 
             CoatRoiParam roiCopy;
             List<RoiRect> maskRects;
-            List<GraySurfaceDefect> defects = mode == GraySurfaceViewMode.Detection ? CopyDefects(parameters) : null;
+            List<GraySurfaceDefect> defects = CopyDefects(parameters);
             ImageSnapshot lease;
             try
             {
@@ -553,9 +428,7 @@ namespace Plugin.BatchDefectCoat.Services
                     try
                     {
                         token.ThrowIfCancellationRequested();
-                        bool featureMode = options.Algorithm == GraySurfaceAlgorithm.FeatureMap;
-                        bool needResidual = !featureMode && options.UseLocalBackgroundResidual;
-                        if (!HalconRoiGrayExtractor.TryExtract(taskImage, roiCopy, needResidual,
+                        if (!HalconRoiGrayExtractor.TryExtract(taskImage, roiCopy,
                             out GrayRoiSource source, out string extractError))
                         {
                             error = extractError;
@@ -563,8 +436,7 @@ namespace Plugin.BatchDefectCoat.Services
                         else
                         {
                             token.ThrowIfCancellationRequested();
-                            data = GraySurfaceNormalizer.Build(source, maskRects,
-                                GraySurfaceNormalizer.DefaultMaxGridSize, options, token);
+                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token);
                             token.ThrowIfCancellationRequested();
                             if (data != null && !data.IsEmpty && !data.IsFlat)
                                 terrainTexture = TerrainTextureBuilder.Build(data, token);
@@ -593,7 +465,7 @@ namespace Plugin.BatchDefectCoat.Services
                     try
                     {
                         uiDispatcher.BeginInvoke(new Action(() =>
-                            CompleteRefresh(generation, imageRef, reusePlane, planeSnapshot, newPlane, data, terrainTexture, mode, defects, error)));
+                            CompleteRefresh(generation, imageRef, reusePlane, planeSnapshot, newPlane, data, terrainTexture, defects, error)));
                     }
                     catch
                     {
@@ -610,7 +482,7 @@ namespace Plugin.BatchDefectCoat.Services
 
         private void CompleteRefresh(int generation, HObject imageRef, bool reusePlane,
             GrayImagePlane cachedSnapshot, GrayImagePlane newPlane, GraySurfaceData data, BitmapSource terrainTexture,
-            GraySurfaceViewMode mode, IList<GraySurfaceDefect> defects, string error)
+            IList<GraySurfaceDefect> defects, string error)
         {
             if (disposed || generation != refreshGeneration) return;
             if (!isWindowShown || window == null) return;
@@ -637,7 +509,7 @@ namespace Plugin.BatchDefectCoat.Services
             }
             try
             {
-                window.SetData(data, plane, terrainTexture, mode, defects);
+                window.SetData(data, plane, terrainTexture, defects);
             }
             catch (Exception ex)
             {

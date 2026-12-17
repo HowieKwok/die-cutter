@@ -14,12 +14,14 @@ namespace Plugin.DefectCoat.Views
 {
     /// <summary>
     /// 三维灰度分布统计窗口。
-    /// 平面为整幅原图贴图，ROI 内按归一化灰度起伏生成彩色山丘；只负责 WPF 3D 渲染、相机交互和像素拾取提示。
+    /// 平面为整幅原图贴图，ROI 内按归一化灰度起伏生成彩色山丘，缺陷点以紫红圆环标注；只负责 WPF 3D 渲染、相机交互和像素拾取提示。
     /// </summary>
     public partial class GraySurfaceWindow : Window
     {
         /// <summary>归一化高度 [-1,1] 映射到的世界 Z 半幅占图像最大边长的比例。</summary>
         private const double HeightAmplitudeRatio = 0.06;
+        /// <summary>默认网格最大边格数。</summary>
+        private const int DefaultGridSize = 128;
 
         private enum DragMode
         {
@@ -46,28 +48,24 @@ namespace Plugin.DefectCoat.Views
         private GraySurfaceData data;
         private GrayImagePlane planeImage;
         private float[,] displayHeights;
-        private GraySurfaceViewMode viewMode = GraySurfaceViewMode.OriginalImage;
         private IList<GraySurfaceDefect> defectMarkers;
         private readonly List<DefectMarkerRange> defectRanges = new List<DefectMarkerRange>();
-        private bool suppressModeEvent;
 
-        /// <summary>当前显示模式（原图/检测），控制器取图时读取。</summary>
-        public GraySurfaceViewMode ViewMode
+        /// <summary>当前选择的网格最大边格数，供控制器传给曲面聚合。</summary>
+        public int MaxGridSize
         {
-            get { return viewMode; }
+            get
+            {
+                ComboBoxItem item = GridSizeCombo == null ? null : GridSizeCombo.SelectedItem as ComboBoxItem;
+                int value;
+                if (item != null && int.TryParse(item.Content as string, out value) && value >= 2)
+                    return value;
+                return DefaultGridSize;
+            }
         }
 
-        /// <summary>显示模式切换通知（原图/检测），由控制器据此重新取图统计。</summary>
-        public event Action<GraySurfaceViewMode> ModeChanged;
-
-        /// <summary>显示选项（局部背景残差开关）切换通知。</summary>
-        public event Action DisplayOptionsChanged;
-
-        /// <summary>是否启用局部背景残差作为阈值基准（读取界面复选框状态）。</summary>
-        public bool UseLocalBackgroundResidual
-        {
-            get { return LocalBackgroundCheck != null && LocalBackgroundCheck.IsChecked == true; }
-        }
+        /// <summary>网格下拉切换通知，由控制器据此按新网格重新聚合曲面。</summary>
+        public event Action GridSizeChanged;
 
         private struct DefectMarkerRange
         {
@@ -116,14 +114,9 @@ namespace Plugin.DefectCoat.Views
             endMaterial = FreezeMaterial(new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(255, 150, 50))));
             defectMaterial = FreezeMaterial(new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(255, 0, 220))));
             ColorBarImage.Source = colorMapBitmap;
-            ModeCombo.SelectionChanged += OnModeSelectionChanged;
-            suppressModeEvent = true;
-            ModeCombo.SelectedIndex = 0;
-            suppressModeEvent = false;
-            LocalBackgroundCheck.Checked += OnLocalBackgroundChanged;
-            LocalBackgroundCheck.Unchecked += OnLocalBackgroundChanged;
-            DefectMarkerCheck.Checked += OnLocalBackgroundChanged;
-            DefectMarkerCheck.Unchecked += OnLocalBackgroundChanged;
+            GridSizeCombo.SelectionChanged += OnGridSizeChanged;
+            DefectMarkerCheck.Checked += OnDefectMarkerChanged;
+            DefectMarkerCheck.Unchecked += OnDefectMarkerChanged;
             tooltipTimer = new DispatcherTimer(DispatcherPriority.Input);
             tooltipTimer.Interval = TimeSpan.FromMilliseconds(40);
             tooltipTimer.Tick += OnTooltipTimerTick;
@@ -137,7 +130,7 @@ namespace Plugin.DefectCoat.Views
         /// 更新显示数据并重建平面贴图、山丘网格与 HUD；无图像时显示占位提示。
         /// </summary>
         public void SetData(GraySurfaceData surfaceData, GrayImagePlane imagePlane, BitmapSource terrainTexture = null,
-            GraySurfaceViewMode mode = GraySurfaceViewMode.OriginalImage, IList<GraySurfaceDefect> defects = null)
+            IList<GraySurfaceDefect> defects = null)
         {
             HideTooltip();
             if (imagePlane == null || imagePlane.Texture == null || imagePlane.Width <= 0 || imagePlane.Height <= 0)
@@ -154,12 +147,7 @@ namespace Plugin.DefectCoat.Views
             imageHeight = imagePlane.Height;
             heightAmp = Math.Max(1.0, Math.Max(imageWidth, imageHeight) * HeightAmplitudeRatio);
             data = surfaceData;
-            viewMode = mode;
             defectMarkers = defects ?? new List<GraySurfaceDefect>();
-            suppressModeEvent = true;
-            int targetModeIndex = mode == GraySurfaceViewMode.Detection ? 1 : 0;
-            if (ModeCombo.SelectedIndex != targetModeIndex) ModeCombo.SelectedIndex = targetModeIndex;
-            suppressModeEvent = false;
 
             sceneGroup.Children.Clear();
             planeModel = null;
@@ -167,16 +155,12 @@ namespace Plugin.DefectCoat.Views
             maskedModel = null;
             defectMarkerModel = null;
             defectRanges.Clear();
-            bool isDetectionMode = viewMode == GraySurfaceViewMode.Detection;
-            if (LocalBackgroundCheck != null) LocalBackgroundCheck.IsEnabled = isDetectionMode;
-            if (DefectMarkerCheck != null) DefectMarkerCheck.IsEnabled = isDetectionMode;
             BuildDisplayHeights();
 
             bool validSurface = data != null && !data.IsEmpty;
             bool hasGrid = validSurface && data.GridWidth >= 2 && data.GridHeight >= 2;
-            // 原图模式即使全平也铺一层增强底图曲面，使 ROI 内均匀区与特征区连续
-            bool hasTerrain = hasGrid && (!data.IsFlat || data.IsFeatureMap);
             double hx0 = 0, hx1 = 0, hy0 = 0, hy1 = 0;
+            bool hasTerrain = hasGrid;
             if (hasTerrain)
             {
                 hx0 = WorldX(0);
@@ -186,13 +170,13 @@ namespace Plugin.DefectCoat.Views
                 if (hx1 <= hx0 || hy1 <= hy0) hasTerrain = false;
             }
 
-            // 有山丘时在平面 ROI 范围开洞，让负向偏差也能从平面下方看到；平地/无效时显示完整原图平面
+            // 有山丘时在平面 ROI 范围开洞，让负向偏差也能从平面下方看到；无效时显示完整原图平面
             BuildPlane(hasTerrain, hx0, hx1, hy0, hy1);
             BuildPlaneFrame();
             BuildCornerMarkers();
             if (hasTerrain) BuildTerrain(terrainTexture);
             if (validSurface) BuildMaskOverlay();
-            if (viewMode == GraySurfaceViewMode.Detection) BuildDefectMarkers();
+            BuildDefectMarkers();
 
             if (imageChanged) ResetCamera(); else UpdateCamera();
 
@@ -207,6 +191,7 @@ namespace Plugin.DefectCoat.Views
                 MaskLegendText.Text = "屏蔽区域: 灰色置平";
                 if (CornerLegendText != null) CornerLegendText.Text = "起点/终点: --";
                 DefectLegendText.Visibility = Visibility.Collapsed;
+                DefectLegendText.Text = "缺陷标注: --";
                 return;
             }
 
@@ -215,51 +200,41 @@ namespace Plugin.DefectCoat.Views
                 data.SourceRow0, data.SourceRow0 + data.SourceHeight - 1,
                 data.SourceCol0, data.SourceCol0 + data.SourceWidth - 1,
                 data.GridWidth, data.GridHeight, imageWidth, imageHeight);
-            if (data.IsFeatureMap)
-            {
-                StatsText.Text = string.Format(
-                    "特征: 背景平台化+CLAHE  背景死区 -{0:F1}/+{1:F1}  边缘门限 {2:F1}  最大特征 亮+{3:F1} 暗-{4:F1}  [原图]{5}",
-                    data.FeatureDeadbandLow, data.FeatureDeadbandHigh, data.FeatureEdgeGate,
-                    data.MaxPositiveExcess, data.MaxNegativeExcess,
-                    data.IsFlat ? "  未检出特征（曲面平整）" : string.Empty);
-            }
-            else
-            {
-                string thresholdText = data.PartitionMode
-                    ? string.Format("阈值: 分区模式({0}段)", Math.Max(1, data.PartitionCount))
-                    : string.Format("阈值: 参考{0} 暗≤{1} 亮≥{2}",
-                        data.ReferenceGray, data.ReferenceGray - data.DownGrayOffset, data.ReferenceGray + data.UpGrayOffset);
-                StatsText.Text = string.Format("{0}{1}  最大超阈 亮+{2:F1} 暗-{3:F1}  [{4}]{5}",
-                    thresholdText,
-                    data.UseLocalBackgroundResidual ? " 局部背景残差" : string.Empty,
-                    data.MaxPositiveExcess, data.MaxNegativeExcess,
-                    viewMode == GraySurfaceViewMode.Detection ? "检测预处理图" : "原图",
-                    data.IsFlat ? "  未超阈（平面仅显示原图）" : string.Empty);
-            }
+            StatsText.Text = string.Format(
+                "局部特征: 暗死区 中位{0}[{1}~{2}] 亮死区 中位{3}[{4}~{5}] σ中位{6} 边缘门限 中位{7}[{8}~{9}] 最大特征 亮+{10} 暗-{11} [原图]{12}",
+                FormatMetric(data.FeatureDeadbandLow), FormatMetric(data.FeatureDeadbandLowMin), FormatMetric(data.FeatureDeadbandLowMax),
+                FormatMetric(data.FeatureDeadbandHigh), FormatMetric(data.FeatureDeadbandHighMin), FormatMetric(data.FeatureDeadbandHighMax),
+                FormatMetric(data.FeatureNoiseSigma),
+                FormatMetric(data.FeatureEdgeGate), FormatMetric(data.FeatureEdgeGateMin), FormatMetric(data.FeatureEdgeGateMax),
+                FormatMetric(data.MaxPositiveExcess), FormatMetric(data.MaxNegativeExcess),
+                data.IsFlat ? "  未检出特征（曲面平整）" : string.Empty);
             MaskLegendText.Text = data.MaskedPixelCount > 0
                 ? string.Format("屏蔽像素 {0}  灰色置平（不参与统计）", data.MaskedPixelCount)
                 : "屏蔽像素 0";
-            if (viewMode == GraySurfaceViewMode.Detection)
-            {
-                DefectLegendText.Visibility = Visibility.Visible;
-                bool markersVisible = DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true;
-                DefectLegendText.Text = defectMarkers != null && defectMarkers.Count > 0
-                    ? (markersVisible
-                        ? string.Format("缺陷标注 {0} 个（紫红标记）", defectMarkers.Count)
-                        : string.Format("缺陷标注 {0} 个（标记已隐藏）", defectMarkers.Count))
-                    : "缺陷标注 0 个";
-            }
-            else
-            {
-                DefectLegendText.Visibility = Visibility.Collapsed;
-                DefectLegendText.Text = "缺陷标注: --";
-            }
+            UpdateDefectLegend();
             if (CornerLegendText != null)
             {
                 CornerLegendText.Text = string.Format(
                     "绿钉=起点 (列0, 行0)  橙钉=终点 (列{0}, 行{1})  尺寸 {2}×{3}",
                     imageWidth - 1, imageHeight - 1, imageWidth, imageHeight);
             }
+        }
+
+        /// <summary>按缺陷数量与“缺陷标记”复选框状态刷新缺陷标注图例。</summary>
+        private void UpdateDefectLegend()
+        {
+            if (DefectLegendText == null) return;
+            int count = 0;
+            if (defectMarkers != null)
+                foreach (GraySurfaceDefect item in defectMarkers)
+                    if (item != null) count++;
+            bool markersVisible = DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true;
+            DefectLegendText.Visibility = Visibility.Visible;
+            DefectLegendText.Text = count > 0
+                ? (markersVisible
+                    ? string.Format("缺陷标注 {0} 个（紫红圆环）", count)
+                    : string.Format("缺陷标注 {0} 个（标记已隐藏）", count))
+                : "缺陷标注 0 个";
         }
 
         /// <summary>窗口隐藏时释放大块位图与灰度缓冲，重新显示时由刷新重建。</summary>
@@ -348,28 +323,11 @@ namespace Plugin.DefectCoat.Views
             }
             else
             {
+                // ROI 整块由山丘曲面覆盖，平面只保留 ROI 四周的原图区域
                 if (hx0 > xMin) AddTexturedPiece(mesh, xMin, yMin, hx0, yMax);
                 if (hx1 < xMax) AddTexturedPiece(mesh, hx1, yMin, xMax, yMax);
                 if (hy1 < yMax && hx1 > hx0) AddTexturedPiece(mesh, hx0, hy1, hx1, yMax);
                 if (hy0 > yMin && hx1 > hx0) AddTexturedPiece(mesh, hx0, yMin, hx1, hy0);
-                // ROI 内部按网格单元铺原图平面，仅在将绘制山丘的单元留洞，其余未超阈区域继续显示原图
-                if (data != null && data.GridWidth >= 2 && data.GridHeight >= 2)
-                {
-                    int gw = data.GridWidth;
-                    int gh = data.GridHeight;
-                    for (int gy = 0; gy < gh - 1; gy++)
-                    {
-                        for (int gx = 0; gx < gw - 1; gx++)
-                        {
-                            if (IsTerrainCellRendered(gx, gy)) continue;
-                            double cellX0 = WorldX(gx);
-                            double cellX1 = WorldX(gx + 1);
-                            double cellYBottom = WorldY(gy + 1);
-                            double cellYTop = WorldY(gy);
-                            AddTexturedPiece(mesh, cellX0, cellYBottom, cellX1, cellYTop);
-                        }
-                    }
-                }
             }
             if (mesh.Positions.Count == 0) return;
             mesh.Freeze();
@@ -476,7 +434,6 @@ namespace Plugin.DefectCoat.Views
             {
                 for (int gx = 0; gx < gw - 1; gx++)
                 {
-                    if (!IsTerrainCellRendered(gx, gy)) continue;
                     int i00 = gy * gw + gx;
                     int i01 = i00 + 1;
                     int i10 = i00 + gw;
@@ -516,25 +473,7 @@ namespace Plugin.DefectCoat.Views
             sceneGroup.Children.Add(terrainModel);
         }
 
-        private bool IsTerrainCellRendered(int gx, int gy)
-        {
-            if (data == null || data.GridWidth < 2 || data.GridHeight < 2) return false;
-            if (gx < 0 || gy < 0 || gx >= data.GridWidth - 1 || gy >= data.GridHeight - 1) return false;
-            // 原图模式整幅 ROI 都由增强贴图曲面覆盖，均匀区为 z=0 平面
-            if (data.IsFeatureMap) return true;
-            if (data.IsFlat) return false;
-            float[,] heights = displayHeights ?? data.Heights;
-            const double eps = 1e-6;
-            return Math.Abs(heights[gy, gx]) > eps
-                || Math.Abs(heights[gy, gx + 1]) > eps
-                || Math.Abs(heights[gy + 1, gx]) > eps
-                || Math.Abs(heights[gy + 1, gx + 1]) > eps;
-        }
-
-        /// <summary>
-        /// 展示高度：原图模式做 3×3 高斯平滑抑制毛刺；
-        /// 检测模式对稀疏峰做 3×3 有符号扩散（中心 1、十字 0.65、对角 0.42），让单格小缺陷可辨识。
-        /// </summary>
+        /// <summary>展示高度做 3×3 高斯平滑抑制毛刺，均匀区保持 z=0 平面。</summary>
         private void BuildDisplayHeights()
         {
             displayHeights = null;
@@ -542,43 +481,14 @@ namespace Plugin.DefectCoat.Views
                 return;
             int gw = data.GridWidth;
             int gh = data.GridHeight;
-            if (data.IsFeatureMap)
-            {
-                float[,] smoothed = new float[gh, gw];
-                for (int gy = 0; gy < gh; gy++)
-                {
-                    for (int gx = 0; gx < gw; gx++)
-                    {
-                        if (data.Masked[gy, gx]) continue;
-                        double sum = 0;
-                        double weightSum = 0;
-                        for (int dy = -1; dy <= 1; dy++)
-                        {
-                            int ny = gy + dy;
-                            if (ny < 0 || ny >= gh) continue;
-                            for (int dx = -1; dx <= 1; dx++)
-                            {
-                                int nx = gx + dx;
-                                if (nx < 0 || nx >= gw || data.Masked[ny, nx]) continue;
-                                double weight = dx == 0 && dy == 0 ? 4.0 : (dx == 0 || dy == 0 ? 2.0 : 1.0);
-                                sum += data.Heights[ny, nx] * weight;
-                                weightSum += weight;
-                            }
-                        }
-                        smoothed[gy, gx] = weightSum > 0 ? (float)(sum / weightSum) : 0f;
-                    }
-                }
-                displayHeights = smoothed;
-                return;
-            }
-            float[,] expanded = new float[gh, gw];
-            const double eps = 1e-6;
+            float[,] smoothed = new float[gh, gw];
             for (int gy = 0; gy < gh; gy++)
             {
                 for (int gx = 0; gx < gw; gx++)
                 {
-                    double h = data.Masked[gy, gx] ? 0 : data.Heights[gy, gx];
-                    if (Math.Abs(h) <= eps) continue;
+                    if (data.Masked[gy, gx]) continue;
+                    double sum = 0;
+                    double weightSum = 0;
                     for (int dy = -1; dy <= 1; dy++)
                     {
                         int ny = gy + dy;
@@ -587,15 +497,15 @@ namespace Plugin.DefectCoat.Views
                         {
                             int nx = gx + dx;
                             if (nx < 0 || nx >= gw || data.Masked[ny, nx]) continue;
-                            double weight = dx == 0 && dy == 0 ? 1.0 : (dx == 0 || dy == 0 ? 0.65 : 0.42);
-                            double candidate = h * weight;
-                            if (Math.Abs(candidate) > Math.Abs(expanded[ny, nx]))
-                                expanded[ny, nx] = (float)candidate;
+                            double weight = dx == 0 && dy == 0 ? 4.0 : (dx == 0 || dy == 0 ? 2.0 : 1.0);
+                            sum += data.Heights[ny, nx] * weight;
+                            weightSum += weight;
                         }
                     }
+                    smoothed[gy, gx] = weightSum > 0 ? (float)(sum / weightSum) : 0f;
                 }
             }
-            displayHeights = expanded;
+            displayHeights = smoothed;
         }
 
         private void BuildMaskOverlay()
@@ -626,23 +536,18 @@ namespace Plugin.DefectCoat.Views
             sceneGroup.Children.Add(maskedModel);
         }
 
-        private void OnModeSelectionChanged(object sender, SelectionChangedEventArgs e)
+        /// <summary>网格下拉切换时通知控制器按新网格重新聚合曲面。</summary>
+        private void OnGridSizeChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (suppressModeEvent || ModeCombo == null) return;
-            GraySurfaceViewMode mode = ModeCombo.SelectedIndex == 1
-                ? GraySurfaceViewMode.Detection
-                : GraySurfaceViewMode.OriginalImage;
-            if (mode == viewMode) return;
-            viewMode = mode;
-            bool detectionMode = mode == GraySurfaceViewMode.Detection;
-            if (LocalBackgroundCheck != null) LocalBackgroundCheck.IsEnabled = detectionMode;
-            if (DefectMarkerCheck != null) DefectMarkerCheck.IsEnabled = detectionMode;
-            ModeChanged?.Invoke(mode);
+            GridSizeChanged?.Invoke();
         }
 
-        private void OnLocalBackgroundChanged(object sender, RoutedEventArgs e)
+        /// <summary>“缺陷标记”复选框切换时仅重建缺陷标记网格，不重新计算曲面。</summary>
+        private void OnDefectMarkerChanged(object sender, RoutedEventArgs e)
         {
-            DisplayOptionsChanged?.Invoke();
+            if (data == null || data.IsEmpty || data.GridWidth < 2 || data.GridHeight < 2) return;
+            BuildDefectMarkers();
+            UpdateDefectLegend();
         }
 
         private void BuildCornerMarkers()
@@ -672,10 +577,13 @@ namespace Plugin.DefectCoat.Views
 
         private void BuildDefectMarkers()
         {
+            if (defectMarkerModel != null)
+            {
+                sceneGroup.Children.Remove(defectMarkerModel);
+                defectMarkerModel = null;
+            }
             defectRanges.Clear();
-            defectMarkerModel = null;
-            if (viewMode != GraySurfaceViewMode.Detection || defectMarkers == null || defectMarkers.Count == 0
-                || imageWidth <= 0 || imageHeight <= 0)
+            if (defectMarkers == null || defectMarkers.Count == 0 || imageWidth <= 0 || imageHeight <= 0)
                 return;
             if (DefectMarkerCheck != null && DefectMarkerCheck.IsChecked != true)
                 return;
@@ -683,13 +591,14 @@ namespace Plugin.DefectCoat.Views
             foreach (GraySurfaceDefect item in defectMarkers)
                 if (item != null) markerCount++;
             if (markerCount == 0) return;
-            // 缺陷密集时按数量自适应缩小图钉，避免遮挡山丘
+            // 缺陷密集时按数量自适应缩小圆环，避免相互遮挡
             double densityScale = markerCount > 12 ? Math.Max(0.4, Math.Sqrt(12.0 / markerCount)) : 1.0;
-            MeshGeometry3D mesh = new MeshGeometry3D();
             double maxDim = Math.Max(imageWidth, imageHeight);
-            double pinHeight = Math.Max(heightAmp * 0.28, maxDim * 0.010) * densityScale;
-            double thickness = Math.Max(0.02, maxDim * 0.0007) * densityScale;
-            double radius = Math.Max(0.04, maxDim * 0.0022) * densityScale;
+            // 圆环只是定位标记：半径上限限制为图像最大边的 2%，避免大缺陷/合并区域的宽高把圆环撑满视图
+            double minRadius = Math.Max(maxDim * 0.008, 1.0) * densityScale;
+            double maxRadius = Math.Max(minRadius, maxDim * 0.02);
+            double zLift = Math.Max(0.05, heightAmp * 0.03);
+            MeshGeometry3D mesh = new MeshGeometry3D();
             foreach (GraySurfaceDefect defect in defectMarkers)
             {
                 if (defect == null) continue;
@@ -697,10 +606,16 @@ namespace Plugin.DefectCoat.Views
                 double row = Clamp(defect.Row, 0, imageHeight - 1);
                 double x = col;
                 double y = (imageHeight - 1) - row;
-                double zNorm = SampleTerrainZNorm(row, col);
-                double zBase = zNorm * heightAmp + Math.Max(0.05, heightAmp * 0.01);
+                double widthPx = double.IsNaN(defect.WidthPx) || double.IsInfinity(defect.WidthPx) ? 0 : Math.Max(0.0, defect.WidthPx);
+                double heightPx = double.IsNaN(defect.HeightPx) || double.IsInfinity(defect.HeightPx) ? 0 : Math.Max(0.0, defect.HeightPx);
+                double extent = 0.5 * Math.Max(widthPx, heightPx);
+                double radius = Clamp(extent, minRadius, maxRadius);
+                double thickness = Math.Max(radius * 0.28, maxDim * 0.0018 * densityScale);
+                thickness = Math.Min(thickness, radius * 0.6);
+                double dotRadius = Math.Min(Math.Max(thickness * 0.85, radius * 0.18), radius * 0.5);
                 int start = mesh.Positions.Count;
-                AddMarkerPin(mesh, new Point3D(x, y, zBase), pinHeight, thickness, radius);
+                AddDefectRing(mesh, x, y, radius, thickness, zLift);
+                AddDefectDot(mesh, x, y, dotRadius, zLift);
                 int end = mesh.Positions.Count;
                 if (end > start)
                     defectRanges.Add(new DefectMarkerRange { Start = start, End = end, Defect = defect });
@@ -710,6 +625,53 @@ namespace Plugin.DefectCoat.Views
             defectMarkerModel = new GeometryModel3D(mesh, defectMaterial) { BackMaterial = defectMaterial };
             defectMarkerModel.Freeze();
             sceneGroup.Children.Add(defectMarkerModel);
+        }
+
+        /// <summary>圆环贴合所在位置的地形高度并抬高固定偏移，避免与山丘穿插。</summary>
+        private double DefectSurfaceZ(double worldX, double worldY, double zLift)
+        {
+            double row = (imageHeight - 1) - worldY;
+            double col = worldX;
+            return SampleTerrainZNorm(row, col) * heightAmp + zLift;
+        }
+
+        private void AddDefectRing(MeshGeometry3D mesh, double centerX, double centerY,
+            double radius, double thickness, double zLift)
+        {
+            const int segments = 24;
+            double inner = Math.Max(radius * 0.4, radius - thickness);
+            double step = Math.PI * 2.0 / segments;
+            for (int i = 0; i < segments; i++)
+            {
+                double a0 = i * step;
+                double a1 = (i + 1) * step;
+                Point3D in0 = RingPoint(centerX, centerY, inner, a0, zLift);
+                Point3D out0 = RingPoint(centerX, centerY, radius, a0, zLift);
+                Point3D out1 = RingPoint(centerX, centerY, radius, a1, zLift);
+                Point3D in1 = RingPoint(centerX, centerY, inner, a1, zLift);
+                AddQuad(mesh, in0, out0, out1, in1);
+            }
+        }
+
+        private void AddDefectDot(MeshGeometry3D mesh, double centerX, double centerY,
+            double radius, double zLift)
+        {
+            const int segments = 12;
+            Point3D center = new Point3D(centerX, centerY, DefectSurfaceZ(centerX, centerY, zLift));
+            double step = Math.PI * 2.0 / segments;
+            for (int i = 0; i < segments; i++)
+            {
+                Point3D p0 = RingPoint(centerX, centerY, radius, i * step, zLift);
+                Point3D p1 = RingPoint(centerX, centerY, radius, (i + 1) * step, zLift);
+                AddTriangle(mesh, center, p0, p1);
+            }
+        }
+
+        private Point3D RingPoint(double centerX, double centerY, double radius, double angle, double zLift)
+        {
+            double x = centerX + Math.Cos(angle) * radius;
+            double y = centerY + Math.Sin(angle) * radius;
+            return new Point3D(x, y, DefectSurfaceZ(x, y, zLift));
         }
 
         private double SampleTerrainZNorm(double row, double col)
@@ -1016,23 +978,21 @@ namespace Plugin.DefectCoat.Views
                     {
                         text = string.Format("行 {0}  列 {1}  屏蔽区域（置平）", row, col);
                     }
+                    else if (data.TryGetFeatureInfoAt(row, col, out double rawFeature, out double localZ,
+                        out GrayLocalParams local))
+                    {
+                        string featureText = rawFeature > 0
+                            ? "亮特征 +" + FormatMetric(rawFeature)
+                            : (rawFeature < 0 ? "暗特征 -" + FormatMetric(-rawFeature) : "无明显特征");
+                        text = string.Format(
+                            "行 {0}  列 {1}  灰度 {2}  {3}  局部高度 z={4}  局部死区 -{5}/+{6}  σ={7}",
+                            row, col, FormatMetric(gray), featureText, FormatMetric(localZ),
+                            FormatMetric(local.DeadbandLow), FormatMetric(local.DeadbandHigh),
+                            FormatMetric(local.Sigma));
+                    }
                     else
                     {
-                        double excess = data.ComputePixelExcess(row, col, gray);
-                        string excessText;
-                        if (data.IsFeatureMap)
-                        {
-                            excessText = excess > 0
-                                ? string.Format("亮特征 +{0:0.##}", excess)
-                                : (excess < 0 ? string.Format("暗特征 -{0:0.##}", -excess) : "无明显特征");
-                        }
-                        else
-                        {
-                            excessText = excess > 0
-                                ? string.Format("亮超阈 +{0:0.##}", excess)
-                                : (excess < 0 ? string.Format("暗超阈 -{0:0.##}", -excess) : "未超阈");
-                        }
-                        text = string.Format("行 {0}  列 {1}  灰度 {2:0.##}  {3}", row, col, gray, excessText);
+                        text = string.Format("行 {0}  列 {1}  屏蔽/无效区域", row, col);
                     }
                 }
             }
@@ -1067,6 +1027,16 @@ namespace Plugin.DefectCoat.Views
             if (tooltipTimer != null && tooltipTimer.IsEnabled) tooltipTimer.Stop();
             if (TooltipBorder != null)
                 TooltipBorder.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>局部统计数值自适应格式：小量级（非 byte 浮点）使用科学计数，避免显示成 0.0。</summary>
+        private static string FormatMetric(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return "0";
+            double abs = Math.Abs(value);
+            if (abs == 0) return "0";
+            if (abs < 0.01) return value.ToString("0.###E+0");
+            return value.ToString("0.##");
         }
 
         private static double Clamp(double value, double min, double max)

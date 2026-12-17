@@ -29,10 +29,9 @@ namespace Plugin.DefectCoat.Services
         /// <summary>
         /// 按 localRoi 裁剪原图并复制为托管灰度数组。
         /// 多通道图像按检测器相同规则转灰度；byte 图直接拷贝，其他数值类型转 real 后拷贝。
-        /// computeLocalBackgroundResidual 为 true 时额外计算 ROI 灰度减局部均值残差（检测模式局部背景残差使用）。
         /// 返回 false 时 error 给出可展示的中文原因，不抛异常。
         /// </summary>
-        public static bool TryExtract(HObject image, CoatRoiParam localRoi, bool computeLocalBackgroundResidual,
+        public static bool TryExtract(HObject image, CoatRoiParam localRoi,
             out GrayRoiSource source, out string error)
         {
             source = null;
@@ -40,9 +39,6 @@ namespace Plugin.DefectCoat.Services
             HObject grayTemp = null;
             HObject cropTemp = null;
             HObject realTemp = null;
-            HObject realInputTemp = null;
-            HObject meanTemp = null;
-            HObject residualTemp = null;
             try
             {
                 if (!HasObject(image))
@@ -110,29 +106,6 @@ namespace Plugin.DefectCoat.Services
                 else
                     Marshal.Copy(pointer, grayValues, 0, grayValues.Length);
 
-                float[] residualValues = null;
-                if (computeLocalBackgroundResidual)
-                {
-                    HObject realInput = pixelSource;
-                    if (isByte)
-                    {
-                        HOperatorSet.ConvertImageType(cropTemp, out realInputTemp, "real");
-                        realInput = realInputTemp;
-                    }
-                    int kernel = MakeOddKernel(Math.Min(width, height) / 8);
-                    HOperatorSet.MeanImage(realInput, out meanTemp, kernel, kernel);
-                    HOperatorSet.SubImage(realInput, meanTemp, out residualTemp, 1.0, 0.0);
-                    HOperatorSet.GetImagePointer1(residualTemp, out HTuple residualPointerTuple, out HTuple _,
-                        out HTuple residualWidthTuple, out HTuple residualHeightTuple);
-                    if (residualWidthTuple.I != width || residualHeightTuple.I != height)
-                    {
-                        error = "局部背景残差尺寸不一致";
-                        return false;
-                    }
-                    residualValues = new float[width * height];
-                    Marshal.Copy(residualPointerTuple[0].IP, residualValues, 0, residualValues.Length);
-                }
-
                 source = new GrayRoiSource
                 {
                     Row0 = row1,
@@ -140,8 +113,7 @@ namespace Plugin.DefectCoat.Services
                     Width = width,
                     Height = height,
                     Gray = grayValues,
-                    GrayBytes = byteValues,
-                    Residual = residualValues
+                    GrayBytes = byteValues
                 };
                 return true;
             }
@@ -154,22 +126,10 @@ namespace Plugin.DefectCoat.Services
             finally
             {
                 // 只释放本方法创建的临时对象，外部传入的 image 永不释放
-                residualTemp?.Dispose();
-                meanTemp?.Dispose();
-                realInputTemp?.Dispose();
                 realTemp?.Dispose();
                 cropTemp?.Dispose();
                 grayTemp?.Dispose();
             }
-        }
-
-        private static int MakeOddKernel(int value)
-        {
-            if (value < 15) value = 15;
-            if (value > 61) value = 61;
-            if ((value & 1) == 0) value++;
-            if (value > 61) value = 61;
-            return value;
         }
 
         /// <summary>
@@ -328,7 +288,7 @@ namespace Plugin.DefectCoat.Services
     }
 
     /// <summary>
-    /// 按 ROI 灰度与归一化高度生成山丘贴图：原图模式用 CLAHE 增强灰度作底图，
+    /// 按 ROI 灰度与归一化高度生成山丘贴图：用 CLAHE 增强灰度作底图，
     /// 零高度保持中性底图、高度越大色带越明显，均匀区不会被色带高亮。
     /// 纯计算 + 冻结位图，可在后台线程调用。
     /// </summary>
@@ -351,7 +311,7 @@ namespace Plugin.DefectCoat.Services
             byte[] enhancedGray = null;
             int w;
             int h;
-            if (data.IsFeatureMap && data.SourceEnhancedGray != null
+            if (data.SourceEnhancedGray != null
                 && data.EnhancedWidth > 0 && data.EnhancedHeight > 0
                 && data.SourceEnhancedGray.Length >= data.EnhancedWidth * data.EnhancedHeight)
             {
@@ -361,7 +321,7 @@ namespace Plugin.DefectCoat.Services
             }
             else
             {
-                // 检测模式贴图限制最大边，避免整幅大 ROI 生成超大 BGRA 位图
+                // 兜底直接按源灰度缩放贴图，限制最大边避免超大位图
                 const int maxTextureSize = 1024;
                 int maxSide = Math.Max(sourceWidth, sourceHeight);
                 if (maxSide > maxTextureSize)
