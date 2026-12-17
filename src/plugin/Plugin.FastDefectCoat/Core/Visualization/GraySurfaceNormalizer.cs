@@ -54,7 +54,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// </summary>
         public static GraySurfaceData Build(GrayRoiSource source, IList<RoiRect> maskRects,
             int maxGrid = DefaultMaxGridSize,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            double contrast = GrayFeatureEnhancer.DefaultContrast)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (maxGrid < 1) maxGrid = DefaultMaxGridSize;
@@ -115,7 +116,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             }
 
             return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
-                clippedMasks, gridWidth, gridHeight, cancellationToken);
+                clippedMasks, gridWidth, gridHeight, contrast, cancellationToken);
         }
 
         /// <summary>
@@ -124,12 +125,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// </summary>
         private static GraySurfaceData BuildFeatureSurface(GrayRoiSource source, byte[] byteGray, float[] floatGray,
             List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
-            int gridWidth, int gridHeight, CancellationToken cancellationToken)
+            int gridWidth, int gridHeight, double contrast, CancellationToken cancellationToken)
         {
             int width = source.Width;
             int height = source.Height;
             int pixelCount = width * height;
-            GrayFeatureResult feature = GrayFeatureEnhancer.Analyze(source, localMaskRects, cancellationToken);
+            GrayFeatureResult feature = GrayFeatureEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast);
             if (feature == null || feature.Feature == null || feature.HeightMap == null
                 || feature.Width <= 0 || feature.Height <= 0
                 || feature.Feature.Length < feature.Width * feature.Height

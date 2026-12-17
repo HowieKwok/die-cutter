@@ -276,6 +276,12 @@ namespace Plugin.DefectCoat.Core.Visualization
         public const double LocalUpperSigmaFactor = 6.0;
         /// <summary>信噪比软饱和尺度系数：excess / (factor * sigma)。</summary>
         public const double SoftSaturationSigmaFactor = 6.0;
+        /// <summary>特征对比度默认值：1.0 等价于原 SoftSaturationSigmaFactor=6.0。</summary>
+        public const double DefaultContrast = 1.0;
+        /// <summary>特征对比度下限。</summary>
+        public const double MinContrast = 0.25;
+        /// <summary>特征对比度上限。</summary>
+        public const double MaxContrast = 4.0;
         /// <summary>节点每轴最大数量。</summary>
         public const int MaxNodesPerAxis = 16;
         /// <summary>节点最小背景样本数（大图）。</summary>
@@ -303,7 +309,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         /// 分析 ROI 原始灰度，生成局部特征、局部高度与增强底图。localMasks 为 ROI 局部坐标屏蔽矩形。
         /// </summary>
         public static GrayFeatureResult Analyze(GrayRoiSource source, IList<RoiRect> localMasks,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken), double contrast = DefaultContrast)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
@@ -408,7 +414,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                     ComputeUnitScaleAndDisplayRange(mean, valid, workMasks, workWidth, out unitScale, out displayLow, out displayHigh);
                 return AnalyzeLocal(mean, posDev, negDev, valid, workMasks,
                     workWidth, workHeight, width, height, isByte, unitScale, displayLow, displayHigh,
-                    invalidCount, cancellationToken);
+                    invalidCount, contrast, cancellationToken);
             }
             finally
             {
@@ -638,7 +644,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         private static GrayFeatureResult AnalyzeLocal(float[] mean, float[] posDev, float[] negDev,
             bool[] valid, IList<RoiRect> masks, int width, int height, int sourceWidth, int sourceHeight,
             bool isByte, double unitScale, double displayLow, double displayHigh,
-            int invalidCount, CancellationToken cancellationToken)
+            int invalidCount, double contrastFactor, CancellationToken cancellationToken)
         {
             int pixelCount = width * height;
             double minDeadband = MinDeadband * unitScale;
@@ -802,7 +808,8 @@ namespace Plugin.DefectCoat.Core.Visualization
 
             float[] feature = new float[pixelCount];
             float[] heightMap = new float[pixelCount];
-            double softScale = SoftSaturationSigmaFactor;
+            double clampedContrast = ClampContrast(contrastFactor);
+            double softScale = SoftSaturationSigmaFactor / clampedContrast;
             ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -888,6 +895,14 @@ namespace Plugin.DefectCoat.Core.Visualization
                 WorkPool<double>.Return(integralSum);
                 WorkPool<float>.Return(sobelMag);
             }
+        }
+
+        private static double ClampContrast(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return DefaultContrast;
+            if (value < MinContrast) return MinContrast;
+            if (value > MaxContrast) return MaxContrast;
+            return value;
         }
 
         private static void ConsiderChannel(double signedExcess, double sigma, double sigmaFloor, double softScale,

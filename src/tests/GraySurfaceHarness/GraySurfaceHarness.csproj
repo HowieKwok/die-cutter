@@ -32,6 +32,7 @@
   </PropertyGroup>
   <PropertyGroup>
     <DefineConstants Condition=" '$(PluginName)' == 'DefectCoat' ">$(DefineConstants);DEFECTCOAT</DefineConstants>
+    <DefineConstants Condition=" '$(PluginName)' == 'FastDefectCoat' ">$(DefineConstants);FASTDEFECTCOAT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
@@ -43,6 +44,7 @@
     <Compile Include="$(PluginDir)\Core\Visualization\GrayRoiSource.cs" Link="Plugin\GrayRoiSource.cs" />
     <Compile Include="$(PluginDir)\Core\Visualization\GraySurfaceData.cs" Link="Plugin\GraySurfaceData.cs" />
     <Compile Include="$(PluginDir)\Core\Visualization\GraySurfaceNormalizer.cs" Link="Plugin\GraySurfaceNormalizer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayHillDefectAnalyzer.cs" Link="Plugin\GrayHillDefectAnalyzer.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

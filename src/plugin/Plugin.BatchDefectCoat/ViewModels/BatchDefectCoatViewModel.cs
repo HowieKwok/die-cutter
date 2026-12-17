@@ -2,6 +2,7 @@ using DefectRuleClassifier.Core.Models;
 using DefectRuleClassifier.Core.Classifiers;
 using DefectRuleClassifier.Core.Features;
 using Plugin.BatchDefectCoat.Models;
+using Plugin.BatchDefectCoat.Core.Visualization;
 using Plugin.BatchDefectCoat.Services;
 using Plugin.BatchDefectCoat.Views;
 using DefectRuleClassifier.Views;
@@ -151,6 +152,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             selectedFeatureOption = selectedFeature == null ? FeatureTypes.FirstOrDefault() : FeatureCatalog.Get(selectedFeature.FeatureType);
             UpdateRoiInfo();
             graySurface = new GraySurfaceController(OnGraySurfaceVisibilityChanged, AddDebug);
+            graySurface.HillOverlayChanged += OnHillOverlayChanged;
             InitializeBatchFeature();
             AddDebug("模块初始化完成。");
         }
@@ -236,6 +238,12 @@ namespace Plugin.BatchDefectCoat.ViewModels
             if (isGraySurfaceVisible == visible) return;
             isGraySurfaceVisible = visible;
             OnPropertyChanged(nameof(IsGraySurfaceVisible));
+        }
+
+        /// <summary>统计图山丘判定区域变化时同步绘制/隐藏主图上的缺陷叠加层。</summary>
+        private void OnHillOverlayChanged(GrayHillDefectOverlay overlay)
+        {
+            halconView?.ShowHillDefectOverlay(overlay);
         }
         /// <summary>主检测结果表数据源。集合项持有 HObject 结果引用，清空或释放前必须先解除选中引用。</summary>
         public ObservableCollection<NgDefectResult> Results { get; }
@@ -755,6 +763,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             }
             if (graySurface != null)
             {
+                graySurface.HillOverlayChanged -= OnHillOverlayChanged;
                 graySurface.Dispose();
                 graySurface = null;
             }

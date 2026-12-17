@@ -57,6 +57,9 @@ namespace Plugin.FastDefectCoat.Services
         private readonly Action<bool> visibilityChanged;
         private readonly Action<string> log;
 
+        /// <summary>主图山丘缺陷叠加区域变化（UI 线程触发；null 表示清除）。</summary>
+        public event Action<GrayHillDefectOverlay> HillOverlayChanged;
+
         private GraySurfaceWindow window;
         private Window hostWindow;
         private ParamsDefectCoat pendingParameters;
@@ -128,6 +131,7 @@ namespace Plugin.FastDefectCoat.Services
                             window.Loaded -= OnWindowLoaded;
                             window.Closing -= OnWindowClosing;
                             window.GridSizeChanged -= OnGridSizeChanged;
+            window.ViewSettingsChanged -= OnViewSettingsChanged;
                             window.Close();
                         }
                         catch { }
@@ -174,6 +178,7 @@ namespace Plugin.FastDefectCoat.Services
         {
             if (disposed) return;
             disposed = true;
+            NotifyHillOverlay(null);
             isWindowShown = false;
             refreshGeneration++;
             CancelInFlight();
@@ -188,6 +193,7 @@ namespace Plugin.FastDefectCoat.Services
                 window.Loaded -= OnWindowLoaded;
                 window.Closing -= OnWindowClosing;
                 window.GridSizeChanged -= OnGridSizeChanged;
+            window.ViewSettingsChanged -= OnViewSettingsChanged;
                 try { window.Close(); }
                 catch (Exception ex) { log?.Invoke("关闭三维统计窗失败：" + ex.Message); }
                 window = null;
@@ -206,6 +212,7 @@ namespace Plugin.FastDefectCoat.Services
                     window.Loaded -= OnWindowLoaded;
                     window.Closing -= OnWindowClosing;
                     window.GridSizeChanged -= OnGridSizeChanged;
+            window.ViewSettingsChanged -= OnViewSettingsChanged;
                 }
                 catch { }
                 window = null;
@@ -222,6 +229,7 @@ namespace Plugin.FastDefectCoat.Services
                 created.Loaded += OnWindowLoaded;
                 created.Closing += OnWindowClosing;
                 created.GridSizeChanged += OnGridSizeChanged;
+                created.ViewSettingsChanged += OnViewSettingsChanged;
                 window = created;
                 return window;
             }
@@ -263,6 +271,7 @@ namespace Plugin.FastDefectCoat.Services
         private void HideWindow(bool notify)
         {
             isWindowShown = false;
+            NotifyHillOverlay(null);
             CancelInFlight();
             refreshGeneration++;
             pendingParameters = null;
@@ -325,6 +334,15 @@ namespace Plugin.FastDefectCoat.Services
             if (lastParameters != null) RequestRefresh(lastParameters);
         }
 
+        /// <summary>统计图窗口内对比度/阈值/区间/山丘开关变化时，沿用同一防抖链路刷新。</summary>
+        private void OnViewSettingsChanged()
+        {
+            if (disposed) return;
+            CancelInFlight();
+            refreshGeneration++;
+            if (lastParameters != null) RequestRefresh(lastParameters);
+        }
+
         private static CoatRoiParam CopyRoi(CoatRoiParam roi)
         {
             if (roi == null) return null;
@@ -335,6 +353,41 @@ namespace Plugin.FastDefectCoat.Services
                 Row2 = roi.Row2,
                 Col2 = roi.Col2,
                 Enabled = roi.Enabled
+            };
+        }
+
+        private static double NormalizeContrast(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return GrayFeatureEnhancer.DefaultContrast;
+            if (value < GrayFeatureEnhancer.MinContrast) return GrayFeatureEnhancer.MinContrast;
+            if (value > GrayFeatureEnhancer.MaxContrast) return GrayFeatureEnhancer.MaxContrast;
+            return value;
+        }
+
+        private static double NormalizeThreshold(double value, double fallback)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;
+            if (value < 0) return 0;
+            if (value > 1) return 1;
+            return value;
+        }
+
+        private static GrayHillDefectOptions BuildHillDefectOptions(GraySurfaceViewSettings settings)
+        {
+            double tstd = NormalizeThreshold(settings.StandardThreshold, 0.5);
+            double tmin = NormalizeThreshold(settings.MinThreshold, 0.25);
+            if (tmin > tstd) tmin = tstd;
+            int rPx = settings.IntervalPx;
+            if (rPx < 0) rPx = 0;
+            if (rPx > GrayHillDefectAnalyzer.MaxIntervalPx) rPx = GrayHillDefectAnalyzer.MaxIntervalPx;
+            long minAreaPx2 = settings.MinAreaPx2;
+            if (minAreaPx2 < 0) minAreaPx2 = 0;
+            return new GrayHillDefectOptions
+            {
+                StandardThreshold = tstd,
+                MinThreshold = tmin,
+                IntervalPx = rPx,
+                MinAreaPx2 = minAreaPx2
             };
         }
 
@@ -379,6 +432,10 @@ namespace Plugin.FastDefectCoat.Services
             CoatRoiParam roiCopy;
             List<RoiRect> maskRects;
             List<GraySurfaceDefect> defects = CopyDefects(parameters);
+            // UI 线程快照统计图窗口本地参数，后台线程不访问共享 Params
+            GraySurfaceViewSettings viewSettings = window.GetViewSettings();
+            double contrast = NormalizeContrast(viewSettings.Contrast);
+            GrayHillDefectOptions hillOptions = viewSettings.EnableHillDefectJudge ? BuildHillDefectOptions(viewSettings) : null;
             ImageSnapshot lease;
             try
             {
@@ -423,6 +480,7 @@ namespace Plugin.FastDefectCoat.Services
                     GraySurfaceData data = null;
                     GrayImagePlane newPlane = null;
                     BitmapSource terrainTexture = null;
+                    GrayHillDefectResult hillDefects = null;
                     string error = null;
                     bool cancelled = false;
                     try
@@ -436,8 +494,13 @@ namespace Plugin.FastDefectCoat.Services
                         else
                         {
                             token.ThrowIfCancellationRequested();
-                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token);
+                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token, contrast);
                             token.ThrowIfCancellationRequested();
+                            if (hillOptions != null && data != null && !data.IsEmpty)
+                            {
+                                hillDefects = GrayHillDefectAnalyzer.Detect(data, hillOptions, token);
+                                token.ThrowIfCancellationRequested();
+                            }
                             if (data != null && !data.IsEmpty && !data.IsFlat)
                                 terrainTexture = TerrainTextureBuilder.Build(data, token);
                             token.ThrowIfCancellationRequested();
@@ -465,7 +528,7 @@ namespace Plugin.FastDefectCoat.Services
                     try
                     {
                         uiDispatcher.BeginInvoke(new Action(() =>
-                            CompleteRefresh(generation, imageRef, reusePlane, planeSnapshot, newPlane, data, terrainTexture, defects, error)));
+                            CompleteRefresh(generation, imageRef, reusePlane, planeSnapshot, newPlane, data, terrainTexture, defects, hillDefects, error)));
                     }
                     catch
                     {
@@ -482,7 +545,7 @@ namespace Plugin.FastDefectCoat.Services
 
         private void CompleteRefresh(int generation, HObject imageRef, bool reusePlane,
             GrayImagePlane cachedSnapshot, GrayImagePlane newPlane, GraySurfaceData data, BitmapSource terrainTexture,
-            IList<GraySurfaceDefect> defects, string error)
+            IList<GraySurfaceDefect> defects, GrayHillDefectResult hillDefects, string error)
         {
             if (disposed || generation != refreshGeneration) return;
             if (!isWindowShown || window == null) return;
@@ -509,7 +572,10 @@ namespace Plugin.FastDefectCoat.Services
             }
             try
             {
-                window.SetData(data, plane, terrainTexture, defects);
+                window.SetData(data, plane, terrainTexture, defects, hillDefects);
+                NotifyHillOverlay(hillDefects != null && hillDefects.RegionCount > 0
+                    ? GrayHillDefectOverlay.Build(data, hillDefects)
+                    : null);
             }
             catch (Exception ex)
             {
@@ -519,6 +585,20 @@ namespace Plugin.FastDefectCoat.Services
             }
             if (data.IsEmpty)
                 log?.Invoke("三维灰度图：ROI 无有效像素或全部被屏蔽。");
+        }
+
+        private void NotifyHillOverlay(GrayHillDefectOverlay overlay)
+        {
+            Action<GrayHillDefectOverlay> handler = HillOverlayChanged;
+            if (handler == null) return;
+            try
+            {
+                handler(overlay);
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("更新主图山丘缺陷标注失败：" + ex.Message);
+            }
         }
 
         private void SafeShowMessage(string message)
@@ -532,6 +612,7 @@ namespace Plugin.FastDefectCoat.Services
             {
                 log?.Invoke("显示三维统计窗提示失败：" + ex.Message);
             }
+            NotifyHillOverlay(null);
         }
 
         /// <summary>按 Params.EnableMaskRoi 与每个屏蔽 ROI 的 Enabled 构造有效屏蔽矩形。</summary>

@@ -118,6 +118,7 @@
     <Compile Include="ViewModels\BatchDefectCoatViewModel.Batch.cs" />
     <Compile Include="ViewModels\RelayCommand.cs" />
     <Compile Include="Core\Visualization\GrayFeatureEnhancer.cs" />
+    <Compile Include="Core\Visualization\GrayHillDefectAnalyzer.cs" />
     <Compile Include="Core\Visualization\GrayRoiSource.cs" />
     <Compile Include="Core\Visualization\GraySurfaceData.cs" />
     <Compile Include="Core\Visualization\GraySurfaceNormalizer.cs" />

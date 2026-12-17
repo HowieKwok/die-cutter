@@ -1,6 +1,8 @@
+using Plugin.DefectCoat.Controls;
 using Plugin.DefectCoat.Core.Visualization;
 using Plugin.DefectCoat.Services;
 using System;
+using System.ComponentModel;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -40,11 +42,14 @@ namespace Plugin.DefectCoat.Views
         private readonly Material originMaterial;
         private readonly Material endMaterial;
         private readonly Material defectMaterial;
+        private readonly Material hillDefectMaterial;
 
         private GeometryModel3D planeModel;
         private GeometryModel3D terrainModel;
         private GeometryModel3D maskedModel;
         private GeometryModel3D defectMarkerModel;
+        private GeometryModel3D hillDefectModel;
+        private GrayHillDefectResult hillDefects;
         private GraySurfaceData data;
         private GrayImagePlane planeImage;
         private float[,] displayHeights;
@@ -66,6 +71,11 @@ namespace Plugin.DefectCoat.Views
 
         /// <summary>网格下拉切换通知，由控制器据此按新网格重新聚合曲面。</summary>
         public event Action GridSizeChanged;
+
+        /// <summary>统计图窗口内对比度/山丘判定参数变化通知。</summary>
+        public event Action ViewSettingsChanged;
+
+        private bool suppressViewSettingsChanged;
 
         private struct DefectMarkerRange
         {
@@ -113,10 +123,26 @@ namespace Plugin.DefectCoat.Views
             originMaterial = FreezeMaterial(new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(40, 230, 120))));
             endMaterial = FreezeMaterial(new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(255, 150, 50))));
             defectMaterial = FreezeMaterial(new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(255, 0, 220))));
+            SolidColorBrush hillBrush = new SolidColorBrush(Color.FromArgb(150, 255, 196, 40));
+            hillBrush.Freeze();
+            SolidColorBrush hillEmissiveBrush = new SolidColorBrush(Color.FromArgb(120, 255, 196, 40));
+            hillEmissiveBrush.Freeze();
+            MaterialGroup hillMaterialGroup = new MaterialGroup();
+            hillMaterialGroup.Children.Add(new DiffuseMaterial(hillBrush));
+            hillMaterialGroup.Children.Add(new EmissiveMaterial(hillEmissiveBrush));
+            hillMaterialGroup.Freeze();
+            hillDefectMaterial = hillMaterialGroup;
             ColorBarImage.Source = colorMapBitmap;
             GridSizeCombo.SelectionChanged += OnGridSizeChanged;
             DefectMarkerCheck.Checked += OnDefectMarkerChanged;
             DefectMarkerCheck.Unchecked += OnDefectMarkerChanged;
+            HillDefectCheck.Checked += OnViewSettingsControlChanged;
+            HillDefectCheck.Unchecked += OnViewSettingsControlChanged;
+            SubscribeNumericValueChanged(ContrastBox);
+            SubscribeNumericValueChanged(StandardThresholdBox);
+            SubscribeNumericValueChanged(MinThresholdBox);
+            SubscribeNumericValueChanged(IntervalBox);
+            SubscribeNumericValueChanged(MinAreaBox);
             tooltipTimer = new DispatcherTimer(DispatcherPriority.Input);
             tooltipTimer.Interval = TimeSpan.FromMilliseconds(40);
             tooltipTimer.Tick += OnTooltipTimerTick;
@@ -130,7 +156,7 @@ namespace Plugin.DefectCoat.Views
         /// 更新显示数据并重建平面贴图、山丘网格与 HUD；无图像时显示占位提示。
         /// </summary>
         public void SetData(GraySurfaceData surfaceData, GrayImagePlane imagePlane, BitmapSource terrainTexture = null,
-            IList<GraySurfaceDefect> defects = null)
+            IList<GraySurfaceDefect> defects = null, GrayHillDefectResult hillDefectResult = null)
         {
             HideTooltip();
             if (imagePlane == null || imagePlane.Texture == null || imagePlane.Width <= 0 || imagePlane.Height <= 0)
@@ -148,12 +174,14 @@ namespace Plugin.DefectCoat.Views
             heightAmp = Math.Max(1.0, Math.Max(imageWidth, imageHeight) * HeightAmplitudeRatio);
             data = surfaceData;
             defectMarkers = defects ?? new List<GraySurfaceDefect>();
+            hillDefects = hillDefectResult;
 
             sceneGroup.Children.Clear();
             planeModel = null;
             terrainModel = null;
             maskedModel = null;
             defectMarkerModel = null;
+            hillDefectModel = null;
             defectRanges.Clear();
             BuildDisplayHeights();
 
@@ -176,6 +204,7 @@ namespace Plugin.DefectCoat.Views
             BuildCornerMarkers();
             if (hasTerrain) BuildTerrain(terrainTexture);
             if (validSurface) BuildMaskOverlay();
+            if (hasTerrain) BuildHillDefectOverlay();
             BuildDefectMarkers();
 
             if (imageChanged) ResetCamera(); else UpdateCamera();
@@ -228,13 +257,26 @@ namespace Plugin.DefectCoat.Views
             if (defectMarkers != null)
                 foreach (GraySurfaceDefect item in defectMarkers)
                     if (item != null) count++;
+            int hillCount = hillDefects == null ? 0 : hillDefects.RegionCount;
             bool markersVisible = DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true;
             DefectLegendText.Visibility = Visibility.Visible;
-            DefectLegendText.Text = count > 0
-                ? (markersVisible
-                    ? string.Format("缺陷标注 {0} 个（紫红圆环）", count)
-                    : string.Format("缺陷标注 {0} 个（标记已隐藏）", count))
-                : "缺陷标注 0 个";
+            if (hillCount == 0)
+            {
+                DefectLegendText.Text = count > 0
+                    ? (markersVisible
+                        ? string.Format("缺陷标注 {0} 个（紫红圆环）", count)
+                        : string.Format("缺陷标注 {0} 个（标记已隐藏）", count))
+                    : "缺陷标注 0 个";
+                return;
+            }
+            string parts = string.Empty;
+            if (count > 0) parts += string.Format("缺陷标注 {0} 个（紫红圆环）", count);
+            if (hillCount > 0)
+            {
+                if (parts.Length > 0) parts += "  ";
+                parts += string.Format("山丘缺陷 {0} 个区域（橙黄高亮）", hillCount);
+            }
+            DefectLegendText.Text = markersVisible ? parts : parts + "（标记已隐藏）";
         }
 
         /// <summary>窗口隐藏时释放大块位图与灰度缓冲，重新显示时由刷新重建。</summary>
@@ -253,6 +295,8 @@ namespace Plugin.DefectCoat.Views
             terrainModel = null;
             maskedModel = null;
             defectMarkerModel = null;
+            hillDefectModel = null;
+            hillDefects = null;
             defectMarkers = null;
             defectRanges.Clear();
             imageWidth = 0;
@@ -546,8 +590,77 @@ namespace Plugin.DefectCoat.Views
         private void OnDefectMarkerChanged(object sender, RoutedEventArgs e)
         {
             if (data == null || data.IsEmpty || data.GridWidth < 2 || data.GridHeight < 2) return;
+            if (hillDefectModel != null)
+            {
+                bool showHill = DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true;
+                if (showHill)
+                {
+                    if (!sceneGroup.Children.Contains(hillDefectModel))
+                        sceneGroup.Children.Add(hillDefectModel);
+                }
+                else
+                {
+                    sceneGroup.Children.Remove(hillDefectModel);
+                }
+            }
             BuildDefectMarkers();
             UpdateDefectLegend();
+        }
+
+        /// <summary>按山丘判定结果生成区域覆盖层：复用地形三角网格与顶点高度，整体抬高小偏移贴合地形防遮挡。</summary>
+        private void BuildHillDefectOverlay()
+        {
+            if (hillDefectModel != null)
+            {
+                sceneGroup.Children.Remove(hillDefectModel);
+                hillDefectModel = null;
+            }
+            if (hillDefects == null || hillDefects.Regions == null || hillDefects.Regions.Count == 0
+                || data == null || data.IsEmpty || data.GridWidth < 2 || data.GridHeight < 2
+                || hillDefects.Labels == null || data.Masked == null)
+                return;
+            int gw = data.GridWidth;
+            int gh = data.GridHeight;
+            if (hillDefects.Labels.GetLength(0) < gh || hillDefects.Labels.GetLength(1) < gw) return;
+            double zLift = Math.Max(0.04, heightAmp * 0.02);
+            float[,] heights = displayHeights ?? data.Heights;
+            MeshGeometry3D mesh = new MeshGeometry3D();
+            for (int gy = 0; gy < gh - 1; gy++)
+            {
+                for (int gx = 0; gx < gw - 1; gx++)
+                {
+                    int l00 = hillDefects.Labels[gy, gx];
+                    int l01 = hillDefects.Labels[gy, gx + 1];
+                    int l10 = hillDefects.Labels[gy + 1, gx];
+                    int l11 = hillDefects.Labels[gy + 1, gx + 1];
+                    if (l00 <= 0 && l01 <= 0 && l10 <= 0 && l11 <= 0) continue;
+                    if (data.Masked[gy, gx] || data.Masked[gy, gx + 1]
+                        || data.Masked[gy + 1, gx] || data.Masked[gy + 1, gx + 1])
+                        continue;
+                    Point3D p00 = OverlayTerrainPoint(gx, gy, heights, zLift);
+                    Point3D p01 = OverlayTerrainPoint(gx + 1, gy, heights, zLift);
+                    Point3D p10 = OverlayTerrainPoint(gx, gy + 1, heights, zLift);
+                    Point3D p11 = OverlayTerrainPoint(gx + 1, gy + 1, heights, zLift);
+                    AddTriangle(mesh, p00, p10, p01);
+                    AddTriangle(mesh, p01, p10, p11);
+                }
+            }
+            if (mesh.Positions.Count == 0) return;
+            Vector3DCollection normals = new Vector3DCollection(mesh.Positions.Count);
+            for (int i = 0; i < mesh.Positions.Count; i++) normals.Add(new Vector3D(0, 0, 1));
+            mesh.Normals = normals;
+            mesh.Freeze();
+            hillDefectModel = new GeometryModel3D(mesh, hillDefectMaterial) { BackMaterial = hillDefectMaterial };
+            hillDefectModel.Freeze();
+            if (DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true)
+                sceneGroup.Children.Add(hillDefectModel);
+        }
+
+        private Point3D OverlayTerrainPoint(int gx, int gy, float[,] heights, double zLift)
+        {
+            double zNorm = heights[gy, gx];
+            if (double.IsNaN(zNorm) || double.IsInfinity(zNorm)) zNorm = 0;
+            return new Point3D(WorldX(gx), WorldY(gy), zNorm * heightAmp + zLift);
         }
 
         private void BuildCornerMarkers()
@@ -914,6 +1027,137 @@ namespace Plugin.DefectCoat.Views
         private void OnWindowClosed(object sender, EventArgs e)
         {
             tooltipTimer.Stop();
+            UnsubscribeNumericValueChanged(ContrastBox);
+            UnsubscribeNumericValueChanged(StandardThresholdBox);
+            UnsubscribeNumericValueChanged(MinThresholdBox);
+            UnsubscribeNumericValueChanged(IntervalBox);
+            UnsubscribeNumericValueChanged(MinAreaBox);
+        }
+
+        /// <summary>读取统计图窗口当前本地参数快照（控制器在 UI 线程调用）。</summary>
+        public GraySurfaceViewSettings GetViewSettings()
+        {
+            double contrast = ContrastBox == null ? GrayFeatureEnhancer.DefaultContrast
+                : Clamp(ContrastBox.Value, GrayFeatureEnhancer.MinContrast, GrayFeatureEnhancer.MaxContrast);
+            double tstd = ClampUnitValue(StandardThresholdBox == null ? 0.5 : StandardThresholdBox.Value, 0.5);
+            double tmin = ClampUnitValue(MinThresholdBox == null ? 0.25 : MinThresholdBox.Value, 0.25);
+            if (tmin > tstd) tmin = tstd;
+            int rPx = ClampIntervalPxValue(IntervalBox == null ? 10.0 : IntervalBox.Value);
+            long minAreaPx2 = ClampMinAreaPx2Value(MinAreaBox == null ? 0.0 : MinAreaBox.Value);
+            return new GraySurfaceViewSettings
+            {
+                EnableHillDefectJudge = HillDefectCheck != null && HillDefectCheck.IsChecked == true,
+                Contrast = contrast,
+                StandardThreshold = tstd,
+                MinThreshold = tmin,
+                IntervalPx = rPx,
+                MinAreaPx2 = minAreaPx2
+            };
+        }
+
+        private void SubscribeNumericValueChanged(NumericBox box)
+        {
+            if (box == null) return;
+            DependencyPropertyDescriptor.FromProperty(NumericBox.ValueProperty, typeof(NumericBox))
+                .AddValueChanged(box, OnNumericValueChanged);
+        }
+
+        private void UnsubscribeNumericValueChanged(NumericBox box)
+        {
+            if (box == null) return;
+            DependencyPropertyDescriptor.FromProperty(NumericBox.ValueProperty, typeof(NumericBox))
+                .RemoveValueChanged(box, OnNumericValueChanged);
+        }
+
+        private void OnNumericValueChanged(object sender, EventArgs e)
+        {
+            OnViewSettingsControlChanged(sender, e);
+        }
+
+        private void OnViewSettingsControlChanged(object sender, EventArgs e)
+        {
+            if (suppressViewSettingsChanged) return;
+            suppressViewSettingsChanged = true;
+            try
+            {
+                if (ContrastBox != null
+                    && (ContrastBox.Value < GrayFeatureEnhancer.MinContrast || ContrastBox.Value > GrayFeatureEnhancer.MaxContrast))
+                    ContrastBox.Value = Clamp(ContrastBox.Value, GrayFeatureEnhancer.MinContrast, GrayFeatureEnhancer.MaxContrast);
+                if (StandardThresholdBox != null && MinThresholdBox != null)
+                {
+                    double tstd = ClampUnitValue(StandardThresholdBox.Value, 0.5);
+                    double tmin = ClampUnitValue(MinThresholdBox.Value, 0.25);
+                    if (tmin > tstd) MinThresholdBox.Value = tstd;
+                }
+                if (IntervalBox != null)
+                {
+                    int rPx = ClampIntervalPxValue(IntervalBox.Value);
+                    if (Math.Abs(IntervalBox.Value - rPx) > 1e-12) IntervalBox.Value = rPx;
+                }
+                if (MinAreaBox != null)
+                {
+                    long minArea = ClampMinAreaPx2Value(MinAreaBox.Value);
+                    if (Math.Abs(MinAreaBox.Value - minArea) > 1e-9) MinAreaBox.Value = minArea;
+                }
+            }
+            finally
+            {
+                suppressViewSettingsChanged = false;
+            }
+            Action handler = ViewSettingsChanged;
+            if (handler != null) handler();
+        }
+
+        private static double ClampUnitValue(double value, double fallback)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;
+            if (value < 0) return 0;
+            if (value > 1) return 1;
+            return value;
+        }
+
+        private static int ClampIntervalPxValue(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return 10;
+            double v = Math.Round(value);
+            if (v < 0) return 0;
+            if (v > GrayHillDefectAnalyzer.MaxIntervalPx) return GrayHillDefectAnalyzer.MaxIntervalPx;
+            return (int)v;
+        }
+
+        private static long ClampMinAreaPx2Value(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return 0;
+            double v = Math.Round(value);
+            if (v < 0) return 0;
+            if (v > 1000000000.0) return 1000000000L;
+            return (long)v;
+        }
+
+        private string BuildHillDefectTooltip(Point3D hitPoint)
+        {
+            if (data == null || hillDefects == null || hillDefects.Labels == null
+                || data.GridWidth <= 0 || data.GridHeight <= 0 || imageHeight <= 0)
+                return null;
+            double gx = (hitPoint.X - data.SourceCol0 + 0.5) * data.GridWidth / (double)data.SourceWidth - 0.5;
+            double gy = (imageHeight - 0.5 - data.SourceRow0 - hitPoint.Y) * data.GridHeight / (double)data.SourceHeight - 0.5;
+            int col = ClampInt(RoundPixel(gx), 0, data.GridWidth - 1);
+            int row = ClampInt(RoundPixel(gy), 0, data.GridHeight - 1);
+            if (row >= hillDefects.Labels.GetLength(0) || col >= hillDefects.Labels.GetLength(1)) return null;
+            int label = hillDefects.Labels[row, col];
+            if (label <= 0) return null;
+            GrayHillDefectRegion region = null;
+            if (hillDefects.Regions != null)
+            {
+                for (int i = 0; i < hillDefects.Regions.Count; i++)
+                {
+                    GrayHillDefectRegion item = hillDefects.Regions[i];
+                    if (item != null && item.Id == label) { region = item; break; }
+                }
+            }
+            if (region == null) return string.Format("山丘缺陷 #{0}", label);
+            return string.Format("山丘缺陷 #{0}  格数 {1}（山丘{2}/桥接{3}）  峰值 z={4:F3}",
+                region.Id, region.TotalCells, region.HillCells, region.BridgeCells, region.PeakHeight);
         }
 
         private void UpdateTooltip(Point viewportPos, Point hostPos)
@@ -923,27 +1167,35 @@ namespace Plugin.DefectCoat.Views
                 HideTooltip();
                 return;
             }
-            if (planeModel == null && terrainModel == null && maskedModel == null && defectMarkerModel == null)
+            if (planeModel == null && terrainModel == null && maskedModel == null && defectMarkerModel == null && hillDefectModel == null)
             {
                 HideTooltip();
                 return;
             }
 
             RayMeshGeometry3DHitTestResult bestHit = null;
+            RayMeshGeometry3DHitTestResult bestDefectHit = null;
             VisualTreeHelper.HitTest(SurfaceViewport, null, result =>
             {
                 RayMeshGeometry3DHitTestResult ray = result as RayMeshGeometry3DHitTestResult;
                 if (ray != null && (ReferenceEquals(ray.ModelHit, planeModel)
                     || ReferenceEquals(ray.ModelHit, terrainModel)
                     || ReferenceEquals(ray.ModelHit, maskedModel)
-                    || ReferenceEquals(ray.ModelHit, defectMarkerModel)))
+                    || ReferenceEquals(ray.ModelHit, defectMarkerModel)
+                    || ReferenceEquals(ray.ModelHit, hillDefectModel)))
                 {
+                    if (bestDefectHit == null && ReferenceEquals(ray.ModelHit, defectMarkerModel))
+                        bestDefectHit = ray;
+                    if (bestDefectHit != null && ReferenceEquals(ray.ModelHit, defectMarkerModel)
+                        && ray.DistanceToRayOrigin < bestDefectHit.DistanceToRayOrigin)
+                        bestDefectHit = ray;
                     if (bestHit == null || ray.DistanceToRayOrigin < bestHit.DistanceToRayOrigin)
                         bestHit = ray;
                 }
                 return HitTestResultBehavior.Continue;
             }, new PointHitTestParameters(viewportPos));
 
+            if (bestDefectHit != null) bestHit = bestDefectHit;
             if (bestHit == null)
             {
                 HideTooltip();
@@ -960,6 +1212,10 @@ namespace Plugin.DefectCoat.Views
                     string className = string.IsNullOrWhiteSpace(defect.ClassName) ? "未分类" : defect.ClassName;
                     text = string.Format("缺陷 #{0} {1}  行 {2:0.#} 列 {3:0.#}", defect.Index, className, defect.Row, defect.Column);
                 }
+            }
+            else if (ReferenceEquals(bestHit.ModelHit, hillDefectModel))
+            {
+                text = BuildHillDefectTooltip(hitPoint);
             }
             else if (ReferenceEquals(bestHit.ModelHit, maskedModel))
             {

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 #if DEFECTCOAT
 using Plugin.DefectCoat.Core.Visualization;
+#elif FASTDEFECTCOAT
+using Plugin.FastDefectCoat.Core.Visualization;
 #else
 using Plugin.BatchDefectCoat.Core.Visualization;
 #endif
@@ -23,7 +25,7 @@ namespace GraySurfaceHarness
             RunCase("large-roi-downsample-preservation", TestLargeRoiDownsamplePreservation);
             RunCase("uniform-and-mask-boundaries", TestUniformAndMaskBoundaries);
             RunCase("float-unit-scale", TestFloatUnitScale);
-            RunCase("polarity-symmetry", TestPolaritySymmetry);
+            RunCase("polarity-symmetry", TestPolaritySymmetry);
             RunCase("illumination-gradient-quiet", TestIlluminationGradientQuiet);
             RunCase("all-masked-empty", TestAllMaskedEmpty);
             RunCase("local-invalid-mask-halo", TestLocalInvalidAndMaskHalo);
@@ -35,6 +37,13 @@ namespace GraySurfaceHarness
             RunCase("thin-valid-strip", TestThinValidStrip);
             RunCase("partial-nan-block-invalid", TestPartialNanBlockInvalid);
             RunCase("tiny-magnitude-float", TestTinyMagnitudeFloat);
+            RunCase("hill-defect-contrast", TestHillDefectContrast);
+            RunCase("hill-defect-basic-rules", TestHillDefectBasicRules);
+            RunCase("hill-defect-boundary-mask", TestHillDefectBoundaryAndMask);
+            RunCase("hill-defect-empty-determinism", TestHillDefectEmptyAndDeterminism);
+            RunCase("hill-defect-performance", TestHillDefectPerformance);
+            RunCase("hill-defect-polarity-image", TestHillDefectPolarityImage);
+            RunCase("hill-defect-min-area", TestHillDefectMinArea);
             RunPerformanceProbe();
 
             Console.WriteLine(failures == 0 ? "ALL PASS" : "FAILURES: " + failures);
@@ -481,6 +490,360 @@ namespace GraySurfaceHarness
             Check("masked NaN does not empty valid region", !data.IsEmpty && data.ValidPixelCount > 3000,
                 "valid=" + data.ValidPixelCount);
             Check("masked NaN region defect visible", peak >= 0.45, "peak=" + peak.ToString("F3"));
+            return true;
+        }
+
+        // 对比度开放：1.0 与旧默认 6.0 等价，越大山丘越高，均匀图仍为平地。
+        private static bool TestHillDefectContrast()
+        {
+            int w = 160, h = 160;
+            byte[] img = MakeBackground(w, h, 180, 1.4, 701);
+            DrawRect(img, w, 64, 64, 96, 96, 18, 1.4, 701);
+            GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = img };
+            GraySurfaceData baseline = GraySurfaceNormalizer.Build(src, null, 128);
+            GraySurfaceData same = GraySurfaceNormalizer.Build(src, null, 128, default(System.Threading.CancellationToken), 1.0);
+            GraySurfaceData higher = GraySurfaceNormalizer.Build(src, null, 128, default(System.Threading.CancellationToken), 2.0);
+            GraySurfaceData lower = GraySurfaceNormalizer.Build(src, null, 128, default(System.Threading.CancellationToken), 0.5);
+            double basePeak = PeakHeightInSourceRect(baseline, 60, 60, 100, 100);
+            double samePeak = PeakHeightInSourceRect(same, 60, 60, 100, 100);
+            double higherPeak = PeakHeightInSourceRect(higher, 60, 60, 100, 100);
+            double lowerPeak = PeakHeightInSourceRect(lower, 60, 60, 100, 100);
+            Console.WriteLine("  metrics: basePeak=" + basePeak.ToString("F3") + " samePeak=" + samePeak.ToString("F3")
+                + " higherPeak=" + higherPeak.ToString("F3") + " lowerPeak=" + lowerPeak.ToString("F3"));
+            Check("contrast default equals baseline", basePeak > 0.1 && Math.Abs(basePeak - samePeak) < 1e-6,
+                "base=" + basePeak.ToString("F4") + " same=" + samePeak.ToString("F4"));
+            Check("higher contrast raises hill", higherPeak > basePeak,
+                "higher=" + higherPeak.ToString("F3") + " base=" + basePeak.ToString("F3"));
+            Check("lower contrast lowers hill", lowerPeak < basePeak,
+                "lower=" + lowerPeak.ToString("F3") + " base=" + basePeak.ToString("F3"));
+
+            byte[] flat = new byte[64 * 64];
+            for (int i = 0; i < flat.Length; i++) flat[i] = 128;
+            GrayRoiSource flatSrc = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = 64, Height = 64, GrayBytes = flat };
+            GraySurfaceData flatHigh = GraySurfaceNormalizer.Build(flatSrc, null, 128, default(System.Threading.CancellationToken), 4.0);
+            double flatMax = MaxAbsHeight(flatHigh);
+            Check("flat stays flat under high contrast", flatMax <= 1e-6, "flatMax=" + flatMax.ToString("E3"));
+            return true;
+        }
+
+        private static GraySurfaceData SyntheticSurface(int gw, int gh, int srcW, int srcH, float[,] heights, bool[,] masked = null)
+        {
+            return new GraySurfaceData
+            {
+                GridWidth = gw,
+                GridHeight = gh,
+                SourceRow0 = 0,
+                SourceCol0 = 0,
+                SourceWidth = srcW,
+                SourceHeight = srcH,
+                Heights = heights,
+                Masked = masked ?? new bool[gh, gw],
+                IsEmpty = false,
+                IsFlat = false
+            };
+        }
+
+        private static GrayHillDefectOptions Options(double tstd, double tmin, int r, long minAreaPx2 = 0)
+        {
+            return new GrayHillDefectOptions
+            {
+                StandardThreshold = tstd,
+                MinThreshold = tmin,
+                IntervalPx = r,
+                MinAreaPx2 = minAreaPx2
+            };
+        }
+
+        // 规则：斜向断续链、X 型分支、亮暗绝对值合并、递归传播、阈值相等与严格大于。
+        private static bool TestHillDefectBasicRules()
+        {
+            float[,] h = new float[9, 9];
+            h[4, 4] = 0.9f;      // 种子
+            h[3, 3] = 0.4f;      // 斜向弱山丘
+            h[2, 2] = -0.4f;     // 暗向按绝对值参与
+            h[3, 5] = 0.4f;      // X 型四臂
+            h[5, 3] = 0.4f;
+            h[5, 5] = 0.4f;
+            h[2, 6] = 0.4f;      // 斜向延伸
+            h[8, 0] = 0.4f;      // 无种子的独立弱山丘
+            GraySurfaceData data = SyntheticSurface(9, 9, 90, 90, h);
+            GrayHillDefectResult result = GrayHillDefectAnalyzer.Detect(data, Options(0.6, 0.2, 2));
+            int seedLabel = result.Labels[4, 4];
+            Check("seed labeled", seedLabel > 0, "label=" + seedLabel);
+            Check("slanted chain merged", result.Labels[3, 3] == seedLabel && result.Labels[2, 2] == seedLabel,
+                "l3,3=" + result.Labels[3, 3] + " l2,2=" + result.Labels[2, 2]);
+            Check("X shape branches merged", result.Labels[3, 5] == seedLabel && result.Labels[5, 3] == seedLabel
+                && result.Labels[5, 5] == seedLabel && result.Labels[2, 6] == seedLabel,
+                "labels=" + result.Labels[3, 5] + "," + result.Labels[5, 3] + "," + result.Labels[5, 5] + "," + result.Labels[2, 6]);
+            Check("seedless weak hill not defect", result.Labels[8, 0] == 0, "label=" + result.Labels[8, 0]);
+
+            float[,] t = new float[5, 5];
+            t[2, 2] = 0.5f;
+            GraySurfaceData exact = SyntheticSurface(5, 5, 50, 50, t);
+            GrayHillDefectResult exactResult = GrayHillDefectAnalyzer.Detect(exact, Options(0.5, 0.25, 2));
+            Check("strict greater seed boundary", exactResult.Labels[2, 2] == 0, "label=" + exactResult.Labels[2, 2]);
+
+            float[,] eq = new float[5, 7];
+            eq[2, 1] = 0.9f;
+            eq[2, 2] = 0.4f;
+            GrayHillDefectResult eqResult = GrayHillDefectAnalyzer.Detect(SyntheticSurface(7, 5, 70, 50, eq), Options(0.5, 0.5, 2));
+            Check("Tmin==Tstd excludes lower hill", eqResult.Labels[2, 1] > 0 && eqResult.Labels[2, 2] == 0,
+                "seed=" + eqResult.Labels[2, 1] + " weak=" + eqResult.Labels[2, 2]);
+            return true;
+        }
+
+        // 边界与屏蔽：R=0/1/2 距离语义、屏蔽屏障、谷底桥接、三段递归合并。
+        private static bool TestHillDefectBoundaryAndMask()
+        {
+            float[,] h0 = new float[5, 5];
+            h0[2, 2] = 0.9f;
+            h0[2, 3] = 0.4f;
+            GrayHillDefectResult r0 = GrayHillDefectAnalyzer.Detect(SyntheticSurface(5, 5, 50, 50, h0), Options(0.6, 0.2, 0));
+            Check("R=0 only seed", r0.Labels[2, 2] > 0 && r0.Labels[2, 3] == 0,
+                "seed=" + r0.Labels[2, 2] + " weak=" + r0.Labels[2, 3]);
+
+            float[,] h1 = new float[5, 7];
+            h1[2, 2] = 0.9f;
+            h1[2, 3] = 0.4f;
+            GrayHillDefectResult r1 = GrayHillDefectAnalyzer.Detect(SyntheticSurface(7, 5, 70, 50, h1), Options(0.6, 0.2, 1));
+            Check("R=1 cardinal connects", r1.Labels[2, 2] > 0 && r1.Labels[2, 3] == r1.Labels[2, 2],
+                "seed=" + r1.Labels[2, 2] + " cardinal=" + r1.Labels[2, 3]);
+
+            float[,] hDiag = new float[5, 5];
+            hDiag[2, 2] = 0.9f;
+            hDiag[3, 3] = 0.4f;
+            GrayHillDefectResult r1Diag = GrayHillDefectAnalyzer.Detect(SyntheticSurface(5, 5, 50, 50, hDiag), Options(0.6, 0.2, 1));
+            Check("R=1 diagonal blocked", r1Diag.Labels[2, 2] > 0 && r1Diag.Labels[3, 3] == 0,
+                "seed=" + r1Diag.Labels[2, 2] + " diag=" + r1Diag.Labels[3, 3]);
+
+            GrayHillDefectResult r2 = GrayHillDefectAnalyzer.Detect(SyntheticSurface(5, 5, 50, 50, hDiag), Options(0.6, 0.2, 2));
+            Check("R=2 diagonal connects", r2.Labels[3, 3] == r2.Labels[2, 2] && r2.Labels[3, 3] > 0,
+                "seed=" + r2.Labels[2, 2] + " diag=" + r2.Labels[3, 3]);
+
+            float[,] hm = new float[3, 5];
+            hm[1, 1] = 0.9f;
+            hm[1, 3] = 0.4f;
+            hm[1, 2] = 0.9f; // 即使屏蔽格高度很高也不能被判定
+            bool[,] masked = new bool[3, 5];
+            masked[1, 2] = true;
+            GrayHillDefectResult rm = GrayHillDefectAnalyzer.Detect(SyntheticSurface(5, 3, 50, 30, hm, masked), Options(0.6, 0.2, 12));
+            Check("mask barrier rejects crossing", rm.Labels[1, 1] > 0 && rm.Labels[1, 3] == 0,
+                "seed=" + rm.Labels[1, 1] + " across=" + rm.Labels[1, 3]);
+            Check("masked cell never labeled", rm.Labels[1, 2] == 0, "masked=" + rm.Labels[1, 2]);
+
+            float[,] hv = new float[3, 5];
+            hv[1, 1] = 0.9f;
+            hv[1, 3] = 0.4f;
+            GrayHillDefectResult rv = GrayHillDefectAnalyzer.Detect(SyntheticSurface(5, 3, 50, 30, hv), Options(0.6, 0.2, 12));
+            Check("valley bridge filled", rv.Labels[1, 1] > 0 && rv.Labels[1, 1] == rv.Labels[1, 2]
+                && rv.Labels[1, 1] == rv.Labels[1, 3],
+                "labels=" + rv.Labels[1, 1] + "," + rv.Labels[1, 2] + "," + rv.Labels[1, 3]);
+
+            float[,] hc = new float[3, 9];
+            hc[1, 1] = 0.9f;
+            hc[1, 3] = 0.4f;
+            hc[1, 6] = 0.4f;
+            GrayHillDefectResult rc12 = GrayHillDefectAnalyzer.Detect(SyntheticSurface(9, 3, 90, 30, hc), Options(0.6, 0.2, 12));
+            Check("chain stops beyond R", rc12.Labels[1, 1] > 0 && rc12.Labels[1, 3] == rc12.Labels[1, 1]
+                && rc12.Labels[1, 6] == 0,
+                "a=" + rc12.Labels[1, 1] + " b=" + rc12.Labels[1, 3] + " c=" + rc12.Labels[1, 6]);
+            GrayHillDefectResult rc25 = GrayHillDefectAnalyzer.Detect(SyntheticSurface(9, 3, 90, 30, hc), Options(0.6, 0.2, 25));
+            Check("recursive chain fully merged", rc25.Labels[1, 1] > 0 && rc25.Labels[1, 3] == rc25.Labels[1, 1]
+                && rc25.Labels[1, 4] == rc25.Labels[1, 1] && rc25.Labels[1, 5] == rc25.Labels[1, 1]
+                && rc25.Labels[1, 6] == rc25.Labels[1, 1],
+                "labels=" + rc25.Labels[1, 1] + "," + rc25.Labels[1, 3] + "," + rc25.Labels[1, 4] + "," + rc25.Labels[1, 5] + "," + rc25.Labels[1, 6]);
+
+            GrayHillDefectResult rInvalid = GrayHillDefectAnalyzer.Detect(SyntheticSurface(5, 3, 50, 30, hv), Options(0.6, 0.9, 12));
+            Check("invalid threshold clamped safely", rInvalid.Labels[1, 1] > 0 && rInvalid.Labels[1, 3] == 0,
+                "seed=" + rInvalid.Labels[1, 1] + " weak=" + rInvalid.Labels[1, 3]);
+
+            // 对角相接的屏蔽墙不能被斜向连通或桥线角点穿过
+            float[,] hdiagm = new float[3, 3];
+            hdiagm[1, 1] = 0.9f;
+            hdiagm[2, 2] = 0.4f;
+            bool[,] mdiag = new bool[3, 3];
+            mdiag[1, 2] = true;
+            mdiag[2, 1] = true;
+            GrayHillDefectResult rDiagMask = GrayHillDefectAnalyzer.Detect(
+                SyntheticSurface(3, 3, 30, 30, hdiagm, mdiag), Options(0.6, 0.2, 2));
+            Check("diagonal mask wall blocks connection",
+                rDiagMask.Labels[1, 1] > 0 && rDiagMask.Labels[2, 2] == 0,
+                "seed=" + rDiagMask.Labels[1, 1] + " diag=" + rDiagMask.Labels[2, 2]);
+            // 非有限高度格按屏障处理，不参与判定也不被桥线穿越
+            float[,] hnan = new float[3, 5];
+            hnan[1, 1] = 0.9f;
+            hnan[1, 2] = float.NaN;
+            hnan[1, 3] = 0.4f;
+            GrayHillDefectResult rNan = GrayHillDefectAnalyzer.Detect(
+                SyntheticSurface(5, 3, 50, 30, hnan), Options(0.6, 0.2, 12));
+            Check("NaN cell acts as barrier",
+                rNan.Labels[1, 1] > 0 && rNan.Labels[1, 2] == 0 && rNan.Labels[1, 3] == 0,
+                "seed=" + rNan.Labels[1, 1] + " nan=" + rNan.Labels[1, 2] + " across=" + rNan.Labels[1, 3]);
+
+            // 极端大 R 需被钳制，不发生溢出且正常连通
+            GrayHillDefectResult rHuge = GrayHillDefectAnalyzer.Detect(
+                SyntheticSurface(5, 3, 50, 30, hv), Options(0.6, 0.2, int.MaxValue));
+            Check("huge R clamped safely",
+                rHuge.Labels[1, 1] > 0 && rHuge.Labels[1, 3] == rHuge.Labels[1, 1],
+                "seed=" + rHuge.Labels[1, 1] + " weak=" + rHuge.Labels[1, 3]);
+            return true;
+        }
+
+        private static bool TestHillDefectEmptyAndDeterminism()
+        {
+            float[,] empty = new float[4, 4];
+            GrayHillDefectResult rEmpty = GrayHillDefectAnalyzer.Detect(SyntheticSurface(4, 4, 40, 40, empty), Options(0.5, 0.25, 5));
+            Check("empty grid returns empty labels", rEmpty.Regions.Count == 0 && rEmpty.Labels.GetLength(0) == 4 && rEmpty.Labels.GetLength(1) == 4,
+                "regions=" + rEmpty.Regions.Count);
+
+            bool[,] allMasked = new bool[4, 4];
+            for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) allMasked[r, c] = true;
+            GraySurfaceData maskedData = SyntheticSurface(4, 4, 40, 40, empty, allMasked);
+            GrayHillDefectResult rMasked = GrayHillDefectAnalyzer.Detect(maskedData, Options(0.5, 0.25, 5));
+            Check("all masked returns empty", rMasked.Regions.Count == 0, "regions=" + rMasked.Regions.Count);
+            GrayHillDefectResult rNull = GrayHillDefectAnalyzer.Detect(null, Options(0.5, 0.25, 5));
+            Check("null data returns empty", rNull != null && rNull.Regions.Count == 0, "regions=" + (rNull == null ? -1 : rNull.Regions.Count));
+
+            float[,] chain = new float[5, 9];
+            chain[2, 1] = 0.9f;
+            chain[2, 3] = 0.4f;
+            chain[2, 6] = 0.4f;
+            GraySurfaceData d = SyntheticSurface(9, 5, 90, 50, chain);
+            GrayHillDefectResult d1 = GrayHillDefectAnalyzer.Detect(d, Options(0.6, 0.2, 25));
+            GrayHillDefectResult d2 = GrayHillDefectAnalyzer.Detect(d, Options(0.6, 0.2, 25));
+            bool same = d1.Labels.GetLength(0) == d2.Labels.GetLength(0) && d1.Labels.GetLength(1) == d2.Labels.GetLength(1)
+                && d1.Regions.Count == d2.Regions.Count;
+            for (int r = 0; r < 5 && same; r++)
+                for (int c = 0; c < 9 && same; c++)
+                    if (d1.Labels[r, c] != d2.Labels[r, c]) same = false;
+            Check("deterministic result", same, "regions=" + d1.Regions.Count);
+            Check("region metadata peaks", d1.Regions.Count == 1 && d1.Regions[0].PeakHeight >= 0.89
+                && d1.Regions[0].TotalCells >= 5,
+                "count=" + (d1.Regions.Count > 0 ? d1.Regions[0].TotalCells : -1)
+                + " peak=" + (d1.Regions.Count > 0 ? d1.Regions[0].PeakHeight : 0).ToString("F3"));
+            return true;
+        }
+
+        private static bool TestHillDefectPerformance()
+        {
+            int gw = 256, gh = 256;
+            float[,] h = new float[gh, gw];
+            for (int r = 0; r < gh; r++)
+                for (int c = 0; c < gw; c++)
+                {
+                    if ((r % 32 == 0) && (c % 8 < 5)) h[r, c] = (c % 16 == 0) ? 0.9f : 0.35f;
+                    else if ((r % 32 == 4) && (c % 8 == 2)) h[r, c] = 0.3f;
+                }
+            GraySurfaceData data = SyntheticSurface(gw, gh, gw * 8, gh * 8, h);
+            long maxMs = 0;
+            GrayHillDefectResult last = null;
+            for (int i = 0; i < 3; i++)
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                last = GrayHillDefectAnalyzer.Detect(data, Options(0.6, 0.2, 20));
+                sw.Stop();
+                if (sw.ElapsedMilliseconds > maxMs) maxMs = sw.ElapsedMilliseconds;
+            }
+            Console.WriteLine("PERF hill-defect 256x256 maxMs=" + maxMs + " regions=" + (last == null ? 0 : last.Regions.Count));
+            bool ok = last != null && last.Regions.Count > 0 && maxMs <= 100;
+            Check("hill detect performance budget", ok, "maxMs=" + maxMs + " regions=" + (last == null ? 0 : last.Regions.Count));
+
+            long maxLargeMs = 0;
+            GrayHillDefectResult lastLarge = null;
+            for (int i = 0; i < 3; i++)
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                lastLarge = GrayHillDefectAnalyzer.Detect(data, Options(0.6, 0.2, 2000));
+                sw.Stop();
+                if (sw.ElapsedMilliseconds > maxLargeMs) maxLargeMs = sw.ElapsedMilliseconds;
+            }
+            Console.WriteLine("PERF hill-defect 256x256 R=2000 maxMs=" + maxLargeMs
+                + " regions=" + (lastLarge == null ? 0 : lastLarge.Regions.Count));
+            bool largeOk = lastLarge != null && lastLarge.Regions.Count > 0 && maxLargeMs <= 100;
+            Check("hill detect large R performance budget", largeOk,
+                "maxMs=" + maxLargeMs + " regions=" + (lastLarge == null ? 0 : lastLarge.Regions.Count));
+            return true;
+        }
+
+        // 真实特征管线下亮/暗缺陷均应被山丘判定标记（|h| 绝对值）。
+        private static bool TestHillDefectPolarityImage()
+        {
+            int w = 200, h = 120;
+            byte[] img = MakeBackground(w, h, 180, 1.4, 811);
+            DrawRect(img, w, 30, 30, 55, 55, 18, 1.4, 811);
+            // 暗缺陷：与亮缺陷镜像位置，灰度减 18
+            Random rnd = new Random(812);
+            for (int r = 30; r < 55; r++)
+                for (int c = 120; c < 145; c++)
+                {
+                    double noise = (rnd.NextDouble() * 2.0 - 1.0) * 1.4;
+                    int v = (int)Math.Round(180 - 18 + noise);
+                    if (v < 0) v = 0; else if (v > 255) v = 255;
+                    img[r * w + c] = (byte)v;
+                }
+            GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = img };
+            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128);
+            double brightPeak = PeakHeightInSourceRect(data, 28, 28, 58, 58);
+            double darkMin = MinHeightInSourceRect(data, 28, 118, 58, 148);
+            GrayHillDefectResult res = GrayHillDefectAnalyzer.Detect(data, Options(0.5, 0.25, 10));
+            bool brightLabeled = false, darkLabeled = false;
+            ForGridRect(data, 30, 30, 55, 55, (gy, gx) => { if (res.Labels[gy, gx] > 0) brightLabeled = true; });
+            ForGridRect(data, 30, 120, 55, 145, (gy, gx) => { if (res.Labels[gy, gx] > 0) darkLabeled = true; });
+            Console.WriteLine("  metrics: brightPeak=" + brightPeak.ToString("F3") + " darkMin=" + darkMin.ToString("F3")
+                + " brightLabeled=" + brightLabeled + " darkLabeled=" + darkLabeled
+                + " regions=" + res.Regions.Count);
+            Check("bright defect hill-labeled", brightLabeled, "brightLabeled=" + brightLabeled);
+            Check("dark defect hill-labeled", darkLabeled, "darkLabeled=" + darkLabeled + " darkMin=" + darkMin.ToString("F3"));
+            GrayHillDefectOverlay overlay = GrayHillDefectOverlay.Build(data, res);
+            bool brightRect = false, darkRect = false;
+            if (overlay != null && overlay.Rectangles != null)
+            {
+                foreach (RoiRect rect in overlay.Rectangles)
+                {
+                    if (rect.Row1 <= 55 && rect.Row2 >= 30 && rect.Col1 <= 55 && rect.Col2 >= 30) brightRect = true;
+                    if (rect.Row1 <= 55 && rect.Row2 >= 30 && rect.Col1 <= 145 && rect.Col2 >= 120) darkRect = true;
+                }
+            }
+            Check("main overlay covers bright and dark defects", brightRect && darkRect,
+                "brightRect=" + brightRect + " darkRect=" + darkRect
+                + " rects=" + (overlay == null || overlay.Rectangles == null ? 0 : overlay.Rectangles.Count));
+            return true;
+        }
+
+        // 最小面积：区域总像素面积严格大于参数才判定为缺陷（含桥接格面积）。
+        private static bool TestHillDefectMinArea()
+        {
+            float[,] h = new float[5, 5];
+            h[1, 1] = 0.9f;
+            h[3, 3] = 0.9f;
+            h[3, 4] = 0.4f;
+            GraySurfaceData data = SyntheticSurface(5, 5, 50, 50, h);
+            GrayHillDefectResult all = GrayHillDefectAnalyzer.Detect(data, Options(0.6, 0.2, 2, 0));
+            Check("min area 0 keeps all regions", all.Regions.Count == 2 && all.Labels[1, 1] > 0 && all.Labels[3, 3] > 0,
+                "regions=" + all.Regions.Count + " a=" + all.Labels[1, 1] + " b=" + all.Labels[3, 3]);
+
+            GrayHillDefectResult strict = GrayHillDefectAnalyzer.Detect(data, Options(0.6, 0.2, 2, 100));
+            Check("min area strict greater filters small region",
+                strict.Regions.Count == 1 && strict.Labels[1, 1] == 0 && strict.Labels[3, 3] > 0
+                && strict.Labels[3, 4] == strict.Labels[3, 3] && strict.Regions[0].AreaPx2 == 200,
+                "regions=" + strict.Regions.Count + " small=" + strict.Labels[1, 1]
+                + " big=" + strict.Labels[3, 3] + " area=" + (strict.Regions.Count > 0 ? strict.Regions[0].AreaPx2 : -1));
+
+            GrayHillDefectResult equal = GrayHillDefectAnalyzer.Detect(data, Options(0.6, 0.2, 2, 200));
+            Check("min area equal boundary not kept", equal.Regions.Count == 0 && equal.Labels[3, 3] == 0,
+                "regions=" + equal.Regions.Count + " big=" + equal.Labels[3, 3]);
+
+            // 桥接低谷格计入区域面积：col1..col3 共三格，面积 300
+            float[,] hv = new float[3, 5];
+            hv[1, 1] = 0.9f;
+            hv[1, 3] = 0.4f;
+            GraySurfaceData bridgeData = SyntheticSurface(5, 3, 50, 30, hv);
+            GrayHillDefectResult bridgeKept = GrayHillDefectAnalyzer.Detect(bridgeData, Options(0.6, 0.2, 12, 250));
+            GrayHillDefectResult bridgeDrop = GrayHillDefectAnalyzer.Detect(bridgeData, Options(0.6, 0.2, 12, 300));
+            Check("min area counts bridge cells",
+                bridgeKept.Regions.Count == 1 && bridgeKept.Regions[0].AreaPx2 == 300 && bridgeDrop.Regions.Count == 0,
+                "kept=" + bridgeKept.Regions.Count + " area=" + (bridgeKept.Regions.Count > 0 ? bridgeKept.Regions[0].AreaPx2 : -1)
+                + " drop=" + bridgeDrop.Regions.Count);
             return true;
         }
 
