@@ -23,9 +23,7 @@ namespace GraySurfaceHarness
             RunCase("large-roi-downsample-preservation", TestLargeRoiDownsamplePreservation);
             RunCase("uniform-and-mask-boundaries", TestUniformAndMaskBoundaries);
             RunCase("float-unit-scale", TestFloatUnitScale);
-            RunCase("polarity-symmetry", TestPolaritySymmetry);
-            RunCase("detection-mode-unchanged", TestDetectionModeUnchanged);
-            RunCase("detection-residual-and-partition", TestDetectionResidualAndPartition);
+            RunCase("polarity-symmetry", TestPolaritySymmetry);
             RunCase("illumination-gradient-quiet", TestIlluminationGradientQuiet);
             RunCase("all-masked-empty", TestAllMaskedEmpty);
             RunCase("local-invalid-mask-halo", TestLocalInvalidAndMaskHalo);
@@ -162,8 +160,7 @@ namespace GraySurfaceHarness
             float[] nans = new float[nanN];
             for (int i = 0; i < nanN; i++) nans[i] = float.NaN;
             GrayRoiSource nanSource = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = 64, Height = 48, Gray = nans };
-            GraySurfaceData nanData = GraySurfaceNormalizer.Build(nanSource, null, 128,
-                new GraySurfaceOptions { Algorithm = GraySurfaceAlgorithm.FeatureMap });
+            GraySurfaceData nanData = GraySurfaceNormalizer.Build(nanSource, null, 128);
             Check("all-NaN source handled", nanData.IsEmpty || nanData.IsFlat, "IsEmpty=" + nanData.IsEmpty + " IsFlat=" + nanData.IsFlat);
 
             // 小 ROI 与极端长宽比
@@ -193,8 +190,7 @@ namespace GraySurfaceHarness
                 }
             }
             GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, Gray = img };
-            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128,
-                new GraySurfaceOptions { Algorithm = GraySurfaceAlgorithm.FeatureMap });
+            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128);
             double peak = PeakHeightInSourceRect(data, 72, 62, 90, 90);
             double raw = PeakRawInSourceRect(data, 72, 62, 90, 90);
             Console.WriteLine("  metrics: floatPeak=" + peak.ToString("F3") + " floatRaw=" + raw.ToString("E3"));
@@ -218,32 +214,6 @@ namespace GraySurfaceHarness
             Check("bright/dark polarity symmetric", pos >= 0.45 && neg >= 0.45 && Math.Abs(pos - neg) <= 0.35 * Math.Max(pos, neg),
                 "pos=" + pos.ToString("F3") + " neg=" + neg.ToString("F3"));
             Check("background quiet", bg <= 0.10, "bg=" + bg.ToString("F3"));
-            return true;
-        }
-
-        // A4：检测模式仍走 ThresholdExcess，不产生局部统计字段。
-        private static bool TestDetectionModeUnchanged()
-        {
-            int w = 120, h = 100;
-            byte[] img = new byte[w * h];
-            for (int i = 0; i < img.Length; i++) img[i] = 100;
-            for (int r = 40; r < 60; r++)
-                for (int c = 50; c < 70; c++) img[r * w + c] = 200;
-            GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = img };
-            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128, new GraySurfaceOptions
-            {
-                Algorithm = GraySurfaceAlgorithm.ThresholdExcess,
-                ReferenceGray = 100,
-                UpGrayOffset = 20,
-                DownGrayOffset = 20
-            });
-            double peak = PeakHeightInSourceRect(data, 45, 55, 65, 65);
-            double bg = MaxAbsHeightInSourceRect(data, 5, 5, 30, 30);
-            Check("detection bright excess height", peak >= 0.99, "peak=" + peak.ToString("F3"));
-            Check("detection background flat", bg <= 1e-6, "bg=" + bg.ToString("F3"));
-            Check("detection has no local feature fields",
-                !data.IsFeatureMap && data.FeatureLocalField == null && data.SourceFeatureHeight == null,
-                "IsFeatureMap=" + data.IsFeatureMap);
             return true;
         }
 
@@ -286,56 +256,6 @@ namespace GraySurfaceHarness
             return true;
         }
 
-        // A4：检测模式局部背景残差与分区阈值路径保持不变。
-        private static bool TestDetectionResidualAndPartition()
-        {
-            int w = 80, h = 60;
-            byte[] gray = new byte[w * h];
-            for (int i = 0; i < gray.Length; i++) gray[i] = 100;
-            float[] residual = new float[w * h];
-            for (int r = 25; r < 35; r++)
-                for (int c = 30; c < 40; c++) residual[r * w + c] = 40f;
-            GrayRoiSource src = new GrayRoiSource
-            {
-                Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = gray, Residual = residual
-            };
-            GraySurfaceData resData = GraySurfaceNormalizer.Build(src, null, 128, new GraySurfaceOptions
-            {
-                Algorithm = GraySurfaceAlgorithm.ThresholdExcess,
-                ReferenceGray = 128, UpGrayOffset = 10, DownGrayOffset = 10,
-                UseLocalBackgroundResidual = true
-            });
-            double resPeak = PeakHeightInSourceRect(resData, 27, 32, 37, 42);
-            Check("detection local residual bright patch", resPeak >= 0.99, "peak=" + resPeak.ToString("F3"));
-
-            int pw = 100, ph = 80;
-            byte[] pimg = new byte[pw * ph];
-            for (int r = 0; r < ph; r++)
-                for (int c = 0; c < pw; c++)
-                    pimg[r * pw + c] = (byte)(r < 40 ? 100 : 200);
-            for (int r = 10; r < 20; r++)
-                for (int c = 40; c < 50; c++) pimg[r * pw + c] = 130;
-            List<GrayThresholdSegment> segs = new List<GrayThresholdSegment>
-            {
-                new GrayThresholdSegment { Row1 = 0, Row2 = 39, Col1 = 0, Col2 = pw - 1,
-                    ReferenceGray = 100, UpGrayOffset = 10, DownGrayOffset = 10, Enabled = true },
-                new GrayThresholdSegment { Row1 = 40, Row2 = ph - 1, Col1 = 0, Col2 = pw - 1,
-                    ReferenceGray = 200, UpGrayOffset = 10, DownGrayOffset = 10, Enabled = true }
-            };
-            GrayRoiSource psrc = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = pw, Height = ph, GrayBytes = pimg };
-            GraySurfaceData pdata = GraySurfaceNormalizer.Build(psrc, null, 128, new GraySurfaceOptions
-            {
-                Algorithm = GraySurfaceAlgorithm.ThresholdExcess,
-                ReferenceGray = 100, UpGrayOffset = 10, DownGrayOffset = 10,
-                Segments = segs, PartitionMode = true, PartitionCount = 2
-            });
-            double pPeak = PeakHeightInSourceRect(pdata, 12, 42, 18, 48);
-            double pBg = MaxAbsHeightInSourceRect(pdata, 55, 20, 70, 80);
-            Check("detection partition segment1 bright patch", pPeak >= 0.99, "peak=" + pPeak.ToString("F3"));
-            Check("detection partition segment2 background flat", pBg <= 1e-6, "bg=" + pBg.ToString("F3"));
-            return true;
-        }
-
         private static bool TestAllMaskedEmpty()
         {
             int w = 60, h = 40;
@@ -360,8 +280,7 @@ namespace GraySurfaceHarness
             for (int r = 50; r < 56; r++)
                 for (int c = 50; c < 56; c++) img[r * w + c] = float.NaN;
             GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, Gray = img };
-            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128,
-                new GraySurfaceOptions { Algorithm = GraySurfaceAlgorithm.FeatureMap });
+            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128);
             double holeHalo = MaxAbsHeightInSourceRect(data, 35, 35, 75, 75);
             // 空洞网格本身应置平/屏蔽；周围环带不应出现饱和光晕
             double ringHalo = Math.Max(
@@ -417,8 +336,7 @@ namespace GraySurfaceHarness
             }
             GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, Gray = img };
             List<RoiRect> masks = new List<RoiRect> { new RoiRect(0, 0, h - 1, 40) };
-            GraySurfaceData data = GraySurfaceNormalizer.Build(src, masks, 128,
-                new GraySurfaceOptions { Algorithm = GraySurfaceAlgorithm.FeatureMap });
+            GraySurfaceData data = GraySurfaceNormalizer.Build(src, masks, 128);
             double peak = PeakHeightInSourceRect(data, 52, 52, 60, 60);
             Check("masked extreme does not destroy float unit scale", peak >= 0.45, "peak=" + peak.ToString("F3"));
             return true;
@@ -471,8 +389,7 @@ namespace GraySurfaceHarness
             }
             img[100 * w + 100] = float.NaN;
             GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, Gray = img };
-            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128,
-                new GraySurfaceOptions { Algorithm = GraySurfaceAlgorithm.FeatureMap });
+            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128);
             bool sameBlockValid = data.TryGetFeatureInfoAt(100, 101, out double _, out double _, out GrayLocalParams _);
             double peak = PeakHeightInSourceRect(data, 152, 602, 168, 618);
             Check("partial NaN block marked invalid", !sameBlockValid && data.Masked[10, 10],
@@ -497,8 +414,7 @@ namespace GraySurfaceHarness
                 }
             }
             GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, Gray = img };
-            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128,
-                new GraySurfaceOptions { Algorithm = GraySurfaceAlgorithm.FeatureMap });
+            GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 128);
             double peak = PeakHeightInSourceRect(data, 52, 72, 63, 83);
             Console.WriteLine("  metrics: tinyMagnitudePeak=" + peak.ToString("F3"));
             Check("tiny magnitude float defect visible", peak >= 0.45, "peak=" + peak.ToString("F3"));
@@ -558,8 +474,7 @@ namespace GraySurfaceHarness
                 for (int c = 5; c < 30; c++) img[r * w + c] = float.NaN;
             List<RoiRect> masks = new List<RoiRect> { new RoiRect(0, 0, h - 1, 59) };
             GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, Gray = img };
-            GraySurfaceData data = GraySurfaceNormalizer.Build(src, masks, 128,
-                new GraySurfaceOptions { Algorithm = GraySurfaceAlgorithm.FeatureMap });
+            GraySurfaceData data = GraySurfaceNormalizer.Build(src, masks, 128);
             double peak = PeakHeightInSourceRect(data, 42, 70, 50, 80);
             Console.WriteLine("  metrics: maskedNanValid=" + data.ValidPixelCount + " masked=" + data.MaskedPixelCount
                 + " peak=" + peak.ToString("F3"));
@@ -640,8 +555,7 @@ namespace GraySurfaceHarness
         private static GraySurfaceData BuildFeature(byte[] gray, int w, int h, IList<RoiRect> masks)
         {
             GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = gray };
-            return GraySurfaceNormalizer.Build(src, masks, GraySurfaceNormalizer.DefaultMaxGridSize,
-                new GraySurfaceOptions { Algorithm = GraySurfaceAlgorithm.FeatureMap });
+            return GraySurfaceNormalizer.Build(src, masks, GraySurfaceNormalizer.DefaultMaxGridSize);
         }
 
         private static byte[] MakeBackground(int w, int h, int bg, double noise, int seed)

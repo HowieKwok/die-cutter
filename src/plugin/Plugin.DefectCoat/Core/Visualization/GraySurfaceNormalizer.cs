@@ -5,9 +5,8 @@ using System.Threading;
 namespace Plugin.DefectCoat.Core.Visualization
 {
     /// <summary>
-    /// 把 ROI 原始灰度转换为三维超阈偏差曲面：
-    /// 按检测阈值计算亮/暗超阈量（亮缺陷向上、暗缺陷向下），未超阈区域高度为 0；
-    /// 同时支持按分区阈值段、局部背景残差和块内最大偏差降采样，单趟流式遍历不生成全分辨率屏蔽数组。
+    /// 把 ROI 原始灰度转换为三维局部特征增强曲面：
+    /// 调用 GrayFeatureEnhancer 生成局部统计特征与高度，再按网格块聚合为 [-1,1] 高度。
     /// </summary>
     public static class GraySurfaceNormalizer
     {
@@ -20,18 +19,6 @@ namespace Plugin.DefectCoat.Core.Visualization
             public int R2;
             public int C1;
             public int C2;
-        }
-
-        private struct LocalSegment
-        {
-            public int R1;
-            public int R2;
-            public int C1;
-            public int C2;
-            public int ReferenceGray;
-            public int UpGrayOffset;
-            public int DownGrayOffset;
-            public bool Enabled;
         }
 
         /// <summary>
@@ -62,17 +49,17 @@ namespace Plugin.DefectCoat.Core.Visualization
         }
 
         /// <summary>
-        /// 生成超阈偏差曲面数据。source 必须是已裁剪的 ROI 灰度缓冲（byte 或 float）；
-        /// maskRects 使用整图像素坐标；options 提供阈值/分区/局部背景残差开关。
+        /// 生成局部特征增强曲面数据。source 必须是已裁剪的 ROI 灰度缓冲（byte 或 float）；
+        /// maskRects 使用整图像素坐标。
         /// </summary>
         public static GraySurfaceData Build(GrayRoiSource source, IList<RoiRect> maskRects,
-            int maxGrid = DefaultMaxGridSize, GraySurfaceOptions options = null,
+            int maxGrid = DefaultMaxGridSize,
             CancellationToken cancellationToken = default(CancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (maxGrid < 1) maxGrid = DefaultMaxGridSize;
             if (source == null || source.Width <= 0 || source.Height <= 0)
-                return CreateEmpty(null, null, null, 0, 0, 0, 0, 0, null, options);
+                return CreateEmpty(null, null, 0, 0, 0, 0, 0, null);
 
             int width = source.Width;
             int height = source.Height;
@@ -80,18 +67,9 @@ namespace Plugin.DefectCoat.Core.Visualization
             bool hasBytes = source.GrayBytes != null && source.GrayBytes.Length >= pixelCount;
             bool hasFloats = source.Gray != null && source.Gray.Length >= pixelCount;
             if (!hasBytes && !hasFloats)
-                return CreateEmpty(null, null, null, 0, 0, 0, 0, 0, null, options);
+                return CreateEmpty(null, null, 0, 0, 0, 0, 0, null);
             byte[] byteGray = hasBytes ? source.GrayBytes : null;
             float[] floatGray = hasBytes ? null : source.Gray;
-
-            GraySurfaceOptions effectiveOptions = options ?? new GraySurfaceOptions();
-            bool featureMode = effectiveOptions.Algorithm == GraySurfaceAlgorithm.FeatureMap;
-            bool useResidual = !featureMode && effectiveOptions.UseLocalBackgroundResidual
-                && source.Residual != null && source.Residual.Length >= pixelCount;
-            float[] residualBuffer = useResidual ? source.Residual : null;
-            int globalRef = effectiveOptions.ReferenceGray;
-            int globalUp = effectiveOptions.UpGrayOffset;
-            int globalDown = effectiveOptions.DownGrayOffset;
 
             List<RoiRect> clippedMasks = new List<RoiRect>();
             List<LocalMask> localMasks = new List<LocalMask>();
@@ -119,32 +97,6 @@ namespace Plugin.DefectCoat.Core.Visualization
                 }
             }
 
-            bool partitionMode = effectiveOptions.Segments != null && effectiveOptions.Segments.Count > 0;
-            List<LocalSegment> localSegments = new List<LocalSegment>();
-            if (partitionMode)
-            {
-                foreach (GrayThresholdSegment segment in effectiveOptions.Segments)
-                {
-                    if (segment == null) continue;
-                    int localR1 = Math.Max(0, Math.Min(segment.Row1, segment.Row2) - source.Row0);
-                    int localR2 = Math.Min(height - 1, Math.Max(segment.Row1, segment.Row2) - source.Row0);
-                    int localC1 = Math.Max(0, Math.Min(segment.Col1, segment.Col2) - source.Col0);
-                    int localC2 = Math.Min(width - 1, Math.Max(segment.Col1, segment.Col2) - source.Col0);
-                    if (localR1 > localR2 || localC1 > localC2) continue;
-                    localSegments.Add(new LocalSegment
-                    {
-                        R1 = localR1,
-                        R2 = localR2,
-                        C1 = localC1,
-                        C2 = localC2,
-                        ReferenceGray = segment.ReferenceGray,
-                        UpGrayOffset = segment.UpGrayOffset,
-                        DownGrayOffset = segment.DownGrayOffset,
-                        Enabled = segment.Enabled
-                    });
-                }
-            }
-
             int gridWidth;
             int gridHeight;
             if (width <= maxGrid && height <= maxGrid)
@@ -162,281 +114,17 @@ namespace Plugin.DefectCoat.Core.Visualization
                 if (gridHeight > height) gridHeight = height;
             }
 
-            if (featureMode)
-            {
-                return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
-                    clippedMasks, gridWidth, gridHeight, effectiveOptions,
-                    globalRef, globalUp, globalDown, cancellationToken);
-            }
-
-            int gridCount = gridWidth * gridHeight;
-            double[] cellValues = new double[gridCount];
-            bool[,] maskedGrid = new bool[gridHeight, gridWidth];
-            double maxPositiveExcess = 0;
-            double maxNegativeExcess = 0;
-            int unmaskedCellCount = 0;
-            int maskedPixelCount = 0;
-            int invalidPixelCount = 0;
-
-            for (int gy = 0; gy < gridHeight; gy++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                int rStart = gy * height / gridHeight;
-                int rEnd = (gy + 1) * height / gridHeight;
-                if (rEnd <= rStart) rEnd = Math.Min(height, rStart + 1);
-                for (int gx = 0; gx < gridWidth; gx++)
-                {
-                    int cStart = gx * width / gridWidth;
-                    int cEnd = (gx + 1) * width / gridWidth;
-                    if (cEnd <= cStart) cEnd = Math.Min(width, cStart + 1);
-
-                    bool blockMayMask = false;
-                    if (localMasks.Count > 0)
-                    {
-                        for (int m = 0; m < localMasks.Count; m++)
-                        {
-                            LocalMask mask = localMasks[m];
-                            if (mask.R1 < rEnd && mask.R2 >= rStart && mask.C1 < cEnd && mask.C2 >= cStart)
-                            {
-                                blockMayMask = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    bool blockUniformThreshold = !partitionMode;
-                    bool uniformActive = true;
-                    int uniformRef = globalRef;
-                    int uniformUp = globalUp;
-                    int uniformDown = globalDown;
-                    if (partitionMode)
-                    {
-                        blockUniformThreshold = false;
-                        for (int s = 0; s < localSegments.Count; s++)
-                        {
-                            LocalSegment seg = localSegments[s];
-                            if (seg.R1 <= rStart && rEnd - 1 <= seg.R2 && seg.C1 <= cStart && cEnd - 1 <= seg.C2)
-                            {
-                                blockUniformThreshold = true;
-                                uniformActive = seg.Enabled;
-                                uniformRef = seg.ReferenceGray;
-                                uniformUp = seg.UpGrayOffset;
-                                uniformDown = seg.DownGrayOffset;
-                                break;
-                            }
-                        }
-                    }
-
-                    double cellPeakExcess = 0;
-                    bool cellHasExcess = false;
-                    bool cellHasMasked = false;
-                    for (int r = rStart; r < rEnd; r++)
-                    {
-                        int rowOffset = r * width;
-                        for (int c = cStart; c < cEnd; c++)
-                        {
-                            int index = rowOffset + c;
-                            if (blockMayMask && IsMasked(localMasks, r, c))
-                            {
-                                maskedPixelCount++;
-                                cellHasMasked = true;
-                                continue;
-                            }
-
-                            double gray;
-                            if (byteGray != null)
-                            {
-                                gray = byteGray[index];
-                            }
-                            else
-                            {
-                                gray = floatGray[index];
-                                if (!IsFinite(gray))
-                                {
-                                    invalidPixelCount++;
-                                    cellHasMasked = true;
-                                    continue;
-                                }
-                            }
-
-                            double residual = 0;
-                            if (residualBuffer != null)
-                            {
-                                residual = residualBuffer[index];
-                                if (!IsFinite(residual))
-                                {
-                                    invalidPixelCount++;
-                                    cellHasMasked = true;
-                                    continue;
-                                }
-                            }
-
-                            bool active;
-                            int refGray;
-                            int upOffset;
-                            int downOffset;
-                            if (blockUniformThreshold)
-                            {
-                                active = uniformActive;
-                                refGray = uniformRef;
-                                upOffset = uniformUp;
-                                downOffset = uniformDown;
-                            }
-                            else
-                            {
-                                int segmentIndex = FindLocalSegment(localSegments, r, c);
-                                if (segmentIndex < 0)
-                                {
-                                    active = false;
-                                    refGray = globalRef;
-                                    upOffset = globalUp;
-                                    downOffset = globalDown;
-                                }
-                                else
-                                {
-                                    LocalSegment seg = localSegments[segmentIndex];
-                                    active = seg.Enabled;
-                                    refGray = seg.ReferenceGray;
-                                    upOffset = seg.UpGrayOffset;
-                                    downOffset = seg.DownGrayOffset;
-                                }
-                            }
-
-                            if (!active) continue;
-                            double excess;
-                            if (useResidual)
-                            {
-                                double bright = residual - upOffset;
-                                if (bright > 0)
-                                {
-                                    excess = bright;
-                                }
-                                else
-                                {
-                                    double dark = (-residual) - downOffset;
-                                    excess = dark > 0 ? -dark : 0;
-                                }
-                            }
-                            else
-                            {
-                                double bright = gray - (refGray + upOffset);
-                                if (bright > 0)
-                                {
-                                    excess = bright;
-                                }
-                                else
-                                {
-                                    double dark = (refGray - downOffset) - gray;
-                                    excess = dark > 0 ? -dark : 0;
-                                }
-                            }
-
-                            if (excess != 0 && (!cellHasExcess || Math.Abs(excess) > Math.Abs(cellPeakExcess)))
-                            {
-                                cellPeakExcess = excess;
-                                cellHasExcess = true;
-                            }
-                        }
-                    }
-
-                    int cellIndex = gy * gridWidth + gx;
-                    if (cellHasMasked)
-                    {
-                        maskedGrid[gy, gx] = true;
-                        cellValues[cellIndex] = 0;
-                        continue;
-                    }
-                    unmaskedCellCount++;
-                    cellValues[cellIndex] = cellPeakExcess;
-                    if (cellPeakExcess > maxPositiveExcess) maxPositiveExcess = cellPeakExcess;
-                    if (cellPeakExcess < 0 && -cellPeakExcess > maxNegativeExcess) maxNegativeExcess = -cellPeakExcess;
-                }
-            }
-
-            int ignoredCount = maskedPixelCount + invalidPixelCount;
-            int validCount = pixelCount - ignoredCount;
-            GrayThresholdSegment[] storedSegments = effectiveOptions.Segments != null
-                ? effectiveOptions.Segments.ToArray()
-                : new GrayThresholdSegment[0];
-            GraySurfaceOptions storedOptions = new GraySurfaceOptions
-            {
-                Algorithm = effectiveOptions.Algorithm,
-                ReferenceGray = globalRef,
-                UpGrayOffset = globalUp,
-                DownGrayOffset = globalDown,
-                UseLocalBackgroundResidual = useResidual,
-                PartitionMode = partitionMode,
-                PartitionCount = partitionMode
-                    ? (effectiveOptions.PartitionCount > 0 ? effectiveOptions.PartitionCount : localSegments.Count)
-                    : 0,
-                Segments = new List<GrayThresholdSegment>(storedSegments)
-            };
-            if (unmaskedCellCount <= 0 || validCount <= 0)
-                return CreateEmpty(floatGray, byteGray, residualBuffer, source.Row0, source.Col0, width, height, ignoredCount, clippedMasks.ToArray(), storedOptions);
-
-            double maxExcess = Math.Max(maxPositiveExcess, maxNegativeExcess);
-            float[,] heights = new float[gridHeight, gridWidth];
-            bool anyNonZero = false;
-            if (maxExcess > 1e-9)
-            {
-                for (int gy = 0; gy < gridHeight; gy++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    for (int gx = 0; gx < gridWidth; gx++)
-                    {
-                        if (maskedGrid[gy, gx])
-                        {
-                            heights[gy, gx] = 0;
-                            continue;
-                        }
-                        double z = cellValues[gy * gridWidth + gx] / maxExcess;
-                        if (z > 1) z = 1;
-                        if (z < -1) z = -1;
-                        heights[gy, gx] = (float)z;
-                        if (Math.Abs(z) > 1e-9) anyNonZero = true;
-                    }
-                }
-            }
-
-            return new GraySurfaceData
-            {
-                GridWidth = gridWidth,
-                GridHeight = gridHeight,
-                SourceRow0 = source.Row0,
-                SourceCol0 = source.Col0,
-                SourceWidth = width,
-                SourceHeight = height,
-                Heights = heights,
-                Masked = maskedGrid,
-                SourceGray = floatGray,
-                SourceGrayBytes = byteGray,
-                SourceResidual = residualBuffer,
-                MaskRects = clippedMasks.ToArray(),
-                Options = storedOptions,
-                MaxPositiveExcess = maxPositiveExcess,
-                MaxNegativeExcess = maxNegativeExcess,
-                MaxExcess = maxExcess,
-                ReferenceGray = globalRef,
-                UpGrayOffset = globalUp,
-                DownGrayOffset = globalDown,
-                UseLocalBackgroundResidual = useResidual,
-                PartitionMode = partitionMode,
-                PartitionCount = storedOptions.PartitionCount,
-                ValidPixelCount = validCount,
-                MaskedPixelCount = ignoredCount,
-                IsEmpty = false,
-                IsFlat = !anyNonZero
-            };
+            return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
+                clippedMasks, gridWidth, gridHeight, cancellationToken);
         }
 
         /// <summary>
-        /// 原图模式曲面构建：调用 GrayFeatureEnhancer 在低分辨率工作图上生成局部统计特征与高度，
+        /// 调用 GrayFeatureEnhancer 在低分辨率工作图上生成局部统计特征与高度，
         /// 再按网格块聚合局部高度（块内取幅值前 25% 均值，符号取块内最大幅值像素），直接输出 [-1,1] 高度。
         /// </summary>
         private static GraySurfaceData BuildFeatureSurface(GrayRoiSource source, byte[] byteGray, float[] floatGray,
             List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
-            int gridWidth, int gridHeight, GraySurfaceOptions effectiveOptions,
-            int globalRef, int globalUp, int globalDown, CancellationToken cancellationToken)
+            int gridWidth, int gridHeight, CancellationToken cancellationToken)
         {
             int width = source.Width;
             int height = source.Height;
@@ -446,23 +134,8 @@ namespace Plugin.DefectCoat.Core.Visualization
                 || feature.Width <= 0 || feature.Height <= 0
                 || feature.Feature.Length < feature.Width * feature.Height
                 || feature.HeightMap.Length < feature.Width * feature.Height)
-                return CreateEmpty(floatGray, byteGray, null, source.Row0, source.Col0, width, height, 0,
-                    clippedMasks.ToArray(), effectiveOptions);
-
-            GrayThresholdSegment[] storedSegments = effectiveOptions.Segments != null
-                ? effectiveOptions.Segments.ToArray()
-                : new GrayThresholdSegment[0];
-            GraySurfaceOptions storedOptions = new GraySurfaceOptions
-            {
-                Algorithm = GraySurfaceAlgorithm.FeatureMap,
-                ReferenceGray = globalRef,
-                UpGrayOffset = globalUp,
-                DownGrayOffset = globalDown,
-                UseLocalBackgroundResidual = false,
-                PartitionMode = effectiveOptions.Segments != null && effectiveOptions.Segments.Count > 0,
-                PartitionCount = effectiveOptions.Segments != null ? effectiveOptions.Segments.Count : 0,
-                Segments = new List<GrayThresholdSegment>(storedSegments)
-            };
+                return CreateEmpty(floatGray, byteGray, source.Row0, source.Col0, width, height, 0,
+                    clippedMasks.ToArray());
 
             int featureWidth = feature.Width;
             int featureHeight = feature.Height;
@@ -593,8 +266,8 @@ namespace Plugin.DefectCoat.Core.Visualization
             int validCount = pixelCount - ignoredCount;
             int unmaskedCellCount = gridCount - maskedCellCount;
             if (unmaskedCellCount <= 0 || validCount <= 0)
-                return CreateEmpty(floatGray, byteGray, null, source.Row0, source.Col0, width, height,
-                    ignoredCount, clippedMasks.ToArray(), storedOptions);
+                return CreateEmpty(floatGray, byteGray, source.Row0, source.Col0, width, height,
+                    ignoredCount, clippedMasks.ToArray());
 
             float[,] heights = new float[gridHeight, gridWidth];
             bool anyNonZero = false;
@@ -629,7 +302,6 @@ namespace Plugin.DefectCoat.Core.Visualization
                 Masked = maskedGrid,
                 SourceGray = floatGray,
                 SourceGrayBytes = byteGray,
-                SourceResidual = null,
                 SourceFeature = featureMap,
                 SourceFeatureHeight = heightMap,
                 FeatureValid = feature.OutputValid,
@@ -640,16 +312,8 @@ namespace Plugin.DefectCoat.Core.Visualization
                 EnhancedWidth = featureWidth,
                 EnhancedHeight = featureHeight,
                 MaskRects = clippedMasks.ToArray(),
-                Options = storedOptions,
                 MaxPositiveExcess = maxPositive,
                 MaxNegativeExcess = maxNegative,
-                MaxExcess = Math.Max(maxPositive, maxNegative),
-                ReferenceGray = globalRef,
-                UpGrayOffset = globalUp,
-                DownGrayOffset = globalDown,
-                UseLocalBackgroundResidual = false,
-                PartitionMode = storedOptions.PartitionMode,
-                PartitionCount = storedOptions.PartitionCount,
                 ValidPixelCount = validCount,
                 MaskedPixelCount = ignoredCount,
                 IsEmpty = false,
@@ -710,32 +374,9 @@ namespace Plugin.DefectCoat.Core.Visualization
             return total > int.MaxValue ? int.MaxValue : (int)total;
         }
 
-        private static bool IsMasked(List<LocalMask> masks, int row, int col)
+        private static GraySurfaceData CreateEmpty(float[] sourceGray, byte[] sourceGrayBytes,
+            int row0, int col0, int width, int height, int maskedCount, RoiRect[] maskRects)
         {
-            for (int i = 0; i < masks.Count; i++)
-            {
-                LocalMask mask = masks[i];
-                if (row >= mask.R1 && row <= mask.R2 && col >= mask.C1 && col <= mask.C2)
-                    return true;
-            }
-            return false;
-        }
-
-        private static int FindLocalSegment(List<LocalSegment> segments, int row, int col)
-        {
-            for (int i = 0; i < segments.Count; i++)
-            {
-                LocalSegment segment = segments[i];
-                if (row >= segment.R1 && row <= segment.R2 && col >= segment.C1 && col <= segment.C2)
-                    return i;
-            }
-            return -1;
-        }
-
-        private static GraySurfaceData CreateEmpty(float[] sourceGray, byte[] sourceGrayBytes, float[] sourceResidual,
-            int row0, int col0, int width, int height, int maskedCount, RoiRect[] maskRects, GraySurfaceOptions options)
-        {
-            GraySurfaceOptions storedOptions = options ?? new GraySurfaceOptions();
             return new GraySurfaceData
             {
                 GridWidth = 0,
@@ -748,18 +389,9 @@ namespace Plugin.DefectCoat.Core.Visualization
                 Masked = new bool[0, 0],
                 SourceGray = sourceGray,
                 SourceGrayBytes = sourceGrayBytes,
-                SourceResidual = sourceResidual,
                 MaskRects = maskRects ?? new RoiRect[0],
-                Options = storedOptions,
                 MaxPositiveExcess = 0,
                 MaxNegativeExcess = 0,
-                MaxExcess = 0,
-                ReferenceGray = storedOptions.ReferenceGray,
-                UpGrayOffset = storedOptions.UpGrayOffset,
-                DownGrayOffset = storedOptions.DownGrayOffset,
-                UseLocalBackgroundResidual = storedOptions.UseLocalBackgroundResidual && sourceResidual != null,
-                PartitionMode = storedOptions.PartitionMode,
-                PartitionCount = storedOptions.PartitionCount,
                 ValidPixelCount = 0,
                 MaskedPixelCount = maskedCount,
                 IsEmpty = true,

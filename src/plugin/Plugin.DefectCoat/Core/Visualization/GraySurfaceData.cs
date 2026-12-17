@@ -4,9 +4,8 @@ using System.Collections.Generic;
 namespace Plugin.DefectCoat.Core.Visualization
 {
     /// <summary>
-    /// 三维灰度曲面数据快照：高度网格、屏蔽标记、特征/超阈统计与用于 tooltip 的源灰度缓冲。
-    /// 原图模式高度为局部信噪比软饱和高度 [-1,1]，检测模式为相对阈值的超阈偏差归一化高度。
-    /// 生成后不再修改，界面层只读使用。
+    /// 三维灰度曲面数据快照：基于原图的局部特征增强高度网格、屏蔽标记与用于 tooltip 的源灰度缓冲。
+    /// 高度为局部信噪比软饱和高度 [-1,1]。生成后不再修改，界面层只读使用。
     /// </summary>
     public sealed class GraySurfaceData
     {
@@ -24,7 +23,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         /// <summary>ROI 像素高度。</summary>
         public int SourceHeight { get; set; }
 
-        /// <summary>曲面高度网格，范围 [-1,1]：正=亮缺陷向上、负=暗缺陷向下；未超阈/屏蔽为 0。</summary>
+        /// <summary>曲面高度网格，范围 [-1,1]：正=亮缺陷向上、负=暗缺陷向下；屏蔽/无效为 0。</summary>
         public float[,] Heights { get; set; }
         /// <summary>网格屏蔽标记，块内含屏蔽/无效像素时为 true。</summary>
         public bool[,] Masked { get; set; }
@@ -33,71 +32,57 @@ namespace Plugin.DefectCoat.Core.Visualization
         public float[] SourceGray { get; set; }
         /// <summary>ROI 内每个像素的原始实际灰度（行优先，byte 缓冲，8 位图快速路径）。</summary>
         public byte[] SourceGrayBytes { get; set; }
-        /// <summary>局部背景残差缓冲（ROI 行优先），仅检测模式开启局部背景残差时由提取器生成。</summary>
-        public float[] SourceResidual { get; set; }
-        /// <summary>原图模式带符号原始特征响应缓冲（工作分辨率行优先），由 GrayFeatureEnhancer 生成。</summary>
+        /// <summary>带符号原始特征响应缓冲（工作分辨率行优先），由 GrayFeatureEnhancer 生成。</summary>
         public float[] SourceFeature { get; set; }
-        /// <summary>原图模式工作分辨率局部软饱和高度（[-1,1]，行优先）。</summary>
+        /// <summary>工作分辨率局部软饱和高度（[-1,1]，行优先）。</summary>
         public float[] SourceFeatureHeight { get; set; }
-        /// <summary>原图模式工作分辨率有效掩膜（false=屏蔽或无效像素块）。</summary>
+        /// <summary>工作分辨率有效掩膜（false=屏蔽或无效像素块）。</summary>
         public bool[] FeatureValid { get; set; }
-        /// <summary>原图模式局部统计参数场。</summary>
+        /// <summary>局部统计参数场。</summary>
         public GrayLocalField FeatureLocalField { get; set; }
         /// <summary>特征图工作宽度（可能小于 ROI 原始宽度）。</summary>
         public int FeatureWidth { get; set; }
         /// <summary>特征图工作高度（可能小于 ROI 原始高度）。</summary>
         public int FeatureHeight { get; set; }
-        /// <summary>原图模式 CLAHE 增强灰度底图（工作分辨率行优先），用于山丘贴图。</summary>
+        /// <summary>CLAHE 增强灰度底图（工作分辨率行优先），用于山丘贴图。</summary>
         public byte[] SourceEnhancedGray { get; set; }
         /// <summary>增强底图宽度（与特征图工作分辨率一致）。</summary>
         public int EnhancedWidth { get; set; }
         /// <summary>增强底图高度（与特征图工作分辨率一致）。</summary>
         public int EnhancedHeight { get; set; }
-        /// <summary>原图模式局部死区中位值（暗侧，正值；摘要显示，不是全局阈值）。</summary>
+        /// <summary>局部死区中位值（暗侧，正值；摘要显示，不是全局阈值）。</summary>
         public double FeatureDeadbandLow { get; set; }
-        /// <summary>原图模式局部死区暗侧最小值。</summary>
+        /// <summary>局部死区暗侧最小值。</summary>
         public double FeatureDeadbandLowMin { get; set; }
-        /// <summary>原图模式局部死区暗侧最大值。</summary>
+        /// <summary>局部死区暗侧最大值。</summary>
         public double FeatureDeadbandLowMax { get; set; }
-        /// <summary>原图模式局部死区中位值（亮侧，正值；摘要显示，不是全局阈值）。</summary>
+        /// <summary>局部死区中位值（亮侧，正值；摘要显示，不是全局阈值）。</summary>
         public double FeatureDeadbandHigh { get; set; }
-        /// <summary>原图模式局部死区亮侧最小值。</summary>
+        /// <summary>局部死区亮侧最小值。</summary>
         public double FeatureDeadbandHighMin { get; set; }
-        /// <summary>原图模式局部死区亮侧最大值。</summary>
+        /// <summary>局部死区亮侧最大值。</summary>
         public double FeatureDeadbandHighMax { get; set; }
-        /// <summary>原图模式局部边缘门限中位值。</summary>
+        /// <summary>局部边缘门限中位值。</summary>
         public double FeatureEdgeGate { get; set; }
-        /// <summary>原图模式局部边缘门限最小值。</summary>
+        /// <summary>局部边缘门限最小值。</summary>
         public double FeatureEdgeGateMin { get; set; }
-        /// <summary>原图模式局部边缘门限最大值。</summary>
+        /// <summary>局部边缘门限最大值。</summary>
         public double FeatureEdgeGateMax { get; set; }
-        /// <summary>原图模式局部噪声标准差中位值。</summary>
+        /// <summary>局部噪声标准差中位值。</summary>
         public double FeatureNoiseSigma { get; set; }
         /// <summary>裁剪到 ROI 范围内的屏蔽矩形（整图像素坐标），用于精确绘制灰色置平层与屏蔽判断。</summary>
         public RoiRect[] MaskRects { get; set; } = new RoiRect[0];
 
-        /// <summary>本次统计使用的阈值/分区/残差选项快照。</summary>
-        public GraySurfaceOptions Options { get; set; }
-
-        /// <summary>亮缺陷最大超阈灰度差（亮阈值以上超出量）。</summary>
+        /// <summary>亮特征最大原始响应（摘要显示用）。</summary>
         public double MaxPositiveExcess { get; set; }
-        /// <summary>暗缺陷最大超阈灰度差（暗阈值以下超出量，存正值）。</summary>
+        /// <summary>暗特征最大原始响应（存正值，摘要显示用）。</summary>
         public double MaxNegativeExcess { get; set; }
-        /// <summary>正/负超阈幅度最大值（原始灰度当量摘要）。</summary>
-        public double MaxExcess { get; set; }
-
-        public int ReferenceGray { get; set; }
-        public int UpGrayOffset { get; set; }
-        public int DownGrayOffset { get; set; }
-        public bool UseLocalBackgroundResidual { get; set; }
-        public bool PartitionMode { get; set; }
-        public int PartitionCount { get; set; }
 
         public int ValidPixelCount { get; set; }
         public int MaskedPixelCount { get; set; }
         /// <summary>ROI 无效或全部被屏蔽时为 true。</summary>
         public bool IsEmpty { get; set; }
-        /// <summary>没有任何像素超过阈值（无山丘）时为 true。</summary>
+        /// <summary>曲面平整无任何特征起伏时为 true。</summary>
         public bool IsFlat { get; set; }
 
         /// <summary>判断像素是否位于屏蔽矩形内（MaskRects 存储的是已取整的整图像素坐标）。</summary>
@@ -115,68 +100,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         }
 
         /// <summary>
-        /// 计算指定像素的带符号超阈偏差：正=亮缺陷超阈量，负=暗缺陷超阈量，0=未超阈或所属分区未启用。
-        /// 供 tooltip 显示使用，阈值分段与局部背景残差都与曲面高度计算保持一致。
-        /// </summary>
-        public double ComputePixelExcess(int row, int col, double gray)
-        {
-            if (IsEmpty) return 0;
-            GraySurfaceOptions options = Options;
-            int referenceGray = options != null ? options.ReferenceGray : ReferenceGray;
-            int upOffset = options != null ? options.UpGrayOffset : UpGrayOffset;
-            int downOffset = options != null ? options.DownGrayOffset : DownGrayOffset;
-            bool active = true;
-            if (options != null && options.Segments != null && options.Segments.Count > 0)
-            {
-                active = false;
-                List<GrayThresholdSegment> segments = options.Segments;
-                for (int i = 0; i < segments.Count; i++)
-                {
-                    GrayThresholdSegment segment = segments[i];
-                    if (row >= segment.Row1 && row <= segment.Row2 && col >= segment.Col1 && col <= segment.Col2)
-                    {
-                        active = segment.Enabled;
-                        if (active)
-                        {
-                            referenceGray = segment.ReferenceGray;
-                            upOffset = segment.UpGrayOffset;
-                            downOffset = segment.DownGrayOffset;
-                        }
-                        break;
-                    }
-                }
-            }
-            if (options != null && options.Algorithm == GraySurfaceAlgorithm.FeatureMap)
-                return ComputeFeatureScoreAt(row, col);
-            if (!active) return 0;
-
-            bool useResidual = options != null && options.UseLocalBackgroundResidual && SourceResidual != null;
-            if (useResidual)
-            {
-                int localRow = row - SourceRow0;
-                int localCol = col - SourceCol0;
-                if (localRow < 0 || localRow >= SourceHeight || localCol < 0 || localCol >= SourceWidth)
-                    return 0;
-                int index = localRow * SourceWidth + localCol;
-                if (index < 0 || index >= SourceResidual.Length) return 0;
-                double residual = SourceResidual[index];
-                if (double.IsNaN(residual) || double.IsInfinity(residual)) return 0;
-                double bright = residual - upOffset;
-                if (bright > 0) return bright;
-                double dark = (-residual) - downOffset;
-                if (dark > 0) return -dark;
-                return 0;
-            }
-
-            double brightExcess = gray - (referenceGray + upOffset);
-            if (brightExcess > 0) return brightExcess;
-            double darkExcess = (referenceGray - downOffset) - gray;
-            if (darkExcess > 0) return -darkExcess;
-            return 0;
-        }
-
-        /// <summary>
-        /// 特征模式原始像素得分：按 ROI 原像素坐标映射到工作分辨率特征图。
+        /// 原始像素得分：按 ROI 原像素坐标映射到工作分辨率特征图。
         /// </summary>
         public double ComputeFeatureScoreAt(int row, int col)
         {
@@ -186,17 +110,8 @@ namespace Plugin.DefectCoat.Core.Visualization
             return double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
         }
 
-        /// <summary>特征模式局部软饱和高度 z（工作分辨率最近邻取值）。</summary>
-        public double ComputeFeatureHeightAt(int row, int col)
-        {
-            if (!TryMapFeatureCoords(row, col, out int index, out double _, out double _)) return 0;
-            if (SourceFeatureHeight == null || index < 0 || index >= SourceFeatureHeight.Length) return 0;
-            double value = SourceFeatureHeight[index];
-            return double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
-        }
-
         /// <summary>
-        /// 读取特征模式像素的原始特征、局部高度与双线性插值局部参数；屏蔽或无效返回 false。
+        /// 读取像素的原始特征、局部高度与双线性插值局部参数；屏蔽或无效返回 false。
         /// </summary>
         public bool TryGetFeatureInfoAt(int row, int col, out double rawFeature, out double height,
             out GrayLocalParams local)
@@ -272,12 +187,6 @@ namespace Plugin.DefectCoat.Core.Visualization
             else if (featureCol >= FeatureWidth) featureCol = FeatureWidth - 1;
             index = featureRow * FeatureWidth + featureCol;
             return true;
-        }
-
-        /// <summary>当前数据是否使用原图特征增强算法。</summary>
-        public bool IsFeatureMap
-        {
-            get { return Options != null && Options.Algorithm == GraySurfaceAlgorithm.FeatureMap; }
         }
 
         /// <summary>按整图行列读取 ROI 源灰度；非有限值按无效处理返回 0。</summary>
@@ -387,16 +296,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         }
     }
 
-    /// <summary>三维灰度统计图显示模式。</summary>
-    public enum GraySurfaceViewMode
-    {
-        /// <summary>原图模式：用原始输入图统计和显示（默认）。</summary>
-        OriginalImage = 0,
-        /// <summary>检测模式：用检测预处理后的图统计，并标注缺陷位置。</summary>
-        Detection = 1
-    }
-
-    /// <summary>检测模式下需要标注的缺陷位置信息（原图像素坐标）。</summary>
+    /// <summary>三维统计图中需要标注的缺陷位置信息（原图像素坐标）。</summary>
     public sealed class GraySurfaceDefect
     {
         public int Index { get; set; }
@@ -408,42 +308,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         public double HeightPx { get; set; }
     }
 
-    /// <summary>分区阈值段：整图像素坐标闭区间，以及该分区的参考灰度与亮暗偏移。</summary>
-    public sealed class GrayThresholdSegment
-    {
-        public int Row1 { get; set; }
-        public int Col1 { get; set; }
-        public int Row2 { get; set; }
-        public int Col2 { get; set; }
-        public int ReferenceGray { get; set; }
-        public int UpGrayOffset { get; set; }
-        public int DownGrayOffset { get; set; }
-        public bool Enabled { get; set; }
-    }
-
-    /// <summary>曲面高度算法：阈值超阈偏差或原图局部特征增强。</summary>
-    public enum GraySurfaceAlgorithm
-    {
-        /// <summary>按检测阈值计算亮/暗超阈偏差（检测模式）。</summary>
-        ThresholdExcess = 0,
-        /// <summary>背景平台化 + CLAHE 局部增强 + 边缘融合的特征山丘（原图模式）。</summary>
-        FeatureMap = 1
-    }
-
-    /// <summary>曲面计算选项：算法、全局阈值、分区阈值段与局部背景残差开关。</summary>
-    public sealed class GraySurfaceOptions
-    {
-        public GraySurfaceAlgorithm Algorithm { get; set; } = GraySurfaceAlgorithm.ThresholdExcess;
-        public int ReferenceGray { get; set; } = 128;
-        public int UpGrayOffset { get; set; } = 35;
-        public int DownGrayOffset { get; set; } = 35;
-        public bool UseLocalBackgroundResidual { get; set; }
-        public bool PartitionMode { get; set; }
-        public int PartitionCount { get; set; }
-        public List<GrayThresholdSegment> Segments { get; set; } = new List<GrayThresholdSegment>();
-    }
-
-    /// <summary>三维曲面高度色带：暗超阈蓝→青，零高度中性灰，亮超阈黄→橙→红，均匀区不因零值被高亮。</summary>
+    /// <summary>三维曲面高度色带：暗高度蓝→青，零高度中性灰，亮高度黄→橙→红，均匀区不因零值被高亮。</summary>
     public static class GraySurfacePalette
     {
         private static readonly double[] Stops = { 0.0, 0.25, 0.5, 0.7, 0.85, 1.0 };

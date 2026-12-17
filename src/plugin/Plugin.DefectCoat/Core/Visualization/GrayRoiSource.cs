@@ -35,7 +35,5 @@ namespace Plugin.DefectCoat.Core.Visualization
         public int Height { get; set; }
         public float[] Gray { get; set; }
         public byte[] GrayBytes { get; set; }
-        /// <summary>局部背景残差缓冲（灰度 - 局部均值），仅在检测模式开启局部背景残差时生成；行优先 float。</summary>
-        public float[] Residual { get; set; }
     }
 }
