@@ -44,7 +44,7 @@
                                   ToolTip="仅统计图窗口显示：勾选后高亮山丘缺陷区域（统计图覆盖+主图绿色轮廓），不影响主检测和 NgResults"/>
                         <TextBlock Text="对比度" VerticalAlignment="Center" Margin="12,0,4,0"/>
                         <ctrl:NumericBox x:Name="ContrastBox" Width="68" Value="1" Minimum="0.25" Maximum="4" Increment="0.1" DecimalPlaces="2"
-                                         ToolTip="越大山丘越高越陡；1.0 等价原默认"/>
+                                         ToolTip="越大山丘显示越高；仅影响统计图显示高度，不影响缺陷判定；1.0 等价原默认"/>
                     </StackPanel>
                     <WrapPanel Margin="0,3,0,0">
                         <StackPanel Orientation="Horizontal" Margin="0,0,12,2">
@@ -68,7 +68,7 @@
                                              ToolTip="区域总像素面积严格大于该值才判定为缺陷；0=不限制"/>
                         </StackPanel>
                     </WrapPanel>
-                    <TextBlock Text="标准阈值：高度超过直接判缺陷；最小阈值：区间内弱山丘递归并入；区间R：边界外扩像素并合并低谷；最小面积：区域面积大于该值才保留"
+                    <TextBlock Text="标准阈值：高度超过直接判缺陷；最小阈值：区间内弱山丘递归并入；区间R：边界外扩像素并合并低谷；最小面积：区域面积大于该值才保留；对比度仅改显示不改判定"
                                TextWrapping="Wrap" MaxWidth="460" Margin="0,2,0,0" Opacity="0.82"/>
                 </StackPanel>
             </Border>

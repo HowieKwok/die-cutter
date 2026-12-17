@@ -25,6 +25,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
         /// <summary>曲面高度网格，范围 [-1,1]：正=亮缺陷向上、负=暗缺陷向下；屏蔽/无效为 0。</summary>
         public float[,] Heights { get; set; }
+        /// <summary>对比度无关的缺陷判定高度网格（统计图显示对比度不影响该网格）。</summary>
+        public float[,] DetectHeights { get; set; }
         /// <summary>网格屏蔽标记，块内含屏蔽/无效像素时为 true。</summary>
         public bool[,] Masked { get; set; }
 

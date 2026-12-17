@@ -172,8 +172,9 @@ namespace Plugin.DefectCoat.Core.Visualization
                 return GrayHillDefectResult.Empty(0, 0);
             int gw = data.GridWidth;
             int gh = data.GridHeight;
-            if (gw <= 0 || gh <= 0 || data.Heights == null
-                || data.Heights.GetLength(0) < gh || data.Heights.GetLength(1) < gw)
+            float[,] heights = data.DetectHeights ?? data.Heights;
+            if (gw <= 0 || gh <= 0 || heights == null
+                || heights.GetLength(0) < gh || heights.GetLength(1) < gw)
                 return GrayHillDefectResult.Empty(Math.Max(0, gw), Math.Max(0, gh));
 
             double tstd = NormalizeThreshold(options == null ? 0.5 : options.StandardThreshold, 0.5);
@@ -221,7 +222,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                         hasBlocked = true;
                         continue;
                     }
-                    float v = data.Heights[r, c];
+                    float v = heights[r, c];
                     if (float.IsNaN(v) || float.IsInfinity(v))
                     {
                         blocked[idx] = true;

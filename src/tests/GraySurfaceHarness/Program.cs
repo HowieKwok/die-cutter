@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 #if DEFECTCOAT
 using Plugin.DefectCoat.Core.Visualization;
 #elif FASTDEFECTCOAT
@@ -44,6 +45,8 @@ namespace GraySurfaceHarness
             RunCase("hill-defect-performance", TestHillDefectPerformance);
             RunCase("hill-defect-polarity-image", TestHillDefectPolarityImage);
             RunCase("hill-defect-min-area", TestHillDefectMinArea);
+            RunCase("hill-defect-discrete-dark-spots", TestHillDefectDiscreteDarkSpots);
+            RunCase("hill-defect-weak-spots-clahe-local", TestHillDefectWeakSpotsClaheLocal);
             RunPerformanceProbe();
 
             Console.WriteLine(failures == 0 ? "ALL PASS" : "FAILURES: " + failures);
@@ -523,6 +526,14 @@ namespace GraySurfaceHarness
             GraySurfaceData flatHigh = GraySurfaceNormalizer.Build(flatSrc, null, 128, default(System.Threading.CancellationToken), 4.0);
             double flatMax = MaxAbsHeight(flatHigh);
             Check("flat stays flat under high contrast", flatMax <= 1e-6, "flatMax=" + flatMax.ToString("E3"));
+
+            double baseDetect = MaxAbsDetectHeightInSourceRect(baseline, 60, 60, 100, 100);
+            double highDetect = MaxAbsDetectHeightInSourceRect(higher, 60, 60, 100, 100);
+            double lowDetect = MaxAbsDetectHeightInSourceRect(lower, 60, 60, 100, 100);
+            Check("detect height invariant to contrast",
+                baseDetect > 0.1 && Math.Abs(baseDetect - highDetect) < 1e-6 && Math.Abs(baseDetect - lowDetect) < 1e-6,
+                "baseDetect=" + baseDetect.ToString("F4") + " highDetect=" + highDetect.ToString("F4")
+                + " lowDetect=" + lowDetect.ToString("F4"));
             return true;
         }
 
@@ -847,6 +858,152 @@ namespace GraySurfaceHarness
             return true;
         }
 
+        // 离散弱暗斑：开启小斑点匹配滤波后可通过对比度无关的判定高度检出，且对比度不改变判定结果。
+        private static bool TestHillDefectDiscreteDarkSpots()
+        {
+            int w = 300, h = 240;
+            byte[] img = MakeBackground(w, h, 180, 1.4, 901);
+            int[][] centers = new int[][]
+            {
+                new[]{90, 80}, new[]{110, 150}, new[]{150, 90}, new[]{130, 180}, new[]{100, 210}
+            };
+            Random rnd = new Random(902);
+            double sigma = 6.0;
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    double delta = 0;
+                    for (int i = 0; i < centers.Length; i++)
+                    {
+                        double dy = y - centers[i][0];
+                        double dx = x - centers[i][1];
+                        delta -= 5.0 * Math.Exp(-(dy * dy + dx * dx) / (2.0 * sigma * sigma));
+                    }
+                    double noise = (rnd.NextDouble() * 2.0 - 1.0) * 1.4;
+                    int v = (int)Math.Round(180 + delta + noise);
+                    img[y * w + x] = (byte)Math.Max(0, Math.Min(255, v));
+                }
+            }
+            GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = img };
+            GraySurfaceData disabled = GraySurfaceNormalizer.Build(src, null, 128, default(CancellationToken), 1.0, false);
+            GraySurfaceData c1 = GraySurfaceNormalizer.Build(src, null, 128, default(CancellationToken), 1.0, true);
+            GraySurfaceData c3 = GraySurfaceNormalizer.Build(src, null, 128, default(CancellationToken), 3.0, true);
+            GrayHillDefectResult res1 = GrayHillDefectAnalyzer.Detect(c1, Options(0.5, 0.25, 10, 0));
+            GrayHillDefectResult res3 = GrayHillDefectAnalyzer.Detect(c3, Options(0.5, 0.25, 10, 0));
+            int hit1 = 0, hit3 = 0;
+            for (int i = 0; i < centers.Length; i++)
+            {
+                bool h1 = false, h3 = false;
+                ForGridRect(c1, centers[i][0] - 12, centers[i][1] - 12, centers[i][0] + 12, centers[i][1] + 12, (gy, gx) =>
+                {
+                    if (res1.Labels[gy, gx] > 0) h1 = true;
+                });
+                ForGridRect(c3, centers[i][0] - 12, centers[i][1] - 12, centers[i][0] + 12, centers[i][1] + 12, (gy, gx) =>
+                {
+                    if (res3.Labels[gy, gx] > 0) h3 = true;
+                });
+                if (h1) hit1++;
+                if (h3) hit3++;
+            }
+            double disabledPeak = MaxAbsHeightInSourceRect(disabled, 84, 74, 96, 86);
+            double enabledPeak = MaxAbsHeightInSourceRect(c1, 84, 74, 96, 86);
+            double enabledDisp3 = MaxAbsHeightInSourceRect(c3, 84, 74, 96, 86);
+            Check("spot matched filter lifts faint discrete dark spots",
+                hit1 >= 4 && enabledPeak > disabledPeak + 0.05,
+                "hits=" + hit1 + "/" + centers.Length + " disabledPeak=" + disabledPeak.ToString("F3")
+                + " enabledPeak=" + enabledPeak.ToString("F3"));
+            Check("contrast does not change spot detection",
+                hit3 == hit1 && res3.RegionCount == res1.RegionCount && enabledDisp3 >= enabledPeak,
+                "hit1=" + hit1 + " hit3=" + hit3 + " regions=" + res1.RegionCount + "/" + res3.RegionCount
+                + " disp1=" + enabledPeak.ToString("F3") + " disp3=" + enabledDisp3.ToString("F3"));
+            return true;
+        }
+
+        // 整改回归：CLAHE + 局部裁剪噪声归一化在纹理背景弱暗斑上的检出与对比度无关性。
+        private static bool TestHillDefectWeakSpotsClaheLocal()
+        {
+            int w = 760, h = 424;
+            byte[] img = new byte[w * h];
+            int[][] centers = new int[][]
+            {
+                new[]{110, 100}, new[]{310, 220}, new[]{160, 340}, new[]{360, 460},
+                new[]{220, 560}, new[]{100, 660}
+            };
+            Random rnd = new Random(904);
+            double sigma = 14.0;
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    double mottle = 1.6 * Math.Sin(2 * Math.PI * x / 47.0 + 0.7) * Math.Sin(2 * Math.PI * y / 31.0 + 0.3)
+                        + 1.2 * Math.Sin(2 * Math.PI * (x + y) / 23.0);
+                    double delta = 0;
+                    for (int i = 0; i < centers.Length; i++)
+                    {
+                        double dy = y - centers[i][0];
+                        double dx = x - centers[i][1];
+                        delta -= 4.0 * Math.Exp(-(dy * dy + dx * dx) / (2.0 * sigma * sigma));
+                    }
+                    double noise = (rnd.NextDouble() * 2.0 - 1.0) * 1.4;
+                    int v = (int)Math.Round(180 + mottle + delta + noise);
+                    if (v < 0) v = 0; else if (v > 255) v = 255;
+                    img[y * w + x] = (byte)v;
+                }
+            }
+            GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = img };
+            GraySurfaceData disabled = GraySurfaceNormalizer.Build(src, null, 128, default(CancellationToken), 1.0, false);
+            GraySurfaceData c1 = GraySurfaceNormalizer.Build(src, null, 128, default(CancellationToken), 1.0, true);
+            GraySurfaceData c3 = GraySurfaceNormalizer.Build(src, null, 128, default(CancellationToken), 3.0, true);
+            GrayHillDefectOptions opts = Options(0.5, 0.25, 10, 0);
+            GrayHillDefectResult res1 = GrayHillDefectAnalyzer.Detect(c1, opts);
+            GrayHillDefectResult res3 = GrayHillDefectAnalyzer.Detect(c3, opts);
+            int hit1 = 0, hit3 = 0;
+            double disabledPeak = 0, enabledPeak = 0;
+            for (int i = 0; i < centers.Length; i++)
+            {
+                int r = centers[i][0], c = centers[i][1];
+                bool h1 = false, h3 = false;
+                ForGridRect(c1, r - 20, c - 20, r + 20, c + 20, (gy, gx) =>
+                {
+                    if (res1.Labels[gy, gx] > 0) h1 = true;
+                });
+                ForGridRect(c3, r - 20, c - 20, r + 20, c + 20, (gy, gx) =>
+                {
+                    if (res3.Labels[gy, gx] > 0) h3 = true;
+                });
+                if (h1) hit1++;
+                if (h3) hit3++;
+                disabledPeak = Math.Max(disabledPeak, MaxAbsDetectHeightInSourceRect(disabled, r - 20, c - 20, r + 20, c + 20));
+                enabledPeak = Math.Max(enabledPeak, MaxAbsDetectHeightInSourceRect(c1, r - 20, c - 20, r + 20, c + 20));
+            }
+            bool sameDetectHeight = c1.DetectHeights != null && c3.DetectHeights != null
+                && c1.DetectHeights.GetLength(0) == c3.DetectHeights.GetLength(0)
+                && c1.DetectHeights.GetLength(1) == c3.DetectHeights.GetLength(1);
+            if (sameDetectHeight)
+            {
+                for (int r = 0; r < c1.DetectHeights.GetLength(0) && sameDetectHeight; r++)
+                    for (int c = 0; c < c1.DetectHeights.GetLength(1); c++)
+                        if (Math.Abs(c1.DetectHeights[r, c] - c3.DetectHeights[r, c]) > 1e-6)
+                        {
+                            sameDetectHeight = false;
+                            break;
+                        }
+            }
+            Console.WriteLine("  metrics: hits=" + hit1 + "/" + centers.Length
+                + " disabledPeak=" + disabledPeak.ToString("F3") + " enabledPeak=" + enabledPeak.ToString("F3")
+                + " regions=" + res1.RegionCount + "/" + res3.RegionCount);
+            Check("textured weak spots detected with spot matched filter",
+                hit1 >= 4 && enabledPeak > disabledPeak + 0.05,
+                "hits=" + hit1 + "/" + centers.Length + " disabledPeak=" + disabledPeak.ToString("F3")
+                + " enabledPeak=" + enabledPeak.ToString("F3"));
+            Check("contrast does not change weak spot detection",
+                sameDetectHeight && hit3 == hit1 && res3.RegionCount == res1.RegionCount,
+                "sameDetectHeight=" + sameDetectHeight + " hit1=" + hit1 + " hit3=" + hit3
+                + " regions=" + res1.RegionCount + "/" + res3.RegionCount);
+            return true;
+        }
+
         private static void RunPerformanceProbe()
         {
             int w = 3000, h = 2000;
@@ -994,6 +1151,17 @@ namespace GraySurfaceHarness
                 }
             }
             return peak;
+        }
+
+        private static double MaxAbsDetectHeightInSourceRect(GraySurfaceData data, int r1, int c1, int r2, int c2)
+        {
+            double max = 0;
+            ForGridRect(data, r1, c1, r2, c2, (gy, gx) =>
+            {
+                double a = Math.Abs(data.DetectHeights == null ? 0 : data.DetectHeights[gy, gx]);
+                if (a > max) max = a;
+            });
+            return max;
         }
 
         private static double MaxAbsHeightInSourceRect(GraySurfaceData data, int r1, int c1, int r2, int c2)
