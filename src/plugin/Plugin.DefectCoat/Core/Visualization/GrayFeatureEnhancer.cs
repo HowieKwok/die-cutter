@@ -278,28 +278,6 @@ namespace Plugin.DefectCoat.Core.Visualization
         public const double LocalUpperSigmaFactor = 6.0;
         /// <summary>信噪比软饱和尺度系数：excess / (factor * sigma)。</summary>
         public const double SoftSaturationSigmaFactor = 6.0;
-        /// <summary>小斑点匹配滤波输入固定 CLAHE 裁剪限幅（等价 OpenCV clipLimit=40，按分块像素/256 折算）。</summary>
-        public const double SpotClaheClipFactor = 40.0;
-        /// <summary>小斑点局部噪声归一化：局部 |响应| 裁剪上限（相对各尺度全局稳健 σ）。</summary>
-        public const double SpotLocalNoiseClipSigma = 1.5;
-        /// <summary>小斑点局部噪声窗口（源像素边长，按 workScale 换算到工作图）。</summary>
-        public const double SpotLocalNoiseWindowSourcePx = 241.0;
-        /// <summary>局部噪声下限占该尺度全局稳健 σ 的比例，避免平坦区放大噪声。</summary>
-        public const double SpotLocalNoiseFloorRatio = 0.05;
-        /// <summary>裁剪 |响应| 均值换算标准差的系数（高斯分布 E[min(|X|,1.5σ)]≈0.739σ）。</summary>
-        private const double SpotLocalNoiseClipScale = 1.352;
-        /// <summary>小斑点匹配滤波显著性门限（局部裁剪噪声 z-score 口径，等价旧全局口径约 2.5σ）。</summary>
-        public const double SpotMatchedGateSigma = 2.0;
-        /// <summary>小斑点匹配滤波显著性软饱和尺度（局部裁剪噪声 z-score 口径，等价旧全局口径约 2.0σ）。</summary>
-        public const double SpotMatchedSoftSigma = 1.6;
-        /// <summary>小斑点 DoG 高斯层级（按参考工作图最长边 760px 标定的源像素 σ）。</summary>
-        private static readonly double[] SpotSigmaLevelsSourcePx = { 3.2, 5.12, 8.19, 13.1, 20.97 };
-        /// <summary>小斑点尺度参考工作图最长边（对应参考 ROI 760×424）；源分辨率变化时按工作图最长边折算。</summary>
-        private const double SpotReferenceWorkSizePx = 760.0;
-        /// <summary>小斑点匹配滤波仅补足既有通道响应低于该比例的弱区域，避免放大强缺陷/边缘光晕。</summary>
-        public const double SpotMatchedExistingRatioCap = 2.0;
-        /// <summary>小斑点 Hessian 形状比下限：抑制边缘/线状响应，仅保留近圆斑块。</summary>
-        public const double SpotBlobAnisotropyMin = 0.25;
         /// <summary>特征对比度默认值：1.0 等价于原 SoftSaturationSigmaFactor=6.0。</summary>
         public const double DefaultContrast = 1.0;
         /// <summary>特征对比度下限。</summary>
@@ -333,8 +311,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         /// 分析 ROI 原始灰度，生成局部特征、局部高度与增强底图。localMasks 为 ROI 局部坐标屏蔽矩形。
         /// </summary>
         public static GrayFeatureResult Analyze(GrayRoiSource source, IList<RoiRect> localMasks,
-            CancellationToken cancellationToken = default(CancellationToken), double contrast = DefaultContrast,
-            bool enableSpotMatched = false)
+            CancellationToken cancellationToken = default(CancellationToken), double contrast = DefaultContrast)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
@@ -439,7 +416,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                     ComputeUnitScaleAndDisplayRange(mean, valid, workMasks, workWidth, out unitScale, out displayLow, out displayHigh);
                 return AnalyzeLocal(mean, posDev, negDev, valid, workMasks,
                     workWidth, workHeight, width, height, isByte, unitScale, displayLow, displayHigh,
-                    invalidCount, contrast, enableSpotMatched, cancellationToken);
+                    invalidCount, contrast, cancellationToken);
             }
             finally
             {
@@ -670,7 +647,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         private static GrayFeatureResult AnalyzeLocal(float[] mean, float[] posDev, float[] negDev,
             bool[] valid, IList<RoiRect> masks, int width, int height, int sourceWidth, int sourceHeight,
             bool isByte, double unitScale, double displayLow, double displayHigh,
-            int invalidCount, double contrastFactor, bool enableSpotMatched, CancellationToken cancellationToken)
+            int invalidCount, double contrastFactor, CancellationToken cancellationToken)
         {
             int pixelCount = width * height;
             double minDeadband = MinDeadband * unitScale;
@@ -711,11 +688,6 @@ namespace Plugin.DefectCoat.Core.Visualization
             double[] integralWeight = WorkPool<double>.Rent(integralSize);
             double[] integralSum = WorkPool<double>.Rent(integralSize);
             float[] sobelMag = WorkPool<float>.Rent(pixelCount);
-            List<float[]> spotLevelBuffers = null;
-            List<float[]> spotSigmaBuffers = null;
-            float[] existingSignedRatio = null;
-            float[] suppressBuffer = null;
-            float[] suppressBlur = null;
             try
             {
             // 稳健照明锚点（只用有效未屏蔽像素）
@@ -837,49 +809,12 @@ namespace Plugin.DefectCoat.Core.Visualization
             byte[] enhancedGray = new byte[pixelCount];
             BuildClahe(displaySmooth, width, height, masks, null, enhancedGray, enhancedGray, cancellationToken);
 
-            float[][] spotLevels = null;
-            float[][] spotLocalSigma = null;
-            double[] dogResponseSigma = null;
-            int spotBorderMargin = 0;
-            if (enableSpotMatched && pixelCount > 0 && width >= 16 && height >= 16)
-            {
-                bool allValid = validCount == pixelCount;
-                // 小斑点通道固定先做 CLAHE（clip 40、8×8 双线性）：只影响斑点匹配滤波，不改既有通道与显示底图
-                float[] spotInput = WorkPool<float>.Rent(pixelCount);
-                bool[] spotInvalid = WorkPool<bool>.Rent(pixelCount);
-                try
-                {
-                    for (int i = 0; i < pixelCount; i++) spotInvalid[i] = !outputValid[i];
-                    BuildClaheCore(display, width, height, null, spotInvalid, SpotClaheClipFactor, 1.0,
-                        null, null, spotInput, cancellationToken);
-                    spotLevels = BuildSpotMatchedLevels(spotInput, outputValid, width, height,
-                        allValid, unitScale, cancellationToken,
-                        out dogResponseSigma, out spotLocalSigma, out spotBorderMargin);
-                }
-                finally
-                {
-                    WorkPool<float>.Return(spotInput);
-                    WorkPool<bool>.Return(spotInvalid);
-                }
-                if (spotLevels != null)
-                {
-                    spotLevelBuffers = new List<float[]>(spotLevels);
-                    spotSigmaBuffers = spotLocalSigma != null ? new List<float[]>(spotLocalSigma) : null;
-                }
-            }
-
             float[] feature = new float[pixelCount];
             float[] heightMap = new float[pixelCount];
             float[] detectHeightMap = new float[pixelCount];
-            existingSignedRatio = WorkPool<float>.Rent(pixelCount);
-            if (spotLevels != null)
-            {
-                suppressBuffer = WorkPool<float>.Rent(pixelCount);
-                suppressBlur = WorkPool<float>.Rent(pixelCount);
-            }
             double clampedContrast = ClampContrast(contrastFactor);
 
-            // 第一遍：既有残差/极值/边缘通道，并记录其响应比例供匹配滤波门控与邻域抑制
+            // 残差/极值/边缘通道取最大信噪比，分别输出显示高度与对比度无关判定高度
             ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -889,12 +824,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                 for (int c = 0; c < width; c++)
                 {
                     int idx = rowOffset + c;
-                    if (!outputValid[idx])
-                    {
-                        existingSignedRatio[idx] = 0;
-                        if (suppressBuffer != null) suppressBuffer[idx] = 0;
-                        continue;
-                    }
+                    if (!outputValid[idx]) continue;
                     localField.Sample(c, r, out GrayLocalParams p);
                     double bestAbsRatio = 0;
                     int bestSign = 0;
@@ -932,97 +862,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                         ConsiderChannelRatio(signedEdge, p.Sigma, sigmaFloor,
                             ref bestAbsRatio, ref bestSign, ref bestRaw);
                     }
-                    double signedRatio = bestSign * bestAbsRatio;
-                    existingSignedRatio[idx] = (float)signedRatio;
                     feature[idx] = (float)bestRaw;
-                    if (suppressBuffer != null)
-                        suppressBuffer[idx] = Math.Abs(signedRatio) >= 1.0 ? (float)Math.Abs(signedRatio) : 0f;
-                }
-            });
-
-            if (suppressBuffer != null && spotBorderMargin > 0)
-            {
-                int suppressRadius = Math.Max(2, spotBorderMargin);
-                int suppressKernel = suppressRadius * 2 + 1;
-                BoxBlurHorizontal(suppressBuffer, temp, width, height, suppressKernel, cancellationToken);
-                BoxBlurVertical(temp, suppressBlur, width, height, suppressKernel, cancellationToken);
-            }
-
-            // 第二遍：小斑点匹配滤波（显著性门限 + Hessian 形状筛选 + 邻域强响应抑制）与显示/判定高度分离
-            ParallelWork.Run(height, 8, cancellationToken, r =>
-            {
-                if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
-                int rowOffset = r * width;
-                for (int c = 0; c < width; c++)
-                {
-                    int idx = rowOffset + c;
-                    if (!outputValid[idx]) continue;
-                    double signedRatio = existingSignedRatio[idx];
-                    double bestAbsRatio = Math.Abs(signedRatio);
-                    int bestSign = signedRatio > 0 ? 1 : (signedRatio < 0 ? -1 : 0);
-
-                    if (spotLevels != null && spotLocalSigma != null && dogResponseSigma != null && spotLevels.Length >= 2
-                        && bestAbsRatio < SpotMatchedExistingRatioCap
-                        && r >= spotBorderMargin && r < height - spotBorderMargin
-                        && c >= spotBorderMargin && c < width - spotBorderMargin)
-                    {
-                        bool suppressed = suppressBlur != null && suppressBlur[idx] > 0.05;
-                        if (!suppressed)
-                        {
-                            double bestSpotScore = 0;
-                            int bestSpotLevel = -1;
-                            for (int l = 0; l < spotLevels.Length - 1; l++)
-                            {
-                                double norm = spotLocalSigma[l][idx];
-                                if (norm <= 1e-12) continue;
-                                double resp = spotLevels[l][idx] - spotLevels[l + 1][idx];
-                                if (resp == 0) continue;
-                                double zScore = resp / norm;
-                                if (Math.Abs(zScore) > Math.Abs(bestSpotScore))
-                                {
-                                    bestSpotScore = zScore;
-                                    bestSpotLevel = l;
-                                }
-                            }
-                            double absSpot = Math.Abs(bestSpotScore);
-                            if (absSpot > SpotMatchedGateSigma && bestSpotLevel >= 0)
-                            {
-                                float[] lvA = spotLevels[bestSpotLevel];
-                                float[] lvB = spotLevels[bestSpotLevel + 1];
-                                double vC = lvA[idx] - lvB[idx];
-                                double vL = lvA[idx - 1] - lvB[idx - 1];
-                                double vR = lvA[idx + 1] - lvB[idx + 1];
-                                double vU = lvA[idx - width] - lvB[idx - width];
-                                double vD = lvA[idx + width] - lvB[idx + width];
-                                double vUL = lvA[idx - width - 1] - lvB[idx - width - 1];
-                                double vUR = lvA[idx - width + 1] - lvB[idx - width + 1];
-                                double vDL = lvA[idx + width - 1] - lvB[idx + width - 1];
-                                double vDR = lvA[idx + width + 1] - lvB[idx + width + 1];
-                                double dxx = vR - 2.0 * vC + vL;
-                                double dyy = vD - 2.0 * vC + vU;
-                                double dxy = (vDR - vDL - vUR + vUL) * 0.25;
-                                double trace = dxx + dyy;
-                                double disc = Math.Sqrt((dxx - dyy) * (dxx - dyy) + 4.0 * dxy * dxy);
-                                double lam1 = 0.5 * (trace + disc);
-                                double lam2 = 0.5 * (trace - disc);
-                                double absMax = Math.Max(Math.Abs(lam1), Math.Abs(lam2));
-                                double absMin = Math.Min(Math.Abs(lam1), Math.Abs(lam2));
-                                bool blobLike = absMax > 1e-18 && absMin / absMax >= SpotBlobAnisotropyMin
-                                    && lam1 * lam2 > 0 && trace * bestSpotScore < 0;
-                                if (blobLike)
-                                {
-                                    double ratio = (absSpot - SpotMatchedGateSigma) * (SoftSaturationSigmaFactor / SpotMatchedSoftSigma);
-                                    int spotSign = bestSpotScore < 0 ? -1 : 1;
-                                    if (ratio > bestAbsRatio)
-                                    {
-                                        bestAbsRatio = ratio;
-                                        bestSign = spotSign;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     double nBase = bestAbsRatio / SoftSaturationSigmaFactor;
                     double zBase = nBase > 0 ? nBase / Math.Sqrt(1 + nBase * nBase) : 0;
                     if (bestSign < 0) zBase = -zBase;
@@ -1067,19 +907,6 @@ namespace Plugin.DefectCoat.Core.Visualization
                 WorkPool<double>.Return(integralWeight);
                 WorkPool<double>.Return(integralSum);
                 WorkPool<float>.Return(sobelMag);
-                if (spotLevelBuffers != null)
-                {
-                    for (int i = 0; i < spotLevelBuffers.Count; i++)
-                        if (spotLevelBuffers[i] != null) WorkPool<float>.Return(spotLevelBuffers[i]);
-                }
-                if (spotSigmaBuffers != null)
-                {
-                    for (int i = 0; i < spotSigmaBuffers.Count; i++)
-                        if (spotSigmaBuffers[i] != null) WorkPool<float>.Return(spotSigmaBuffers[i]);
-                }
-                if (existingSignedRatio != null) WorkPool<float>.Return(existingSignedRatio);
-                if (suppressBuffer != null) WorkPool<float>.Return(suppressBuffer);
-                if (suppressBlur != null) WorkPool<float>.Return(suppressBlur);
             }
         }
 
@@ -1104,342 +931,6 @@ namespace Plugin.DefectCoat.Core.Visualization
                 bestSign = signedExcess < 0 ? -1 : 1;
                 bestRaw = signedExcess;
             }
-        }
-
-        /// <summary>
-        /// 小斑点多尺度 DoG 匹配滤波：对有效像素做归一化高斯卷积，返回各尺度平滑图与相邻尺度 DoG 核 L2 范数。
-        /// 用于在保持低虚警的同时提升离散弱斑点的显著性，避免直接拉高对比度放大噪声。
-        /// </summary>
-        private static float[][] BuildSpotMatchedLevels(float[] input, bool[] valid, int width, int height,
-            bool allValid, double unitScale, CancellationToken cancellationToken,
-            out double[] dogResponseSigma, out float[][] localSigmaMaps, out int borderMargin)
-        {
-            dogResponseSigma = null;
-            localSigmaMaps = null;
-            borderMargin = 0;
-            // 尺度与局部噪声窗口按工作图最长边折算到参考 760ps 坐标系，避免 4096 原图与 1568 缩放图匹配尺度失配
-            double workScale = Math.Max(width, height) / SpotReferenceWorkSizePx;
-            List<double> sigmas = new List<double>();
-            for (int i = 0; i < SpotSigmaLevelsSourcePx.Length; i++)
-            {
-                double sw = SpotSigmaLevelsSourcePx[i] * workScale;
-                if (sw < 0.35) sw = 0.35;
-                if (sigmas.Count == 0 || sw > sigmas[sigmas.Count - 1] * 1.15)
-                    sigmas.Add(sw);
-            }
-            if (sigmas.Count < 2)
-            {
-                sigmas.Clear();
-                sigmas.Add(0.8);
-                sigmas.Add(1.4);
-            }
-            int levelCount = sigmas.Count;
-            int maxAllowedSigma = Math.Min(width, height) / 8;
-            if (maxAllowedSigma < 1) maxAllowedSigma = 1;
-            List<double> filteredSigmas = new List<double>();
-            for (int i = 0; i < sigmas.Count; i++)
-                if (sigmas[i] <= maxAllowedSigma) filteredSigmas.Add(sigmas[i]);
-            if (filteredSigmas.Count < 2)
-            {
-                borderMargin = 0;
-                return null;
-            }
-            if (filteredSigmas.Count != sigmas.Count)
-            {
-                sigmas = filteredSigmas;
-                levelCount = sigmas.Count;
-            }
-            int suppressRadius = Math.Max(1, (int)Math.Ceiling(3.0 * sigmas[levelCount - 1]));
-            if (suppressRadius > 64) suppressRadius = 64;
-            borderMargin = suppressRadius;
-            float[][] kernels = new float[levelCount][];
-            int[] radii = new int[levelCount];
-            for (int i = 0; i < levelCount; i++)
-            {
-                int radius = Math.Max(1, (int)Math.Ceiling(3.0 * sigmas[i]));
-                if (radius > 64) radius = 64;
-                radii[i] = radius;
-                int len = radius * 2 + 1;
-                float[] kernel = new float[len];
-                double sum = 0;
-                double inv2s2 = 1.0 / (2.0 * sigmas[i] * sigmas[i]);
-                for (int k = -radius; k <= radius; k++)
-                {
-                    double v = Math.Exp(-(double)k * k * inv2s2);
-                    kernel[k + radius] = (float)v;
-                    sum += v;
-                }
-                for (int k = 0; k < len; k++)
-                    kernel[k] = (float)(kernel[k] / sum);
-                kernels[i] = kernel;
-            }
-            int pixelCount = width * height;
-            float[][] levels = new float[levelCount][];
-            float[] temp = WorkPool<float>.Rent(pixelCount);
-            if (allValid)
-            {
-                try
-                {
-                    for (int i = 0; i < levelCount; i++)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        float[] dst = WorkPool<float>.Rent(pixelCount);
-                        levels[i] = dst;
-                        GaussianBlurSeparable(input, dst, temp, width, height, kernels[i], radii[i], cancellationToken);
-                    }
-                    dogResponseSigma = ComputeDogResponseSigma(levels, valid, allValid, width * height, 0.01 * Math.Max(1e-12, unitScale), cancellationToken);
-                    localSigmaMaps = ComputeSpotLocalSigma(levels, dogResponseSigma, valid, allValid,
-                        width, height, workScale, cancellationToken);
-                    return levels;
-                }
-                catch
-                {
-                    for (int i = 0; i < levelCount; i++)
-                        if (levels[i] != null) WorkPool<float>.Return(levels[i]);
-                    throw;
-                }
-                finally
-                {
-                    WorkPool<float>.Return(temp);
-                }
-            }
-
-            float[] weighted = WorkPool<float>.Rent(pixelCount);
-            float[] weightMask = WorkPool<float>.Rent(pixelCount);
-            float[] num = WorkPool<float>.Rent(pixelCount);
-            float[] den = WorkPool<float>.Rent(pixelCount);
-            try
-            {
-                for (int idx = 0; idx < pixelCount; idx++)
-                {
-                    bool ok = valid == null || valid[idx];
-                    weighted[idx] = ok ? input[idx] : 0f;
-                    weightMask[idx] = ok ? 1f : 0f;
-                }
-                for (int i = 0; i < levelCount; i++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    GaussianBlurSeparable(weighted, num, temp, width, height, kernels[i], radii[i], cancellationToken);
-                    GaussianBlurSeparable(weightMask, den, temp, width, height, kernels[i], radii[i], cancellationToken);
-                    float[] dst = WorkPool<float>.Rent(pixelCount);
-                    levels[i] = dst;
-                    for (int idx = 0; idx < pixelCount; idx++)
-                        dst[idx] = den[idx] > 1e-4f ? num[idx] / den[idx] : 0f;
-                }
-                dogResponseSigma = ComputeDogResponseSigma(levels, valid, allValid, pixelCount, 0.01 * Math.Max(1e-12, unitScale), cancellationToken);
-                localSigmaMaps = ComputeSpotLocalSigma(levels, dogResponseSigma, valid, allValid,
-                    width, height, workScale, cancellationToken);
-                return levels;
-            }
-            catch
-            {
-                for (int i = 0; i < levelCount; i++)
-                    if (levels[i] != null) WorkPool<float>.Return(levels[i]);
-                throw;
-            }
-            finally
-            {
-                WorkPool<float>.Return(weighted);
-                WorkPool<float>.Return(weightMask);
-                WorkPool<float>.Return(num);
-                WorkPool<float>.Return(den);
-                WorkPool<float>.Return(temp);
-            }
-        }
-
-        /// <summary>按有效像素的稳健 MAD 估计各尺度 DoG 响应噪声尺度，避免真实图像相关纹理被白噪声范数高估显著性。</summary>
-        private static double[] ComputeDogResponseSigma(float[][] levels, bool[] valid, bool allValid,
-            int pixelCount, double responseFloor, CancellationToken cancellationToken)
-        {
-            int scaleCount = Math.Max(0, levels.Length - 1);
-            double[] sigmas = new double[scaleCount];
-            if (scaleCount <= 0 || pixelCount <= 0) return sigmas;
-            int maxSamples = 16384;
-            int stride = Math.Max(1, pixelCount / maxSamples);
-            int capacity = Math.Min(pixelCount, maxSamples + 1);
-            float[] sample = WorkPool<float>.Rent(capacity);
-            try
-            {
-                for (int l = 0; l < scaleCount; l++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    float[] a = levels[l];
-                    float[] b = levels[l + 1];
-                    int count = 0;
-                    for (int idx = 0; idx < pixelCount && count < capacity; idx += stride)
-                    {
-                        if (!allValid && (valid == null || !valid[idx])) continue;
-                        sample[count++] = a[idx] - b[idx];
-                    }
-                    if (count <= 0)
-                    {
-                        sigmas[l] = 1.0;
-                        continue;
-                    }
-                    int mid = (count - 1) / 2;
-                    float median = SelectKth(sample, count, mid);
-                    for (int i = 0; i < count; i++)
-                        sample[i] = Math.Abs(sample[i] - median);
-                    float mad = SelectKth(sample, count, mid);
-                    double sigma = 1.4826 * mad;
-                    if (sigma < responseFloor) sigma = responseFloor;
-                    if (sigma < 1e-12) sigma = 1e-12;
-                    sigmas[l] = sigma;
-                }
-            }
-            finally
-            {
-                WorkPool<float>.Return(sample);
-            }
-            return sigmas;
-        }
-
-        /// <summary>
-        /// 小斑点局部噪声场：对每对 DoG 响应做 1.5σ 裁剪后按源像素折算窗口求局部均值，
-        /// 换算为标准差并设全局比例下限；抑制纹理/噪声空间不均导致的显著性偏差与同尺度斑点的自污染。
-        /// </summary>
-        private static float[][] ComputeSpotLocalSigma(float[][] levels, double[] globalSigma,
-            bool[] valid, bool allValid, int width, int height, double workScale,
-            CancellationToken cancellationToken)
-        {
-            int scaleCount = Math.Max(0, levels.Length - 1);
-            float[][] result = new float[scaleCount][];
-            if (scaleCount <= 0) return result;
-            int pixelCount = width * height;
-            int win = (int)Math.Round(SpotLocalNoiseWindowSourcePx * workScale);
-            if (win < 3) win = 3;
-            if ((win & 1) == 0) win++;
-            int maxWin = Math.Min(width, height);
-            if ((maxWin & 1) == 0) maxWin--;
-            if (maxWin < 3) maxWin = 3;
-            if (win > maxWin) win = maxWin;
-
-            float[] weight = null;
-            float[] weightBlur = null;
-            float[] resp = null;
-            float[] temp = null;
-            try
-            {
-                if (!allValid)
-                {
-                    weight = WorkPool<float>.Rent(pixelCount);
-                    weightBlur = WorkPool<float>.Rent(pixelCount);
-                    float[] weightTemp = WorkPool<float>.Rent(pixelCount);
-                    try
-                    {
-                        for (int idx = 0; idx < pixelCount; idx++)
-                            weight[idx] = (valid == null || valid[idx]) ? 1f : 0f;
-                        BoxBlurHorizontal(weight, weightTemp, width, height, win, cancellationToken);
-                        BoxBlurVertical(weightTemp, weightBlur, width, height, win, cancellationToken);
-                    }
-                    finally
-                    {
-                        WorkPool<float>.Return(weightTemp);
-                    }
-                }
-                resp = WorkPool<float>.Rent(pixelCount);
-                temp = WorkPool<float>.Rent(pixelCount);
-                for (int l = 0; l < scaleCount; l++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    float[] a = levels[l];
-                    float[] b = levels[l + 1];
-                    double gs = globalSigma != null && l < globalSigma.Length ? globalSigma[l] : 1.0;
-                    if (gs <= 1e-12) gs = 1.0;
-                    float cap = (float)(SpotLocalNoiseClipSigma * gs);
-                    for (int idx = 0; idx < pixelCount; idx++)
-                    {
-                        if (!allValid && (valid == null || !valid[idx]))
-                        {
-                            resp[idx] = 0f;
-                            continue;
-                        }
-                        float v = Math.Abs(a[idx] - b[idx]);
-                        if (v > cap) v = cap;
-                        resp[idx] = v;
-                    }
-                    BoxBlurHorizontal(resp, temp, width, height, win, cancellationToken);
-                    float[] sigmaMap = WorkPool<float>.Rent(pixelCount);
-                    result[l] = sigmaMap;
-                    BoxBlurVertical(temp, sigmaMap, width, height, win, cancellationToken);
-                    double floor = Math.Max(SpotLocalNoiseFloorRatio * gs, 1e-12);
-                    ParallelWork.Run(height, 8, cancellationToken, r =>
-                    {
-                        int rowOffset = r * width;
-                        for (int c = 0; c < width; c++)
-                        {
-                            int idx = rowOffset + c;
-                            double meanAbs = sigmaMap[idx];
-                            if (!allValid)
-                            {
-                                double wv = weightBlur[idx];
-                                meanAbs = wv > 1e-4 ? meanAbs / wv : gs;
-                            }
-                            double sigma = SpotLocalNoiseClipScale * meanAbs;
-                            if (sigma < floor) sigma = floor;
-                            sigmaMap[idx] = (float)sigma;
-                        }
-                    });
-                }
-                return result;
-            }
-            catch
-            {
-                for (int i = 0; i < result.Length; i++)
-                    if (result[i] != null) WorkPool<float>.Return(result[i]);
-                throw;
-            }
-            finally
-            {
-                if (weight != null) WorkPool<float>.Return(weight);
-                if (weightBlur != null) WorkPool<float>.Return(weightBlur);
-                if (resp != null) WorkPool<float>.Return(resp);
-                if (temp != null) WorkPool<float>.Return(temp);
-            }
-        }
-
-        private static void GaussianBlurSeparable(float[] src, float[] dst, float[] temp,
-            int width, int height, float[] kernel, int radius, CancellationToken cancellationToken)
-        {
-            if (radius <= 0)
-            {
-                Array.Copy(src, dst, src.Length);
-                return;
-            }
-            int kernelLen = radius * 2 + 1;
-            ParallelWork.Run(height, 8, cancellationToken, r =>
-            {
-                if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
-                int rowOffset = r * width;
-                for (int c = 0; c < width; c++)
-                {
-                    double sum = 0;
-                    for (int k = 0; k < kernelLen; k++)
-                    {
-                        int cc = c + k - radius;
-                        if (cc < 0) cc = 0;
-                        else if (cc >= width) cc = width - 1;
-                        sum += src[rowOffset + cc] * kernel[k];
-                    }
-                    temp[rowOffset + c] = (float)sum;
-                }
-            });
-            ParallelWork.Run(width, 8, cancellationToken, c =>
-            {
-                if ((c & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
-                for (int r = 0; r < height; r++)
-                {
-                    double sum = 0;
-                    for (int k = 0; k < kernelLen; k++)
-                    {
-                        int rr = r + k - radius;
-                        if (rr < 0) rr = 0;
-                        else if (rr >= height) rr = height - 1;
-                        sum += temp[rr * width + c] * kernel[k];
-                    }
-                    dst[r * width + c] = (float)sum;
-                }
-            });
         }
 
         /// <summary>稳健二次曲面照明锚点：Tukey 重加权最小二乘，退化时退回常数中位平面。</summary>
@@ -2356,19 +1847,6 @@ namespace Plugin.DefectCoat.Core.Visualization
             IList<RoiRect> masks, bool[] invalid, byte[] claheMap, byte[] enhancedGray,
             CancellationToken cancellationToken)
         {
-            BuildClaheCore(smooth, width, height, masks, invalid, ClaheClipFactor, ClaheBlend,
-                claheMap, enhancedGray, null, cancellationToken);
-        }
-
-        /// <summary>
-        /// 分块直方图 CLAHE 核心：8×8 分块、裁剪限幅后均匀回填、累积分布映射、按分块中心双线性插值。
-        /// 显示底图走 clip=3、blend=0.65；小斑点通道走 clip=40、blend=1 且输出浮点增强图。
-        /// </summary>
-        private static void BuildClaheCore(float[] smooth, int width, int height,
-            IList<RoiRect> masks, bool[] invalid, double clipFactor, double blend,
-            byte[] claheMap, byte[] enhancedGray, float[] floatOutput,
-            CancellationToken cancellationToken)
-        {
             int tilesX = Math.Min(TileCount, width);
             int tilesY = Math.Min(TileCount, height);
             int tileCount = tilesX * tilesY;
@@ -2409,7 +1887,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                     for (int b = 0; b < 256; b++) luts[lutOffset + b] = (byte)b;
                     return;
                 }
-                int clip = Math.Max(1, (int)Math.Round(clipFactor * valid / 256.0));
+                int clip = Math.Max(1, (int)Math.Round(ClaheClipFactor * valid / 256.0));
                 int excess = 0;
                 for (int b = 0; b < 256; b++)
                 {
@@ -2488,9 +1966,8 @@ namespace Plugin.DefectCoat.Core.Visualization
                     if (invalid != null && invalid[idx])
                     {
                         byte bv = (byte)(baseValue + 0.5);
-                        if (claheMap != null) claheMap[idx] = bv;
-                        if (enhancedGray != null) enhancedGray[idx] = bv;
-                        if (floatOutput != null) floatOutput[idx] = (float)baseValue;
+                        claheMap[idx] = bv;
+                        enhancedGray[idx] = bv;
                         continue;
                     }
                     int bin = (int)(baseValue + 0.5);
@@ -2503,21 +1980,15 @@ namespace Plugin.DefectCoat.Core.Visualization
                     double v11 = luts[(rowBottom + tx1) * 256 + bin];
                     double val = wy0 * ((1 - ax) * v00 + ax * v10)
                         + wy1 * ((1 - ax) * v01 + ax * v11);
-                    if (val < 0) val = 0;
-                    else if (val > 255) val = 255;
-                    if (floatOutput != null) floatOutput[idx] = (float)val;
                     int mapped = (int)(val + 0.5);
                     if (mapped < 0) mapped = 0;
                     else if (mapped > 255) mapped = 255;
-                    if (claheMap != null) claheMap[idx] = (byte)mapped;
-                    if (enhancedGray != null)
-                    {
-                        double blended = baseValue + blend * (mapped - baseValue);
-                        int enhanced = (int)(blended + 0.5);
-                        if (enhanced < 0) enhanced = 0;
-                        else if (enhanced > 255) enhanced = 255;
-                        enhancedGray[idx] = (byte)enhanced;
-                    }
+                    claheMap[idx] = (byte)mapped;
+                    double blended = baseValue + ClaheBlend * (mapped - baseValue);
+                    int enhanced = (int)(blended + 0.5);
+                    if (enhanced < 0) enhanced = 0;
+                    else if (enhanced > 255) enhanced = 255;
+                    enhancedGray[idx] = (byte)enhanced;
                 }
             });
         }

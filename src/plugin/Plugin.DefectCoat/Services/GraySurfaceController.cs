@@ -494,7 +494,7 @@ namespace Plugin.DefectCoat.Services
                         else
                         {
                             token.ThrowIfCancellationRequested();
-                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token, contrast, viewSettings.EnableHillDefectJudge);
+                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token, contrast);
                             token.ThrowIfCancellationRequested();
                             if (hillOptions != null && data != null && !data.IsEmpty)
                             {
