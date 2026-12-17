@@ -3,6 +3,7 @@ using Plugin.BatchDefectCoat.Services;
 using System;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -19,6 +20,8 @@ namespace Plugin.BatchDefectCoat.Views
     {
         /// <summary>归一化高度 [-1,1] 映射到的世界 Z 半幅占图像最大边长的比例。</summary>
         private const double HeightAmplitudeRatio = 0.06;
+        /// <summary>默认网格最大边格数。</summary>
+        private const int DefaultGridSize = 128;
 
         private enum DragMode
         {
@@ -47,6 +50,22 @@ namespace Plugin.BatchDefectCoat.Views
         private float[,] displayHeights;
         private IList<GraySurfaceDefect> defectMarkers;
         private readonly List<DefectMarkerRange> defectRanges = new List<DefectMarkerRange>();
+
+        /// <summary>当前选择的网格最大边格数，供控制器传给曲面聚合。</summary>
+        public int MaxGridSize
+        {
+            get
+            {
+                ComboBoxItem item = GridSizeCombo == null ? null : GridSizeCombo.SelectedItem as ComboBoxItem;
+                int value;
+                if (item != null && int.TryParse(item.Content as string, out value) && value >= 2)
+                    return value;
+                return DefaultGridSize;
+            }
+        }
+
+        /// <summary>网格下拉切换通知，由控制器据此按新网格重新聚合曲面。</summary>
+        public event Action GridSizeChanged;
 
         private struct DefectMarkerRange
         {
@@ -95,6 +114,7 @@ namespace Plugin.BatchDefectCoat.Views
             endMaterial = FreezeMaterial(new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(255, 150, 50))));
             defectMaterial = FreezeMaterial(new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(255, 0, 220))));
             ColorBarImage.Source = colorMapBitmap;
+            GridSizeCombo.SelectionChanged += OnGridSizeChanged;
             DefectMarkerCheck.Checked += OnDefectMarkerChanged;
             DefectMarkerCheck.Unchecked += OnDefectMarkerChanged;
             tooltipTimer = new DispatcherTimer(DispatcherPriority.Input);
@@ -516,6 +536,12 @@ namespace Plugin.BatchDefectCoat.Views
             sceneGroup.Children.Add(maskedModel);
         }
 
+        /// <summary>网格下拉切换时通知控制器按新网格重新聚合曲面。</summary>
+        private void OnGridSizeChanged(object sender, SelectionChangedEventArgs e)
+        {
+            GridSizeChanged?.Invoke();
+        }
+
         /// <summary>“缺陷标记”复选框切换时仅重建缺陷标记网格，不重新计算曲面。</summary>
         private void OnDefectMarkerChanged(object sender, RoutedEventArgs e)
         {
@@ -568,8 +594,9 @@ namespace Plugin.BatchDefectCoat.Views
             // 缺陷密集时按数量自适应缩小圆环，避免相互遮挡
             double densityScale = markerCount > 12 ? Math.Max(0.4, Math.Sqrt(12.0 / markerCount)) : 1.0;
             double maxDim = Math.Max(imageWidth, imageHeight);
-            double minRadius = Math.Max(maxDim * 0.006, 1.0) * densityScale;
-            double maxRadius = maxDim * 0.12;
+            // 圆环只是定位标记：半径上限限制为图像最大边的 2%，避免大缺陷/合并区域的宽高把圆环撑满视图
+            double minRadius = Math.Max(maxDim * 0.008, 1.0) * densityScale;
+            double maxRadius = Math.Max(minRadius, maxDim * 0.02);
             double zLift = Math.Max(0.05, heightAmp * 0.03);
             MeshGeometry3D mesh = new MeshGeometry3D();
             foreach (GraySurfaceDefect defect in defectMarkers)
@@ -579,7 +606,9 @@ namespace Plugin.BatchDefectCoat.Views
                 double row = Clamp(defect.Row, 0, imageHeight - 1);
                 double x = col;
                 double y = (imageHeight - 1) - row;
-                double extent = 0.5 * Math.Max(0.0, Math.Max(defect.WidthPx, defect.HeightPx));
+                double widthPx = double.IsNaN(defect.WidthPx) || double.IsInfinity(defect.WidthPx) ? 0 : Math.Max(0.0, defect.WidthPx);
+                double heightPx = double.IsNaN(defect.HeightPx) || double.IsInfinity(defect.HeightPx) ? 0 : Math.Max(0.0, defect.HeightPx);
+                double extent = 0.5 * Math.Max(widthPx, heightPx);
                 double radius = Clamp(extent, minRadius, maxRadius);
                 double thickness = Math.Max(radius * 0.28, maxDim * 0.0018 * densityScale);
                 thickness = Math.Min(thickness, radius * 0.6);

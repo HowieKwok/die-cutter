@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -141,6 +142,109 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
     }
 
     /// <summary>
+    /// 按数组类型和长度复用工作缓冲，降低每轮特征计算反复分配大数组带来的 GC 压力。
+    /// Rent 返回的数组内容未清零，调用方需按需覆盖或 Clear；计算结束后用 Return 归还。
+    /// </summary>
+    internal static class WorkPool<T>
+    {
+        private static readonly object Sync = new object();
+        private static readonly Dictionary<int, Stack<T[]>> Buckets = new Dictionary<int, Stack<T[]>>();
+        private static long cachedBytes;
+        private const long MaxCachedBytes = 16L * 1024 * 1024;
+
+        public static T[] Rent(int length)
+        {
+            if (length <= 0) return new T[0];
+            lock (Sync)
+            {
+                Stack<T[]> stack;
+                if (Buckets.TryGetValue(length, out stack) && stack.Count > 0)
+                {
+                    T[] buffer = stack.Pop();
+                    cachedBytes -= ByteSize(buffer);
+                    return buffer;
+                }
+            }
+            return new T[length];
+        }
+
+        public static void Return(T[] buffer)
+        {
+            if (buffer == null || buffer.Length == 0) return;
+            long bytes = ByteSize(buffer);
+            if (bytes > MaxCachedBytes) return;
+            lock (Sync)
+            {
+                if (cachedBytes + bytes > MaxCachedBytes) return;
+                Stack<T[]> stack;
+                if (!Buckets.TryGetValue(buffer.Length, out stack))
+                {
+                    stack = new Stack<T[]>();
+                    Buckets[buffer.Length] = stack;
+                }
+                stack.Push(buffer);
+                cachedBytes += bytes;
+            }
+        }
+
+        private static long ByteSize(T[] buffer)
+        {
+            int elementSize = 1;
+            Type t = typeof(T);
+            if (t == typeof(float) || t == typeof(int) || t == typeof(uint)) elementSize = 4;
+            else if (t == typeof(double)) elementSize = 8;
+            return (long)buffer.Length * elementSize;
+        }
+    }
+
+    /// <summary>
+    /// 并行执行策略：首次并行前读取设备逻辑核数，预留至少 1 个逻辑核给 UI/相机/通信线程，
+    /// 并行度封顶 8 且随工作量缩放；单核或小任务自动退回串行。
+    /// </summary>
+    internal static class ParallelWork
+    {
+        /// <summary>并行度上限，避免多核设备上过度调度。</summary>
+        public const int MaxDegreeCap = 8;
+        /// <summary>设备允许的最大并行度（逻辑核数 - 1，上限 8，最少 1）。</summary>
+        public static readonly int MaxDegree = DetectMaxDegree();
+
+        private static int DetectMaxDegree()
+        {
+            int logical = Environment.ProcessorCount;
+            if (logical <= 1) return 1;
+            return Math.Max(1, Math.Min(MaxDegreeCap, logical - 1));
+        }
+
+        /// <summary>按工作项数与每线程最小工作量计算并行度，返回 1 表示串行。</summary>
+        public static int ResolveDegree(int workItems, int minItemsPerThread)
+        {
+            if (MaxDegree <= 1 || workItems <= 1) return 1;
+            int perThread = minItemsPerThread < 1 ? 1 : minItemsPerThread;
+            int byWork = workItems / perThread;
+            if (byWork < 1) byWork = 1;
+            return Math.Min(MaxDegree, Math.Min(workItems, byWork));
+        }
+
+        /// <summary>执行 0..count-1 循环体：并行度足够时并行，否则串行，避免小任务付调度开销。</summary>
+        public static void Run(int count, int minItemsPerThread, CancellationToken token, Action<int> body)
+        {
+            RunByWork(count, count, minItemsPerThread, token, body);
+        }
+
+        /// <summary>迭代次数与并行度工作量分离（如按行遍历网格但按总格数决定并行度）。</summary>
+        public static void RunByWork(int count, int workItems, int minItemsPerThread, CancellationToken token, Action<int> body)
+        {
+            int degree = ResolveDegree(workItems, minItemsPerThread);
+            if (degree <= 1)
+            {
+                for (int i = 0; i < count; i++) body(i);
+                return;
+            }
+            Parallel.For(0, count, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = degree }, body);
+        }
+    }
+
+    /// <summary>
     /// 原图模式局部统计特征增强管线：
     /// 1. 缺陷保真降采样：块均值 + 块内正负最大偏差 + 单位尺度；
     /// 2. 稳健照明锚点 + 归一化局部背景，前景/缺陷不参与背景和阈值统计；
@@ -228,7 +332,8 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             int invalidCount = 0;
             if (sourceFloats != null)
             {
-                sourceInvalid = new bool[pixelCount];
+                sourceInvalid = WorkPool<bool>.Rent(pixelCount);
+                Array.Clear(sourceInvalid, 0, pixelCount);
                 bool hasSourceMasks = localMasks != null && localMasks.Count > 0;
                 for (int r = 0; r < height; r++)
                 {
@@ -247,54 +352,72 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 }
             }
             if (invalidCount >= pixelCount)
+            {
+                if (sourceInvalid != null) WorkPool<bool>.Return(sourceInvalid);
                 return CreateEmptyResult(workWidth, workHeight, invalidCount);
-
-            float[] mean;
-            float[] posDev;
-            float[] negDev;
-            bool[] valid;
-            IList<RoiRect> workMasks = localMasks;
-            if (workWidth != width || workHeight != height)
-            {
-                DownsampleExtrema(sourceBytes, sourceFloats, sourceInvalid, localMasks,
-                    width, height, workWidth, workHeight,
-                    out mean, out posDev, out negDev, out valid, cancellationToken);
-                workMasks = ScaleMasks(localMasks, width, height, workWidth, workHeight);
             }
-            else
+
+            int workCount = workWidth * workHeight;
+            float[] mean = WorkPool<float>.Rent(workCount);
+            float[] posDev = WorkPool<float>.Rent(workCount);
+            float[] negDev = WorkPool<float>.Rent(workCount);
+            bool[] valid = WorkPool<bool>.Rent(workCount);
+            IList<RoiRect> workMasks = localMasks;
+            try
             {
-                mean = new float[workWidth * workHeight];
-                posDev = new float[workWidth * workHeight];
-                negDev = new float[workWidth * workHeight];
-                valid = new bool[workWidth * workHeight];
-                for (int i = 0; i < mean.Length; i++)
+                if (workWidth != width || workHeight != height)
                 {
-                    if (sourceBytes != null)
+                    DownsampleExtrema(sourceBytes, sourceFloats, sourceInvalid, localMasks,
+                        width, height, workWidth, workHeight,
+                        mean, posDev, negDev, valid, cancellationToken);
+                    workMasks = ScaleMasks(localMasks, width, height, workWidth, workHeight);
+                }
+                else
+                {
+                    Array.Clear(posDev, 0, workCount);
+                    Array.Clear(negDev, 0, workCount);
+                    for (int i = 0; i < workCount; i++)
                     {
-                        mean[i] = sourceBytes[i];
-                        valid[i] = true;
-                    }
-                    else if (sourceInvalid != null && sourceInvalid[i])
-                    {
-                        mean[i] = 0f;
-                        valid[i] = false;
-                    }
-                    else
-                    {
-                        mean[i] = sourceFloats[i];
-                        valid[i] = true;
+                        if (sourceBytes != null)
+                        {
+                            mean[i] = sourceBytes[i];
+                            valid[i] = true;
+                        }
+                        else if (sourceInvalid != null && sourceInvalid[i])
+                        {
+                            mean[i] = 0f;
+                            valid[i] = false;
+                        }
+                        else
+                        {
+                            mean[i] = sourceFloats[i];
+                            valid[i] = true;
+                        }
                     }
                 }
+                if (sourceInvalid != null)
+                {
+                    WorkPool<bool>.Return(sourceInvalid);
+                    sourceInvalid = null;
+                }
+                bool isByte = sourceBytes != null;
+                double unitScale = 1.0;
+                double displayLow = 0.0;
+                double displayHigh = 255.0;
+                if (!isByte)
+                    ComputeUnitScaleAndDisplayRange(mean, valid, workMasks, workWidth, out unitScale, out displayLow, out displayHigh);
+                return AnalyzeLocal(mean, posDev, negDev, valid, workMasks,
+                    workWidth, workHeight, width, height, isByte, unitScale, displayLow, displayHigh,
+                    invalidCount, cancellationToken);
             }
-            bool isByte = sourceBytes != null;
-            double unitScale = 1.0;
-            double displayLow = 0.0;
-            double displayHigh = 255.0;
-            if (!isByte)
-                ComputeUnitScaleAndDisplayRange(mean, valid, workMasks, workWidth, out unitScale, out displayLow, out displayHigh);
-            return AnalyzeLocal(mean, posDev, negDev, valid, workMasks,
-                workWidth, workHeight, width, height, isByte, unitScale, displayLow, displayHigh,
-                invalidCount, cancellationToken);
+            finally
+            {
+                if (sourceInvalid != null) WorkPool<bool>.Return(sourceInvalid);
+                WorkPool<float>.Return(mean);
+                WorkPool<float>.Return(posDev);
+                WorkPool<float>.Return(negDev);
+                WorkPool<bool>.Return(valid);
+            }
         }
 
         private static GrayFeatureResult CreateEmptyResult(int width, int height, int invalidCount)
@@ -335,17 +458,11 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
         /// </summary>
         private static void DownsampleExtrema(byte[] srcBytes, float[] srcFloats, bool[] srcInvalid,
             IList<RoiRect> localMasks, int srcWidth, int srcHeight, int workWidth, int workHeight,
-            out float[] outMean, out float[] outPosDev, out float[] outNegDev, out bool[] outValid,
+            float[] mean, float[] posDev, float[] negDev, bool[] valid,
             CancellationToken cancellationToken)
         {
-            int workCount = workWidth * workHeight;
-            float[] mean = new float[workCount];
-            float[] posDev = new float[workCount];
-            float[] negDev = new float[workCount];
-            bool[] valid = new bool[workCount];
             bool hasMasks = localMasks != null && localMasks.Count > 0;
-            ParallelOptions options = new ParallelOptions { CancellationToken = cancellationToken };
-            Parallel.For(0, workHeight, options, wy =>
+            ParallelWork.Run(workHeight, 8, cancellationToken, wy =>
             {
                 int rStart = wy * srcHeight / workHeight;
                 int rEnd = (wy + 1) * srcHeight / workHeight;
@@ -408,10 +525,6 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     valid[outIdx] = true;
                 }
             });
-            outMean = mean;
-            outPosDev = posDev;
-            outNegDev = negDev;
-            outValid = valid;
         }
 
         /// <summary>把 ROI 原分辨率屏蔽矩形按降采样块边界映射到工作分辨率（块与屏蔽区有交集即标记）。</summary>
@@ -551,59 +664,75 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 return CreateEmptyResult(width, height, invalidCount);
             }
 
+            float[] anchor = WorkPool<float>.Rent(pixelCount);
+            float[] filtered = WorkPool<float>.Rent(pixelCount);
+            float[] temp = WorkPool<float>.Rent(pixelCount);
+            float[] box3 = WorkPool<float>.Rent(pixelCount);
+            float[] sampleA = WorkPool<float>.Rent(pixelCount);
+            float[] sampleB = WorkPool<float>.Rent(pixelCount);
+            float[] sampleC = WorkPool<float>.Rent(pixelCount);
+            float[] sampleD = WorkPool<float>.Rent(pixelCount);
+            bool[] background = WorkPool<bool>.Rent(pixelCount);
+            bool[] refined = WorkPool<bool>.Rent(pixelCount);
+            float[] backgroundField = WorkPool<float>.Rent(pixelCount);
+            int integralSize = (width + 1) * (height + 1);
+            double[] integralWeight = WorkPool<double>.Rent(integralSize);
+            double[] integralSum = WorkPool<double>.Rent(integralSize);
+            float[] sobelMag = WorkPool<float>.Rent(pixelCount);
+            try
+            {
             // 稳健照明锚点（只用有效未屏蔽像素）
-            float[] anchor = new float[pixelCount];
             FitIlluminationAnchor(mean, outputValid, width, height, unitScale, anchor, cancellationToken);
 
             // 滤波/梯度/显示用图：屏蔽与无效像素以照明锚点填充，避免掩膜/无效边界制造假边缘和污染邻域
-            float[] filtered = new float[pixelCount];
             for (int i = 0; i < pixelCount; i++)
                 filtered[i] = outputValid[i] ? mean[i] : anchor[i];
 
-            float[] temp = new float[pixelCount];
-            float[] box3 = new float[pixelCount];
             BoxBlurHorizontal(filtered, temp, width, height, 3, cancellationToken);
             BoxBlurVertical(temp, box3, width, height, 3, cancellationToken);
 
-            // 全局稳健噪声初值：高通残差的 MAD 尺度（只统计有效像素，不额外保留高通全图缓冲）
-            float[] sampleA = new float[pixelCount];
-            float[] sampleB = new float[pixelCount];
+            // 全局稳健噪声初值（高通残差）与背景初始权重（相对照明锚点残差）共用同一批有效像素样本；
+            // 两路中位数与 MAD 选择相互独立，分别并行执行以缩短串行选择等待。
             int sampleCount = 0;
             for (int i = 0; i < pixelCount; i++)
-                if (outputValid[i]) sampleA[sampleCount++] = filtered[i] - box3[i];
+            {
+                if (!outputValid[i]) continue;
+                sampleA[sampleCount] = filtered[i] - box3[i];
+                sampleC[sampleCount] = mean[i] - anchor[i];
+                sampleCount++;
+            }
             double sigma0 = sigmaFloor;
+            double anchorScale = sigmaFloor;
             if (sampleCount > 0)
             {
                 int k = (sampleCount - 1) / 2;
-                float medianH = QuickSelect(sampleA, sampleCount, k);
-                for (int i = 0; i < sampleCount; i++) sampleB[i] = Math.Abs(sampleA[i] - medianH);
-                float madH = QuickSelect(sampleB, sampleCount, k);
-                sigma0 = Math.Max(1.4826 * madH, sigmaFloor);
-            }
-
-            // 背景初始权重：相对照明锚点的稳健阈值
-            int anchorSampleCount = 0;
-            for (int i = 0; i < pixelCount; i++)
-                if (outputValid[i]) sampleA[anchorSampleCount++] = mean[i] - anchor[i];
-            double anchorScale = sigma0;
-            if (anchorSampleCount > 0)
-            {
-                int k = (anchorSampleCount - 1) / 2;
-                float median = QuickSelect(sampleA, anchorSampleCount, k);
-                for (int i = 0; i < anchorSampleCount; i++) sampleB[i] = Math.Abs(sampleA[i] - median);
-                float mad = QuickSelect(sampleB, anchorSampleCount, k);
-                anchorScale = Math.Max(1.4826 * mad, sigma0);
+                float[] medianPair = new float[2];
+                ParallelWork.Run(2, 1, cancellationToken, idx =>
+                {
+                    medianPair[idx] = SelectKth(idx == 0 ? sampleA : sampleC, sampleCount, k);
+                });
+                float medianH = medianPair[0];
+                float anchorMedian = medianPair[1];
+                for (int i = 0; i < sampleCount; i++)
+                {
+                    sampleB[i] = Math.Abs(sampleA[i] - medianH);
+                    sampleD[i] = Math.Abs(sampleC[i] - anchorMedian);
+                }
+                float[] madPair = new float[2];
+                ParallelWork.Run(2, 1, cancellationToken, idx =>
+                {
+                    madPair[idx] = SelectKth(idx == 0 ? sampleB : sampleD, sampleCount, k);
+                });
+                sigma0 = Math.Max(1.4826 * madPair[0], sigmaFloor);
+                anchorScale = Math.Max(1.4826 * madPair[1], sigma0);
             }
             double bgThreshold = Math.Max(NoiseDeadbandFactor * anchorScale, minDeadband);
-            bool[] background = new bool[pixelCount];
             int bgCount = 0;
             for (int i = 0; i < pixelCount; i++)
             {
-                if (outputValid[i] && Math.Abs(mean[i] - anchor[i]) <= bgThreshold)
-                {
-                    background[i] = true;
-                    bgCount++;
-                }
+                bool isBackground = outputValid[i] && Math.Abs(mean[i] - anchor[i]) <= bgThreshold;
+                background[i] = isBackground;
+                if (isBackground) bgCount++;
             }
             if (bgCount < Math.Max(1, validCount / 4))
             {
@@ -617,33 +746,29 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             // 归一化局部背景；源像素半径换算到工作坐标，纯扩大 ROI 不改变物理支撑范围
             int radiusX = Math.Max(2, (int)Math.Round(BackgroundSourceRadius * width / Math.Max(1, sourceWidth)));
             int radiusY = Math.Max(2, (int)Math.Round(BackgroundSourceRadius * height / Math.Max(1, sourceHeight)));
-            float[] backgroundField = new float[pixelCount];
-            double[] integralWeight = new double[(width + 1) * (height + 1)];
-            double[] integralSum = new double[(width + 1) * (height + 1)];
             for (int iter = 0; iter < 2; iter++)
             {
                 WeightedBoxBlur(filtered, background, outputValid, width, height, radiusX, radiusY,
                     anchor, backgroundField, integralWeight, integralSum, cancellationToken);
-                bool[] refined = new bool[pixelCount];
                 int refinedCount = 0;
                 for (int i = 0; i < pixelCount; i++)
                 {
-                    if (outputValid[i] && Math.Abs(mean[i] - backgroundField[i]) <= bgThreshold)
-                    {
-                        refined[i] = true;
-                        refinedCount++;
-                    }
+                    bool keep = outputValid[i] && Math.Abs(mean[i] - backgroundField[i]) <= bgThreshold;
+                    refined[i] = keep;
+                    if (keep) refinedCount++;
                 }
                 if (refinedCount >= Math.Max(4, validCount / 8))
                 {
+                    bool[] swap = background;
                     background = refined;
+                    refined = swap;
                 }
             }
             WeightedBoxBlur(filtered, background, outputValid, width, height, radiusX, radiusY,
                 anchor, backgroundField, integralWeight, integralSum, cancellationToken);
 
             // 预计算 Sobel 幅值（节点门限和像素融合共用；基于锚点填充图避免屏蔽/无效边界假边缘）
-            float[] sobelMag = ComputeSobelMagnitude(filtered, width, height, cancellationToken);
+            ComputeSobelMagnitude(filtered, sobelMag, width, height, cancellationToken);
 
             GrayLocalField localField = BuildLocalField(mean, posDev, negDev, backgroundField,
                 outputValid, background, sobelMag, width, height, unitScale, sigmaFloor,
@@ -678,7 +803,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             float[] feature = new float[pixelCount];
             float[] heightMap = new float[pixelCount];
             double softScale = SoftSaturationSigmaFactor;
-            for (int r = 0; r < height; r++)
+            ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
                 int rowOffset = r * width;
@@ -728,7 +853,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     heightMap[idx] = (float)bestZ;
                     feature[idx] = (float)bestRaw;
                 }
-            }
+            });
 
             return new GrayFeatureResult
             {
@@ -745,6 +870,24 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 NoiseSigma = localField.SigmaMedian,
                 InvalidPixelCount = invalidCount
             };
+            }
+            finally
+            {
+                WorkPool<float>.Return(anchor);
+                WorkPool<float>.Return(filtered);
+                WorkPool<float>.Return(temp);
+                WorkPool<float>.Return(box3);
+                WorkPool<float>.Return(sampleA);
+                WorkPool<float>.Return(sampleB);
+                WorkPool<float>.Return(sampleC);
+                WorkPool<float>.Return(sampleD);
+                WorkPool<bool>.Return(background);
+                WorkPool<bool>.Return(refined);
+                WorkPool<float>.Return(backgroundField);
+                WorkPool<double>.Return(integralWeight);
+                WorkPool<double>.Return(integralSum);
+                WorkPool<float>.Return(sobelMag);
+            }
         }
 
         private static void ConsiderChannel(double signedExcess, double sigma, double sigmaFloor, double softScale,
@@ -780,97 +923,107 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             }
             int stride = Math.Max(1, (validCount + 4095) / 4096);
             int maxSamples = Math.Min(validCount, (validCount + stride - 1) / stride) + 1;
-            double[] su = new double[maxSamples];
-            double[] sv = new double[maxSamples];
-            double[] sg = new double[maxSamples];
-            int sampleCount = 0;
-            int validIndex = 0;
-            for (int i = 0; i < total && sampleCount < maxSamples; i++)
+            double[] su = WorkPool<double>.Rent(maxSamples);
+            double[] sv = WorkPool<double>.Rent(maxSamples);
+            double[] sg = WorkPool<double>.Rent(maxSamples);
+            double[] weights = WorkPool<double>.Rent(maxSamples);
+            double[] absResiduals = WorkPool<double>.Rent(maxSamples);
+            try
             {
-                if (!valid[i]) continue;
-                if (validIndex % stride == 0)
+                int sampleCount = 0;
+                int validIndex = 0;
+                for (int i = 0; i < total && sampleCount < maxSamples; i++)
                 {
-                    int r = i / width;
-                    int c = i - r * width;
-                    su[sampleCount] = width > 1 ? (c + 0.5) * 2.0 / width - 1.0 : 0;
-                    sv[sampleCount] = height > 1 ? (r + 0.5) * 2.0 / height - 1.0 : 0;
-                    sg[sampleCount] = mean[i];
-                    sampleCount++;
-                }
-                validIndex++;
-            }
-            if (sampleCount <= 0)
-            {
-                // 极端情况下退回有效像素中位值常数平面
-                double sum = 0;
-                int cnt = 0;
-                for (int i = 0; i < total; i++)
-                    if (valid[i]) { sum += mean[i]; cnt++; }
-                float median = cnt > 0 ? (float)(sum / cnt) : 0f;
-                for (int i = 0; i < total; i++) anchor[i] = median;
-                return;
-            }
-            double[] coeff = new double[6];
-            double[] weights = new double[sampleCount];
-            for (int i = 0; i < sampleCount; i++) weights[i] = 1.0;
-            bool solved = false;
-            double scaleFloor = Math.Max(0.25 * unitScale, double.Epsilon);
-            for (int iter = 0; iter < 3; iter++)
-            {
-                if (!SolveQuadraticSurface(su, sv, sg, weights, sampleCount, coeff))
-                {
-                    solved = false;
-                    break;
-                }
-                solved = true;
-                double[] absResiduals = new double[sampleCount];
-                for (int i = 0; i < sampleCount; i++)
-                {
-                    double pred = EvaluateQuadratic(coeff, su[i], sv[i]);
-                    absResiduals[i] = Math.Abs(sg[i] - pred);
-                }
-                Array.Sort(absResiduals);
-                double medianAbs = absResiduals[(sampleCount - 1) / 2];
-                double tukeyScale = Math.Max(1.4826 * medianAbs, scaleFloor);
-                double cutoff = 4.685 * tukeyScale;
-                int positiveWeights = 0;
-                for (int i = 0; i < sampleCount; i++)
-                {
-                    double pred = EvaluateQuadratic(coeff, su[i], sv[i]);
-                    double r = Math.Abs(sg[i] - pred);
-                    if (r >= cutoff)
+                    if (!valid[i]) continue;
+                    if (validIndex % stride == 0)
                     {
-                        weights[i] = 0;
+                        int r = i / width;
+                        int c = i - r * width;
+                        su[sampleCount] = width > 1 ? (c + 0.5) * 2.0 / width - 1.0 : 0;
+                        sv[sampleCount] = height > 1 ? (r + 0.5) * 2.0 / height - 1.0 : 0;
+                        sg[sampleCount] = mean[i];
+                        sampleCount++;
                     }
-                    else
-                    {
-                        double t = r / cutoff;
-                        double w = (1 - t * t) * (1 - t * t);
-                        weights[i] = w;
-                        if (w > 1e-12) positiveWeights++;
-                    }
+                    validIndex++;
                 }
-                if (positiveWeights < 6) break;
-            }
-            if (!solved)
-            {
-                double[] vals = new double[sampleCount];
-                Array.Copy(sg, vals, sampleCount);
-                Array.Sort(vals);
-                double median = vals[(sampleCount - 1) / 2];
-                coeff[0] = median;
-                for (int i = 1; i < 6; i++) coeff[i] = 0;
-            }
-            for (int r = 0; r < height; r++)
-            {
-                if ((r & 31) == 0) cancellationToken.ThrowIfCancellationRequested();
-                double v = height > 1 ? (r + 0.5) * 2.0 / height - 1.0 : 0;
-                int rowOffset = r * width;
-                for (int c = 0; c < width; c++)
+                if (sampleCount <= 0)
                 {
-                    double u = width > 1 ? (c + 0.5) * 2.0 / width - 1.0 : 0;
-                    anchor[rowOffset + c] = (float)EvaluateQuadratic(coeff, u, v);
+                    // 极端情况下退回有效像素中位值常数平面
+                    double sum = 0;
+                    int cnt = 0;
+                    for (int i = 0; i < total; i++)
+                        if (valid[i]) { sum += mean[i]; cnt++; }
+                    float median = cnt > 0 ? (float)(sum / cnt) : 0f;
+                    for (int i = 0; i < total; i++) anchor[i] = median;
+                    return;
                 }
+                double[] coeff = new double[6];
+                for (int i = 0; i < sampleCount; i++) weights[i] = 1.0;
+                bool solved = false;
+                double scaleFloor = Math.Max(0.25 * unitScale, double.Epsilon);
+                for (int iter = 0; iter < 3; iter++)
+                {
+                    if (!SolveQuadraticSurface(su, sv, sg, weights, sampleCount, coeff))
+                    {
+                        solved = false;
+                        break;
+                    }
+                    solved = true;
+                    for (int i = 0; i < sampleCount; i++)
+                    {
+                        double pred = EvaluateQuadratic(coeff, su[i], sv[i]);
+                        absResiduals[i] = Math.Abs(sg[i] - pred);
+                    }
+                    Array.Sort(absResiduals, 0, sampleCount);
+                    double medianAbs = absResiduals[(sampleCount - 1) / 2];
+                    double tukeyScale = Math.Max(1.4826 * medianAbs, scaleFloor);
+                    double cutoff = 4.685 * tukeyScale;
+                    int positiveWeights = 0;
+                    for (int i = 0; i < sampleCount; i++)
+                    {
+                        double pred = EvaluateQuadratic(coeff, su[i], sv[i]);
+                        double r = Math.Abs(sg[i] - pred);
+                        if (r >= cutoff)
+                        {
+                            weights[i] = 0;
+                        }
+                        else
+                        {
+                            double t = r / cutoff;
+                            double w = (1 - t * t) * (1 - t * t);
+                            weights[i] = w;
+                            if (w > 1e-12) positiveWeights++;
+                        }
+                    }
+                    if (positiveWeights < 6) break;
+                }
+                if (!solved)
+                {
+                    Array.Copy(sg, absResiduals, sampleCount);
+                    Array.Sort(absResiduals, 0, sampleCount);
+                    double median = absResiduals[(sampleCount - 1) / 2];
+                    coeff[0] = median;
+                    for (int i = 1; i < 6; i++) coeff[i] = 0;
+                }
+                ParallelWork.Run(height, 8, cancellationToken, r =>
+                {
+                    if ((r & 31) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    double v = height > 1 ? (r + 0.5) * 2.0 / height - 1.0 : 0;
+                    int rowOffset = r * width;
+                    for (int c = 0; c < width; c++)
+                    {
+                        double u = width > 1 ? (c + 0.5) * 2.0 / width - 1.0 : 0;
+                        anchor[rowOffset + c] = (float)EvaluateQuadratic(coeff, u, v);
+                    }
+                });
+            }
+            finally
+            {
+                WorkPool<double>.Return(su);
+                WorkPool<double>.Return(sv);
+                WorkPool<double>.Return(sg);
+                WorkPool<double>.Return(weights);
+                WorkPool<double>.Return(absResiduals);
             }
         }
 
@@ -983,7 +1136,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 }
             }
             int fullArea = (2 * radiusX + 1) * (2 * radiusY + 1);
-            for (int r = 0; r < height; r++)
+            ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
                 int r0 = Math.Max(0, r - radiusY);
@@ -1018,14 +1171,13 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     double alpha = edgeAlpha * bgAlpha;
                     output[idx] = (float)(anchor[idx] + alpha * (localBg - anchor[idx]));
                 }
-            }
+            });
         }
 
-        private static float[] ComputeSobelMagnitude(float[] gray, int width, int height,
+        private static void ComputeSobelMagnitude(float[] gray, float[] mag, int width, int height,
             CancellationToken cancellationToken)
         {
-            float[] mag = new float[width * height];
-            for (int r = 0; r < height; r++)
+            ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
                 int rowOffset = r * width;
@@ -1041,8 +1193,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                         - (gray[r0 * width + c0] + 2 * gray[r0 * width + c] + gray[r0 * width + c2]);
                     mag[rowOffset + c] = (float)Math.Sqrt(gx * gx + gy * gy);
                 }
-            }
-            return mag;
+            });
         }
 
         private static GrayLocalField BuildLocalField(float[] mean, float[] posDev, float[] negDev,
@@ -1060,8 +1211,6 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             double[] envPosArr = new double[nodeCount];
             double[] envNegArr = new double[nodeCount];
             bool[] nodeValid = new bool[nodeCount];
-            int[] hist = new int[LocalHistogramBins];
-            int[] histSmooth = new int[LocalHistogramBins];
             int pixelCount = width * height;
             int bgTotal = 0;
             for (int i = 0; i < pixelCount; i++)
@@ -1082,15 +1231,19 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             int maxColSpan = Math.Min(width, ((width + nodesX - 1) / nodesX) * 2 + 2);
             int maxRowSpan = Math.Min(height, ((height + nodesY - 1) / nodesY) * 2 + 2);
             int maxSupport = Math.Max(1, Math.Min(pixelCount, maxColSpan * maxRowSpan));
-            float[] edgeBuf = new float[maxSupport];
-            float[] envPosBuf = new float[maxSupport];
-            float[] envNegBuf = new float[maxSupport];
-            float[] subA = new float[MaxNodeSubSamples];
-            float[] subB = new float[MaxNodeSubSamples];
-
-            for (int ny = 0; ny < nodesY; ny++)
+            ParallelWork.Run(nodesY, 1, cancellationToken, ny =>
             {
                 if ((ny & 3) == 0) cancellationToken.ThrowIfCancellationRequested();
+                float[] nodeBufA = WorkPool<float>.Rent(maxSupport);
+                float[] edgeBuf = WorkPool<float>.Rent(maxSupport);
+                float[] envPosBuf = WorkPool<float>.Rent(maxSupport);
+                float[] envNegBuf = WorkPool<float>.Rent(maxSupport);
+                float[] subA = WorkPool<float>.Rent(MaxNodeSubSamples);
+                float[] subB = WorkPool<float>.Rent(MaxNodeSubSamples);
+                int[] hist = WorkPool<int>.Rent(LocalHistogramBins);
+                int[] histSmooth = WorkPool<int>.Rent(LocalHistogramBins);
+                try
+                {
                 double centerRow = (ny + 0.5) * strideY;
                 int r0 = ClampInt((int)Math.Floor(centerRow - strideY), 0, height - 1);
                 int r1 = ClampInt((int)Math.Floor(centerRow + strideY), 0, height - 1);
@@ -1110,7 +1263,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                         {
                             int idx = rowOffset + c;
                             if (!background[idx]) continue;
-                            bufferA[count] = mean[idx] - backgroundField[idx];
+                            nodeBufA[count] = mean[idx] - backgroundField[idx];
                             envPosBuf[count] = posDev[idx];
                             envNegBuf[count] = negDev[idx];
                             count++;
@@ -1122,11 +1275,11 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     int subStep = Math.Max(1, count / MaxNodeSubSamples);
                     int subCount = 0;
                     for (int i = 0; i < count && subCount < MaxNodeSubSamples; i += subStep)
-                        subA[subCount++] = bufferA[i];
+                        subA[subCount++] = nodeBufA[i];
                     int midSample = (subCount - 1) / 2;
-                    float medianResidual = QuickSelect(subA, subCount, midSample);
+                    float medianResidual = SelectKth(subA, subCount, midSample);
                     for (int i = 0; i < subCount; i++) subB[i] = Math.Abs(subA[i] - medianResidual);
-                    float madResidual = QuickSelect(subB, subCount, midSample);
+                    float madResidual = SelectKth(subB, subCount, midSample);
                     double sigma = Math.Max(1.4826 * madResidual, sigmaFloor);
 
                     // 2) 局部残差死区：零中心误差直方图峰谷 + 噪声上下限钳制
@@ -1135,7 +1288,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     Array.Clear(hist, 0, hist.Length);
                     for (int i = 0; i < count; i++)
                     {
-                        double e = bufferA[i];
+                        double e = nodeBufA[i];
                         int bin = (int)Math.Round(e / binStep) + LocalHistogramCenter;
                         if (bin < 0) bin = 0; else if (bin >= LocalHistogramBins) bin = LocalHistogramBins - 1;
                         hist[bin]++;
@@ -1233,7 +1386,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                         for (int i = 0; i < edgeCount && edgeSubCount < MaxNodeSubSamples; i += edgeSubStep)
                             subA[edgeSubCount++] = edgeBuf[i];
                         for (int i = 0; i < edgeSubCount; i++) subB[i] = Math.Abs(subA[i] - (float)medianEdge);
-                        float madEdge = QuickSelect(subB, edgeSubCount, (edgeSubCount - 1) / 2);
+                        float madEdge = SelectKth(subB, edgeSubCount, (edgeSubCount - 1) / 2);
                         double sigmaMadEdge = 1.4826 * madEdge;
                         double sigmaEdge = Math.Max(sigmaMadEdge, Math.Sqrt(24.0) * sigma);
                         if (sigmaEdge <= 0) sigmaEdge = sigmaFloor;
@@ -1268,11 +1421,11 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                         subA[envSubCount++] = envPosBuf[i];
                     int envIndex = Math.Min(envSubCount - 1, Math.Max(0,
                         (int)Math.Ceiling(envSubCount * EnvelopeQuantile) - 1));
-                    float envPos = QuickSelect(subA, envSubCount, envIndex);
+                    float envPos = SelectKth(subA, envSubCount, envIndex);
                     envSubCount = 0;
                     for (int i = 0; i < count && envSubCount < MaxNodeSubSamples; i += envSubStep)
                         subA[envSubCount++] = envNegBuf[i];
-                    float envNeg = QuickSelect(subA, envSubCount, envIndex);
+                    float envNeg = SelectKth(subA, envSubCount, envIndex);
 
                     int nodeIndex = ny * nodesX + nx;
                     sigmaArr[nodeIndex] = sigma;
@@ -1283,7 +1436,19 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     envNegArr[nodeIndex] = envNeg;
                     nodeValid[nodeIndex] = true;
                 }
-            }
+                }
+                finally
+                {
+                    WorkPool<float>.Return(nodeBufA);
+                    WorkPool<float>.Return(edgeBuf);
+                    WorkPool<float>.Return(envPosBuf);
+                    WorkPool<float>.Return(envNegBuf);
+                    WorkPool<float>.Return(subA);
+                    WorkPool<float>.Return(subB);
+                    WorkPool<int>.Return(hist);
+                    WorkPool<int>.Return(histSmooth);
+                }
+            });
 
             // 无效节点填补：没有有效节点时用全局稳健回退值；否则逐层由邻近有效节点平均
             int validNodes = 0;
@@ -1297,9 +1462,9 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     int c = 0;
                     for (int i = 0; i < pixelCount; i++)
                         if (background[i]) bufferA[c++] = mean[i] - backgroundField[i];
-                    float medianRes = QuickSelect(bufferA, bgTotal, midGlobal);
+                    float medianRes = SelectKth(bufferA, bgTotal, midGlobal);
                     for (int i = 0; i < bgTotal; i++) bufferB[i] = Math.Abs(bufferA[i] - medianRes);
-                    float madRes = QuickSelect(bufferB, bgTotal, midGlobal);
+                    float madRes = SelectKth(bufferB, bgTotal, midGlobal);
                     fallbackSigma = Math.Max(1.4826 * madRes, sigmaFloor);
                     double upperCapGlobal = Math.Max(minDeadband, LocalUpperSigmaFactor * fallbackSigma);
                     fallbackLow = Clamp(Math.Max(NoiseDeadbandFactor * fallbackSigma, minDeadband),
@@ -1309,9 +1474,9 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     c = 0;
                     for (int i = 0; i < pixelCount; i++)
                         if (background[i]) bufferA[c++] = sobelMag[i];
-                    float medianEdgeGlobal = QuickSelect(bufferA, bgTotal, midGlobal);
+                    float medianEdgeGlobal = SelectKth(bufferA, bgTotal, midGlobal);
                     for (int i = 0; i < bgTotal; i++) bufferB[i] = Math.Abs(bufferA[i] - medianEdgeGlobal);
-                    float madEdgeGlobal = QuickSelect(bufferB, bgTotal, midGlobal);
+                    float madEdgeGlobal = SelectKth(bufferB, bgTotal, midGlobal);
                     double sigmaEdgeGlobal = Math.Max(1.4826 * madEdgeGlobal, Math.Sqrt(24.0) * fallbackSigma);
                     if (sigmaEdgeGlobal <= 0) sigmaEdgeGlobal = sigmaFloor;
                     fallbackGate = Math.Max(minEdgeGate, medianEdgeGlobal + NoiseDeadbandFactor * sigmaEdgeGlobal);
@@ -1321,11 +1486,11 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     c = 0;
                     for (int i = 0; i < pixelCount; i++)
                         if (background[i]) bufferA[c++] = posDev[i];
-                    fallbackEnvPos = QuickSelect(bufferA, bgTotal, envGlobalIndex);
+                    fallbackEnvPos = SelectKth(bufferA, bgTotal, envGlobalIndex);
                     c = 0;
                     for (int i = 0; i < pixelCount; i++)
                         if (background[i]) bufferA[c++] = negDev[i];
-                    fallbackEnvNeg = QuickSelect(bufferA, bgTotal, envGlobalIndex);
+                    fallbackEnvNeg = SelectKth(bufferA, bgTotal, envGlobalIndex);
                 }
             }
             if (validNodes == 0)
@@ -1531,12 +1696,15 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             }
         }
 
-        /// <summary>原地 quickselect：返回数组 [0,n) 中第 k 小元素值，数组顺序会被改变。</summary>
-        private static float QuickSelect(float[] values, int n, int k)
+        /// <summary>
+        /// 原地 quickselect：返回数组 [0,n) 中第 k 小元素值，数组顺序会被改变。
+        /// 全局中位数由 AnalyzeLocal 在独立缓冲上并行调用；小样本节点计算在线程内串行调用。
+        /// </summary>
+        private static float SelectKth(float[] values, int n, int k)
         {
             if (n <= 0) return 0f;
             if (k < 0) k = 0;
-            if (k >= n) k = n - 1;
+            else if (k >= n) k = n - 1;
             int left = 0;
             int right = n - 1;
             while (left < right)
@@ -1567,7 +1735,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
         private static void SmoothGaussian3x3(byte[] byteGray, float[] floatGray, bool[] invalid,
             float[] dst, int width, int height, CancellationToken cancellationToken)
         {
-            for (int r = 0; r < height; r++)
+            ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
                 int rowOffset = r * width;
@@ -1602,14 +1770,14 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     }
                     dst[idx] = weightSum > 0 ? (float)(sum / weightSum) : 0f;
                 }
-            }
+            });
         }
 
         private static void BoxBlurHorizontal(float[] src, float[] dst, int width, int height,
             int kernel, CancellationToken cancellationToken)
         {
             int radius = kernel / 2;
-            for (int r = 0; r < height; r++)
+            ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
                 int rowOffset = r * width;
@@ -1623,14 +1791,14 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     int inCol = Clamp(c + radius + 1, 0, width - 1);
                     sum += src[rowOffset + inCol] - src[rowOffset + outCol];
                 }
-            }
+            });
         }
 
         private static void BoxBlurVertical(float[] src, float[] dst, int width, int height,
             int kernel, CancellationToken cancellationToken)
         {
             int radius = kernel / 2;
-            for (int c = 0; c < width; c++)
+            ParallelWork.Run(width, 8, cancellationToken, c =>
             {
                 if ((c & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
                 double sum = 0;
@@ -1643,7 +1811,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     int inRow = Clamp(r + radius + 1, 0, height - 1);
                     sum += src[inRow * width + c] - src[outRow * width + c];
                 }
-            }
+            });
         }
 
         /// <summary>
@@ -1661,27 +1829,30 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             int[] validCounts = new int[tileCount];
             for (int t = 0; t < tileCount; t++) hist[t] = new int[256];
 
-            for (int r = 0; r < height; r++)
+            ParallelWork.Run(tilesY, 1, cancellationToken, ty =>
             {
-                if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
-                int ty = r * tilesY / height;
-                int rowOffset = r * width;
-                for (int c = 0; c < width; c++)
+                int rStart = (ty * height + tilesY - 1) / tilesY;
+                int rEnd = ((ty + 1) * height + tilesY - 1) / tilesY;
+                for (int r = rStart; r < rEnd; r++)
                 {
-                    int idx = rowOffset + c;
-                    if ((invalid != null && invalid[idx]) || IsMasked(masks, r, c)) continue;
-                    int bin = (int)(smooth[idx] + 0.5);
-                    if (bin < 0) bin = 0;
-                    else if (bin > 255) bin = 255;
-                    int tx = c * tilesX / width;
-                    int t = ty * tilesX + tx;
-                    hist[t][bin]++;
-                    validCounts[t]++;
+                    int rowOffset = r * width;
+                    for (int c = 0; c < width; c++)
+                    {
+                        int idx = rowOffset + c;
+                        if ((invalid != null && invalid[idx]) || IsMasked(masks, r, c)) continue;
+                        int bin = (int)(smooth[idx] + 0.5);
+                        if (bin < 0) bin = 0;
+                        else if (bin > 255) bin = 255;
+                        int tx = c * tilesX / width;
+                        int t = ty * tilesX + tx;
+                        hist[t][bin]++;
+                        validCounts[t]++;
+                    }
                 }
-            }
+            });
 
             byte[] luts = new byte[tileCount * 256];
-            for (int t = 0; t < tileCount; t++)
+            ParallelWork.Run(tileCount, 1, cancellationToken, t =>
             {
                 int[] h = hist[t];
                 int valid = validCounts[t];
@@ -1689,7 +1860,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 if (valid <= 0)
                 {
                     for (int b = 0; b < 256; b++) luts[lutOffset + b] = (byte)b;
-                    continue;
+                    return;
                 }
                 int clip = Math.Max(1, (int)Math.Round(ClaheClipFactor * valid / 256.0));
                 int excess = 0;
@@ -1712,7 +1883,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     else if (mapped > 255) mapped = 255;
                     luts[lutOffset + b] = (byte)mapped;
                 }
-            }
+            });
 
             int[] tx0Array = new int[width];
             int[] tx1Array = new int[width];
@@ -1738,7 +1909,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                 tx1Array[c] = tx1;
                 axArray[c] = ax;
             }
-            for (int r = 0; r < height; r++)
+            ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
                 double fy = (r + 0.5) * tilesY / height - 0.5;
@@ -1794,7 +1965,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     else if (enhanced > 255) enhanced = 255;
                     enhancedGray[idx] = (byte)enhanced;
                 }
-            }
+            });
         }
 
         private static bool IsMasked(IList<RoiRect> masks, int row, int col)

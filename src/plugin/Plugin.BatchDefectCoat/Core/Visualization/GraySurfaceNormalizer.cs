@@ -146,17 +146,24 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
             double maxNegative = 0;
             int maskedPixelCount = CountMaskedPixels(localMasks);
             int invalidPixelCount = feature.InvalidPixelCount;
-            int maskedCellCount = 0;
             int maxCellWidth = (featureWidth + gridWidth - 1) / gridWidth + 1;
             int maxCellHeight = (featureHeight + gridHeight - 1) / gridHeight + 1;
-            float[] cellMagBuffer = new float[Math.Max(1, maxCellWidth * maxCellHeight)];
+            int cellBufferLength = Math.Max(1, maxCellWidth * maxCellHeight);
             float[] featureMap = feature.Feature;
             float[] heightMap = feature.HeightMap;
             bool[] outputValidMap = feature.OutputValid;
+            double[] rowMaxPositive = new double[gridHeight];
+            double[] rowMaxNegative = new double[gridHeight];
+            int[] rowMaskedCells = new int[gridHeight];
 
-            for (int gy = 0; gy < gridHeight; gy++)
+            // 网格聚合按行并行：并行度按网格总格数动态缩放，小网格自动退回串行
+            ParallelWork.RunByWork(gridHeight, gridCount, 1024, cancellationToken, gy =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                float[] cellMagBuffer = new float[cellBufferLength];
+                double localMaxPositive = 0;
+                double localMaxNegative = 0;
+                int localMaskedCells = 0;
                 int rStart = gy * height / gridHeight;
                 int rEnd = (gy + 1) * height / gridHeight;
                 if (rEnd <= rStart) rEnd = Math.Min(height, rStart + 1);
@@ -194,7 +201,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     if (cellMasked)
                     {
                         maskedGrid[gy, gx] = true;
-                        maskedCellCount++;
+                        localMaskedCells++;
                         cellValues[cellIndex] = 0;
                         continue;
                     }
@@ -241,7 +248,7 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     if (cellHasInvalid)
                     {
                         maskedGrid[gy, gx] = true;
-                        maskedCellCount++;
+                        localMaskedCells++;
                         cellValues[cellIndex] = 0;
                         continue;
                     }
@@ -250,8 +257,8 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                         cellValues[cellIndex] = 0;
                         continue;
                     }
-                    if (cellRawPos > maxPositive) maxPositive = cellRawPos;
-                    if (cellRawNeg > maxNegative) maxNegative = cellRawNeg;
+                    if (cellRawPos > localMaxPositive) localMaxPositive = cellRawPos;
+                    if (cellRawNeg > localMaxNegative) localMaxNegative = cellRawNeg;
                     Array.Sort(cellMagBuffer, 0, nz);
                     int topCount = Math.Max(1, (nz + 3) / 4);
                     double sum = 0;
@@ -260,6 +267,16 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
                     double signedValue = maxSigned >= 0 ? magnitude : -magnitude;
                     cellValues[cellIndex] = signedValue;
                 }
+                rowMaxPositive[gy] = localMaxPositive;
+                rowMaxNegative[gy] = localMaxNegative;
+                rowMaskedCells[gy] = localMaskedCells;
+            });
+            int maskedCellCount = 0;
+            for (int gy = 0; gy < gridHeight; gy++)
+            {
+                if (rowMaxPositive[gy] > maxPositive) maxPositive = rowMaxPositive[gy];
+                if (rowMaxNegative[gy] > maxNegative) maxNegative = rowMaxNegative[gy];
+                maskedCellCount += rowMaskedCells[gy];
             }
 
             int ignoredCount = Math.Min(pixelCount, maskedPixelCount + invalidPixelCount);

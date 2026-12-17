@@ -26,7 +26,18 @@
                     <TextBlock x:Name="MaskLegendText" Text="屏蔽区域: 灰色置平" Margin="0,2,0,0"/>
                     <TextBlock x:Name="CornerLegendText" Text="起点/终点: --" Margin="0,2,0,0"/>
                     <TextBlock x:Name="DefectLegendText" Text="缺陷标注: --" Margin="0,2,0,0" Visibility="Collapsed"/>
-                    <CheckBox x:Name="DefectMarkerCheck" Content="缺陷标记" IsChecked="True" Margin="0,4,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <TextBlock Text="网格:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="GridSizeCombo" Width="88" SelectedIndex="2"
+                                  ToolTip="网格最大边格数（越大越精细，计算与渲染越慢）">
+                            <ComboBoxItem Content="32"/>
+                            <ComboBoxItem Content="64"/>
+                            <ComboBoxItem Content="128"/>
+                            <ComboBoxItem Content="192"/>
+                            <ComboBoxItem Content="256"/>
+                        </ComboBox>
+                        <CheckBox x:Name="DefectMarkerCheck" Content="缺陷标记" IsChecked="True" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

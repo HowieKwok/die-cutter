@@ -71,6 +71,7 @@ namespace Plugin.DefectCoat.Services
         private ImageSnapshot cachedSnapshot;
         private GrayImagePlane cachedPlane;
         private HObject cachedPlaneImage;
+        private bool parallelConfigLogged;
 
         /// <summary>
         /// 创建控制器。visibilityChanged 用于窗口被用户关闭（隐藏）时通知 ViewModel 同步图标状态。
@@ -126,6 +127,7 @@ namespace Plugin.DefectCoat.Services
                         {
                             window.Loaded -= OnWindowLoaded;
                             window.Closing -= OnWindowClosing;
+                            window.GridSizeChanged -= OnGridSizeChanged;
                             window.Close();
                         }
                         catch { }
@@ -185,6 +187,7 @@ namespace Plugin.DefectCoat.Services
             {
                 window.Loaded -= OnWindowLoaded;
                 window.Closing -= OnWindowClosing;
+                window.GridSizeChanged -= OnGridSizeChanged;
                 try { window.Close(); }
                 catch (Exception ex) { log?.Invoke("关闭三维统计窗失败：" + ex.Message); }
                 window = null;
@@ -202,6 +205,7 @@ namespace Plugin.DefectCoat.Services
                 {
                     window.Loaded -= OnWindowLoaded;
                     window.Closing -= OnWindowClosing;
+                    window.GridSizeChanged -= OnGridSizeChanged;
                 }
                 catch { }
                 window = null;
@@ -217,6 +221,7 @@ namespace Plugin.DefectCoat.Services
                 PositionWindow(created);
                 created.Loaded += OnWindowLoaded;
                 created.Closing += OnWindowClosing;
+                created.GridSizeChanged += OnGridSizeChanged;
                 window = created;
                 return window;
             }
@@ -312,6 +317,14 @@ namespace Plugin.DefectCoat.Services
             RefreshNow(pendingParameters ?? lastParameters);
         }
 
+        private void OnGridSizeChanged()
+        {
+            if (disposed) return;
+            CancelInFlight();
+            refreshGeneration++;
+            if (lastParameters != null) RequestRefresh(lastParameters);
+        }
+
         private static CoatRoiParam CopyRoi(CoatRoiParam roi)
         {
             if (roi == null) return null;
@@ -349,6 +362,13 @@ namespace Plugin.DefectCoat.Services
         private void RefreshNow(ParamsDefectCoat parameters)
         {
             if (disposed || !isWindowShown || window == null) return;
+            if (!parallelConfigLogged)
+            {
+                parallelConfigLogged = true;
+                log?.Invoke("三维灰度统计图并行配置：CPU 逻辑核 " + Environment.ProcessorCount
+                    + "，并行度上限 " + ParallelWork.MaxDegree);
+            }
+            int maxGrid = window.MaxGridSize;
             HObject sourceImage = parameters == null ? null : parameters.ho_Image;
             if (parameters == null || !HasImage(sourceImage))
             {
@@ -416,8 +436,7 @@ namespace Plugin.DefectCoat.Services
                         else
                         {
                             token.ThrowIfCancellationRequested();
-                            data = GraySurfaceNormalizer.Build(source, maskRects,
-                                GraySurfaceNormalizer.DefaultMaxGridSize, token);
+                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token);
                             token.ThrowIfCancellationRequested();
                             if (data != null && !data.IsEmpty && !data.IsFlat)
                                 terrainTexture = TerrainTextureBuilder.Build(data, token);
