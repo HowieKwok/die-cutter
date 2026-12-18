@@ -334,7 +334,7 @@ namespace Plugin.BatchDefectCoat.Services
             if (lastParameters != null) RequestRefresh(lastParameters);
         }
 
-        /// <summary>统计图窗口内对比度/阈值/区间/山丘开关变化时，沿用同一防抖链路刷新。</summary>
+        /// <summary>统计图窗口内阈值/区间/山丘开关变化时，沿用同一防抖链路刷新。</summary>
         private void OnViewSettingsChanged()
         {
             if (disposed) return;
@@ -354,14 +354,6 @@ namespace Plugin.BatchDefectCoat.Services
                 Col2 = roi.Col2,
                 Enabled = roi.Enabled
             };
-        }
-
-        private static double NormalizeContrast(double value)
-        {
-            if (double.IsNaN(value) || double.IsInfinity(value)) return GrayFeatureEnhancer.DefaultContrast;
-            if (value < GrayFeatureEnhancer.MinContrast) return GrayFeatureEnhancer.MinContrast;
-            if (value > GrayFeatureEnhancer.MaxContrast) return GrayFeatureEnhancer.MaxContrast;
-            return value;
         }
 
         private static double NormalizeThreshold(double value, double fallback)
@@ -434,7 +426,6 @@ namespace Plugin.BatchDefectCoat.Services
             List<GraySurfaceDefect> defects = CopyDefects(parameters);
             // UI 线程快照统计图窗口本地参数，后台线程不访问共享 Params
             GraySurfaceViewSettings viewSettings = window.GetViewSettings();
-            double contrast = NormalizeContrast(viewSettings.Contrast);
             GrayHillDefectOptions hillOptions = viewSettings.EnableHillDefectJudge ? BuildHillDefectOptions(viewSettings) : null;
             ImageSnapshot lease;
             try
@@ -494,7 +485,7 @@ namespace Plugin.BatchDefectCoat.Services
                         else
                         {
                             token.ThrowIfCancellationRequested();
-                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token, contrast);
+                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token, GrayFeatureEnhancer.DefaultContrast);
                             token.ThrowIfCancellationRequested();
                             if (hillOptions != null && data != null && !data.IsEmpty)
                             {

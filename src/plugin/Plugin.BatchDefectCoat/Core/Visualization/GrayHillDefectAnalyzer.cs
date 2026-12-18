@@ -18,7 +18,6 @@ namespace Plugin.BatchDefectCoat.Core.Visualization
     public sealed class GraySurfaceViewSettings
     {
         public bool EnableHillDefectJudge { get; set; }
-        public double Contrast { get; set; } = GrayFeatureEnhancer.DefaultContrast;
         public double StandardThreshold { get; set; } = 0.5;
         public double MinThreshold { get; set; } = 0.25;
         public int IntervalPx { get; set; } = 10;

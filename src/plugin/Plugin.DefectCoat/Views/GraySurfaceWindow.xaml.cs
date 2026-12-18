@@ -72,7 +72,7 @@ namespace Plugin.DefectCoat.Views
         /// <summary>网格下拉切换通知，由控制器据此按新网格重新聚合曲面。</summary>
         public event Action GridSizeChanged;
 
-        /// <summary>统计图窗口内对比度/山丘判定参数变化通知。</summary>
+        /// <summary>统计图窗口内山丘判定参数变化通知。</summary>
         public event Action ViewSettingsChanged;
 
         private bool suppressViewSettingsChanged;
@@ -138,7 +138,6 @@ namespace Plugin.DefectCoat.Views
             DefectMarkerCheck.Unchecked += OnDefectMarkerChanged;
             HillDefectCheck.Checked += OnViewSettingsControlChanged;
             HillDefectCheck.Unchecked += OnViewSettingsControlChanged;
-            SubscribeNumericValueChanged(ContrastBox);
             SubscribeNumericValueChanged(StandardThresholdBox);
             SubscribeNumericValueChanged(MinThresholdBox);
             SubscribeNumericValueChanged(IntervalBox);
@@ -1027,7 +1026,6 @@ namespace Plugin.DefectCoat.Views
         private void OnWindowClosed(object sender, EventArgs e)
         {
             tooltipTimer.Stop();
-            UnsubscribeNumericValueChanged(ContrastBox);
             UnsubscribeNumericValueChanged(StandardThresholdBox);
             UnsubscribeNumericValueChanged(MinThresholdBox);
             UnsubscribeNumericValueChanged(IntervalBox);
@@ -1037,8 +1035,6 @@ namespace Plugin.DefectCoat.Views
         /// <summary>读取统计图窗口当前本地参数快照（控制器在 UI 线程调用）。</summary>
         public GraySurfaceViewSettings GetViewSettings()
         {
-            double contrast = ContrastBox == null ? GrayFeatureEnhancer.DefaultContrast
-                : Clamp(ContrastBox.Value, GrayFeatureEnhancer.MinContrast, GrayFeatureEnhancer.MaxContrast);
             double tstd = ClampUnitValue(StandardThresholdBox == null ? 0.5 : StandardThresholdBox.Value, 0.5);
             double tmin = ClampUnitValue(MinThresholdBox == null ? 0.25 : MinThresholdBox.Value, 0.25);
             if (tmin > tstd) tmin = tstd;
@@ -1047,7 +1043,6 @@ namespace Plugin.DefectCoat.Views
             return new GraySurfaceViewSettings
             {
                 EnableHillDefectJudge = HillDefectCheck != null && HillDefectCheck.IsChecked == true,
-                Contrast = contrast,
                 StandardThreshold = tstd,
                 MinThreshold = tmin,
                 IntervalPx = rPx,
@@ -1080,9 +1075,6 @@ namespace Plugin.DefectCoat.Views
             suppressViewSettingsChanged = true;
             try
             {
-                if (ContrastBox != null
-                    && (ContrastBox.Value < GrayFeatureEnhancer.MinContrast || ContrastBox.Value > GrayFeatureEnhancer.MaxContrast))
-                    ContrastBox.Value = Clamp(ContrastBox.Value, GrayFeatureEnhancer.MinContrast, GrayFeatureEnhancer.MaxContrast);
                 if (StandardThresholdBox != null && MinThresholdBox != null)
                 {
                     double tstd = ClampUnitValue(StandardThresholdBox.Value, 0.5);
