@@ -1015,8 +1015,8 @@ namespace Plugin.FastDefectCoat.Views
                 }
             }
             if (region == null) return string.Format("山丘缺陷 #{0}", label);
-            return string.Format("山丘缺陷 #{0}  格数 {1}（山丘{2}/桥接{3}）  峰值 z={4:F3}",
-                region.Id, region.TotalCells, region.HillCells, region.BridgeCells, region.PeakHeight);
+            return string.Format("山丘缺陷 #{0}  格数 {1}  峰值 z={2:F3}",
+                region.Id, region.TotalCells, region.PeakHeight);
         }
 
         private void UpdateTooltip(Point viewportPos, Point hostPos)

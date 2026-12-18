@@ -428,9 +428,7 @@ namespace Plugin.FastDefectCoat.Services
                             source = GrayHillInputPlanner.ApplyPixelValidityMask(source, request, plan);
                             int gridSize = GrayHillDetectionParams.NormalizeGridSize(request.HillGridSize);
                             GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(
-                                request.HillStandardThreshold,
-                                request.HillMinThreshold,
-                                request.HillIntervalPx);
+                                request.HillStandardThreshold);
                             data = GraySurfaceNormalizer.Build(source, plan.MaskRects, gridSize, token,
                                 GrayFeatureEnhancer.DefaultContrast, request.RoiBrightnessGray);
                             token.ThrowIfCancellationRequested();

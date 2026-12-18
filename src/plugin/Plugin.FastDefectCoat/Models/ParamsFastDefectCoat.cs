@@ -223,14 +223,6 @@ namespace Plugin.FastDefectCoat.Models
         [Description("山丘缺陷标准阈值")]
         public double HillStandardThreshold { get; set; } = 0.5;
 
-        /// <summary>山丘缺陷最小阈值：区间内 |h| 大于该值的弱山丘递归并入。</summary>
-        [Description("山丘缺陷最小阈值")]
-        public double HillMinThreshold { get; set; } = 0.25;
-
-        /// <summary>山丘缺陷合并区间 R，单位源像素。</summary>
-        [Description("山丘缺陷合并区间R(px)")]
-        public int HillIntervalPx { get; set; } = 10;
-
         /// <summary>灰度均值：代表 ROI 区域典型灰度，控制山丘形成难度；默认 73，范围 19~255。</summary>
         [Description("灰度均值")]
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;

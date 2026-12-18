@@ -58,8 +58,6 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 PixelToMmV = parameters.PixelToMmV,
                 HillGridSize = parameters.HillGridSize,
                 HillStandardThreshold = parameters.HillStandardThreshold,
-                HillMinThreshold = parameters.HillMinThreshold,
-                HillIntervalPx = parameters.HillIntervalPx,
                 RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(parameters.RoiBrightnessGray),
                 EnableCandidateCountLimit = parameters.EnableFeatureRuleClassify && featureConfig.EnableCandidateCountLimit,
                 MaxCandidateCount = featureConfig.MaxCandidateCount,

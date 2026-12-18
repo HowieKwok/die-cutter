@@ -406,17 +406,11 @@
                                             <TextBlock Text="标准阈值"/>
                                             <ctrl:NumericBox Value="{Binding HillStandardThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="1" Increment="0.05" DecimalPlaces="3"
                                                              ToolTip="|h| 严格大于该值直接判缺陷"/>
-                                            <TextBlock Text="最小阈值"/>
-                                            <ctrl:NumericBox Value="{Binding HillMinThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="1" Increment="0.05" DecimalPlaces="3"
-                                                             ToolTip="区间内 |h| 大于该值的弱山丘递归并入；不超过标准阈值"/>
-                                            <TextBlock Text="区间R(px)"/>
-                                            <ctrl:NumericBox Value="{Binding HillIntervalPx, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="2000" Increment="1" DecimalPlaces="0"
-                                                             ToolTip="从已判缺陷边界向外任意方向扩 R 源像素，合并区域含低谷桥接"/>
                                             <TextBlock Text="灰度均值"/>
                                             <ctrl:NumericBox Value="{Binding RoiBrightnessGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="19" Maximum="255" Increment="1" DecimalPlaces="0"/>
                                         </UniformGrid>
                                     </GroupBox>
-                                    <TextBlock Text="标准阈值：高度超过直接判缺陷；最小阈值：区间内弱山丘递归并入；区间R：边界外扩像素并合并低谷；缺陷面积由分类规则约束"
+                                    <TextBlock Text="标准阈值：高度超过直接判缺陷；缺陷区域低阈值与合并由算法根据当前高度场自动推导；缺陷面积由分类规则约束"
                                                TextWrapping="Wrap" Margin="0,4,0,0" Opacity="0.82"/>
                                 </StackPanel>
                             </ScrollViewer>
@@ -507,6 +501,52 @@
                                     </Grid>
                                 </GroupBox>
                             </Grid>
+                        </Border>
+                    </TabItem>
+
+                    <TabItem Header="分拣" IsEnabled="{Binding IsUiEditable}">
+                        <Border Background="{StaticResource PanelBg2}" Padding="10">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <TextBlock Text="人工审核分拣：只把当前原图复制归档，不修改检测结果；保存根目录下按“误判/”“漏判/”分类，文件名保持不变。"
+                                               TextWrapping="Wrap" Margin="0,0,0,8" Foreground="{StaticResource LineCyan}"/>
+                                    <GroupBox Header="保存路径设置" Style="{StaticResource GroupBoxStyle}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="保存根目录" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBox Grid.Column="1" Height="28" VerticalAlignment="Center" ToolTip="{Binding SortingRootPath}"
+                                                     Text="{Binding SortingRootPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                            <Button Grid.Column="2" Content="选择" Command="{Binding SelectSortingRootPathCommand}" MinWidth="70" Margin="8,0,0,0"/>
+                                        </Grid>
+                                    </GroupBox>
+                                    <GroupBox Header="人工审核分拣" Style="{StaticResource GroupBoxStyle}">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Content="误判" Command="{Binding MarkMisjudgeCommand}" MinWidth="120" Height="36" Margin="0,0,12,0"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="检测有缺陷但人工认定 OK，或缺陷位置标错：复制当前原图到 保存根目录\误判\"/>
+                                                <Button Content="漏判" Command="{Binding MarkMissedCommand}" MinWidth="120" Height="36"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="实际有缺陷但判为 OK，或仍有其他缺陷未检出：复制当前原图到 保存根目录\漏判\"/>
+                                            </StackPanel>
+                                            <TextBlock Margin="0,10,0,0" TextWrapping="Wrap" Opacity="0.82">
+                                                <Run Text="误判：检测有缺陷但人工认定 OK，或把无缺陷位置标成有缺陷。"/><LineBreak/>
+                                                <Run Text="漏判：实际有缺陷但判为 OK，或仍有其他缺陷未检出。"/><LineBreak/>
+                                                <Run Text="归档仅复制当前原图，不修改检测结果和参数。"/>
+                                            </TextBlock>
+                                            <TextBlock Margin="0,8,0,0" Text="{Binding SortingHintText}" TextWrapping="Wrap" Foreground="{StaticResource LineCyan}"/>
+                                        </StackPanel>
+                                    </GroupBox>
+                                    <TextBlock Margin="0,0,0,4" TextTrimming="CharacterEllipsis" ToolTip="{Binding SortingSourceText}">
+                                        <Run Text="当前原图："/><Run Text="{Binding SortingSourceText, Mode=OneWay}"/>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding SortingStatusText}" TextWrapping="Wrap" Foreground="{StaticResource LineCyan}"/>
+                                </StackPanel>
+                            </ScrollViewer>
                         </Border>
                     </TabItem>
 

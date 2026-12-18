@@ -41,6 +41,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="$(PluginDir)\Core\Visualization\GrayFeatureEnhancer.cs" Link="Plugin\GrayFeatureEnhancer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayAnomalyEnhancer.cs" Link="Plugin\GrayAnomalyEnhancer.cs" />
     <Compile Include="$(PluginDir)\Core\Visualization\GrayRoiSource.cs" Link="Plugin\GrayRoiSource.cs" />
     <Compile Include="$(PluginDir)\Core\Visualization\GraySurfaceData.cs" Link="Plugin\GraySurfaceData.cs" />
     <Compile Include="$(PluginDir)\Core\Visualization\GraySurfaceNormalizer.cs" Link="Plugin\GraySurfaceNormalizer.cs" />

@@ -27,7 +27,7 @@ namespace GraySurfaceHarness
             RunCase("large-roi-downsample-preservation", TestLargeRoiDownsamplePreservation);
             RunCase("uniform-and-mask-boundaries", TestUniformAndMaskBoundaries);
             RunCase("float-unit-scale", TestFloatUnitScale);
-            RunCase("polarity-symmetry", TestPolaritySymmetry);
+            RunCase("polarity-symmetry", TestPolaritySymmetry);
             RunCase("illumination-gradient-quiet", TestIlluminationGradientQuiet);
             RunCase("all-masked-empty", TestAllMaskedEmpty);
             RunCase("local-invalid-mask-halo", TestLocalInvalidAndMaskHalo);
@@ -40,6 +40,9 @@ namespace GraySurfaceHarness
             RunCase("partial-nan-block-invalid", TestPartialNanBlockInvalid);
             RunCase("tiny-magnitude-float", TestTinyMagnitudeFloat);
             RunCase("hill-defect-contrast", TestHillDefectContrast);
+#if FASTDEFECTCOAT
+            RunCase("hill-defect-adaptive", TestHillDefectAdaptive);
+#else
             RunCase("hill-defect-basic-rules", TestHillDefectBasicRules);
             RunCase("hill-defect-boundary-mask", TestHillDefectBoundaryAndMask);
             RunCase("hill-defect-empty-determinism", TestHillDefectEmptyAndDeterminism);
@@ -47,6 +50,7 @@ namespace GraySurfaceHarness
             RunCase("hill-defect-polarity-image", TestHillDefectPolarityImage);
             RunCase("hill-defect-min-area", TestHillDefectMinArea);
             RunCase("hill-defect-no-spot-matched", TestHillDefectNoSpotMatched);
+#endif
             RunPerformanceProbe();
 
             Console.WriteLine(failures == 0 ? "ALL PASS" : "FAILURES: " + failures);
@@ -576,6 +580,14 @@ namespace GraySurfaceHarness
 
         private static GrayHillDefectOptions Options(double tstd, double tmin, int r, long minAreaPx2 = 0)
         {
+#if FASTDEFECTCOAT
+            // FastDefectCoat 已改为自适应低阈值，tmin/r 参数仅保留以兼容旧用例签名
+            return new GrayHillDefectOptions
+            {
+                StandardThreshold = tstd,
+                MinAreaPx2 = minAreaPx2
+            };
+#else
             return new GrayHillDefectOptions
             {
                 StandardThreshold = tstd,
@@ -583,7 +595,81 @@ namespace GraySurfaceHarness
                 IntervalPx = r,
                 MinAreaPx2 = minAreaPx2
             };
+#endif
         }
+
+#if FASTDEFECTCOAT
+        // 自适应滞回判定验收：种子门限、背景自动低阈值、连通/屏蔽阻断、空图与极小阈值边界。
+        private static bool TestHillDefectAdaptive()
+        {
+            float[,] h = new float[9, 9];
+            h[4, 4] = 0.9f;
+            h[3, 3] = 0.4f;
+            h[2, 2] = -0.4f;
+            h[8, 0] = 0.4f;
+            GrayHillDefectResult result = GrayHillDefectAnalyzer.Detect(SyntheticSurface(9, 9, 90, 90, h), Options(0.6, 0.2, 2));
+            int seed = result.Labels[4, 4];
+            Check("adaptive seed labeled and low in range",
+                seed > 0 && result.AdaptiveLowThreshold > 0 && result.AdaptiveLowThreshold < 0.6,
+                "seedLabel=" + seed + " low=" + result.AdaptiveLowThreshold.ToString("F4"));
+            Check("adaptive weak diagonal chain merged",
+                result.Labels[3, 3] == seed && result.Labels[2, 2] == seed,
+                "l3,3=" + result.Labels[3, 3] + " l2,2=" + result.Labels[2, 2]);
+            Check("adaptive seedless weak hill excluded", result.Labels[8, 0] == 0,
+                "label=" + result.Labels[8, 0]);
+
+            float[,] hm = new float[5, 7];
+            hm[2, 2] = 0.9f;
+            hm[2, 3] = 0.4f;
+            hm[2, 4] = 0.9f;
+            bool[,] mask = new bool[5, 7];
+            mask[2, 3] = true;
+            GrayHillDefectResult maskedRes = GrayHillDefectAnalyzer.Detect(
+                SyntheticSurface(7, 5, 70, 50, hm, mask), Options(0.6, 0.2, 2));
+            Check("adaptive mask blocks bridge",
+                maskedRes.Regions.Count == 2 && maskedRes.Labels[2, 3] == 0,
+                "regions=" + maskedRes.Regions.Count + " mid=" + maskedRes.Labels[2, 3]);
+
+            float[,] exact = new float[5, 5];
+            exact[2, 2] = 0.5f;
+            GrayHillDefectResult exactRes = GrayHillDefectAnalyzer.Detect(SyntheticSurface(5, 5, 50, 50, exact), Options(0.5, 0.25, 2));
+            Check("adaptive strict greater seed boundary",
+                exactRes.Regions.Count == 0 && exactRes.AdaptiveLowThreshold > 0 && exactRes.AdaptiveLowThreshold < 0.5,
+                "regions=" + exactRes.Regions.Count + " low=" + exactRes.AdaptiveLowThreshold.ToString("F4"));
+
+            float[,] zero = new float[4, 4];
+            GrayHillDefectResult flatRes = GrayHillDefectAnalyzer.Detect(SyntheticSurface(4, 4, 40, 40, zero), Options(0.5, 0.25, 2));
+            Check("adaptive flat returns empty", flatRes.Regions.Count == 0, "regions=" + flatRes.Regions.Count);
+            GrayHillDefectResult nullRes = GrayHillDefectAnalyzer.Detect(null, Options(0.5, 0.25, 2));
+            Check("adaptive null returns empty with low",
+                nullRes.Regions.Count == 0 && nullRes.AdaptiveLowThreshold > 0 && nullRes.AdaptiveLowThreshold < 0.5,
+                "low=" + nullRes.AdaptiveLowThreshold.ToString("F4"));
+
+            float[,] area = new float[5, 5];
+            area[2, 2] = 0.9f;
+            GraySurfaceData areaData = SyntheticSurface(5, 5, 50, 50, area);
+            GrayHillDefectResult keepRes = GrayHillDefectAnalyzer.Detect(areaData, Options(0.6, 0.2, 2, 99));
+            GrayHillDefectResult dropRes = GrayHillDefectAnalyzer.Detect(areaData, Options(0.6, 0.2, 2, 100));
+            Check("adaptive minArea strict boundary",
+                keepRes.Regions.Count == 1 && dropRes.Regions.Count == 0,
+                "keep=" + keepRes.Regions.Count + " drop=" + dropRes.Regions.Count);
+
+            float[,] tiny = new float[16, 16];
+            tiny[8, 8] = 0.9f;
+            GraySurfaceData tinyData = SyntheticSurface(16, 16, 160, 160, tiny);
+            GrayHillDefectResult p1 = GrayHillDefectAnalyzer.Detect(tinyData, Options(1e-4, 0, 0));
+            GrayHillDefectResult p2 = GrayHillDefectAnalyzer.Detect(tinyData, Options(1e-6, 0, 0));
+            GrayHillDefectResult p0 = GrayHillDefectAnalyzer.Detect(tinyData, Options(0, 0, 0));
+            Check("adaptive tiny/zero threshold low range",
+                p1.AdaptiveLowThreshold > 0 && p1.AdaptiveLowThreshold < 1e-4
+                && p2.AdaptiveLowThreshold > 0 && p2.AdaptiveLowThreshold < 1e-6
+                && Math.Abs(p0.AdaptiveLowThreshold) <= 1e-12
+                && p1.Regions.Count == 1 && p2.Regions.Count == 1 && p0.Regions.Count == 1,
+                "low=" + p1.AdaptiveLowThreshold.ToString("E3") + "/" + p2.AdaptiveLowThreshold.ToString("E3")
+                + "/" + p0.AdaptiveLowThreshold.ToString("E3"));
+            return true;
+        }
+#endif
 
         // 规则：斜向断续链、X 型分支、亮暗绝对值合并、递归传播、阈值相等与严格大于。
         private static bool TestHillDefectBasicRules()
@@ -796,6 +882,7 @@ namespace GraySurfaceHarness
             return true;
         }
 
+#if !FASTDEFECTCOAT
         // 真实特征管线下亮/暗缺陷均应被山丘判定标记（|h| 绝对值）。
         private static bool TestHillDefectPolarityImage()
         {
@@ -840,6 +927,7 @@ namespace GraySurfaceHarness
                 + " rects=" + (overlay == null || overlay.Rectangles == null ? 0 : overlay.Rectangles.Count));
             return true;
         }
+#endif
 
         // 最小面积：区域总像素面积严格大于参数才判定为缺陷（含桥接格面积）。
         private static bool TestHillDefectMinArea()

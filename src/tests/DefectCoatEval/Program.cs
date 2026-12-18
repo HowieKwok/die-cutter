@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using Plugin.FastDefectCoat.Core.Visualization;
+using Plugin.FastDefectCoat.Services;
 
 namespace DefectCoatEval
 {
@@ -24,14 +25,13 @@ namespace DefectCoatEval
     {
         private const int MatchTolerancePx = 8;
         private const int DefaultGridSize = 128;
+        private static bool compareWarmedUp;
 
         private sealed class EvalOptions
         {
             public string Root = @"D:\Code\项目代码\模切\极片缺陷图片\测试";
             public string OutDir = "";
             public double TStd = 0.5;
-            public double TMin = 0.25;
-            public int IntervalPx = 10;
             public long MinAreaPx2 = 0;
             public int MaxGrid = DefaultGridSize;
             public double Gain = 1.0;
@@ -40,6 +40,10 @@ namespace DefectCoatEval
             public int PreviewWidth = 2048;
             public bool DumpHeight = false;
             public bool EdgeCheck = false;
+            public bool Compare = false;
+            public bool CompareImages = false;
+            public bool AdaptiveCheck = false;
+            public bool SortingCheck = false;
             public string Diag = null;
             public string Only = null;
             public int MaxImages = 0;
@@ -89,8 +93,50 @@ namespace DefectCoatEval
             public bool GtHitAll;
             public double MaxAbsHeight;
             public long AlgoMs;
+            public double ClipRate;
             public string Note;
             public List<RegionInfo> Regions = new List<RegionInfo>();
+        }
+
+        /// <summary>离线原型对比的逐图逐算法记录。</summary>
+        private sealed class CompareRecord
+        {
+            public string Group;
+            public string File;
+            public string Actual;
+            public string Algo;
+            public string Result;
+            public int RegionCount;
+            public int GtBoxCount;
+            public int GtHitBoxes;
+            public bool GtHitAny;
+            public bool GtHitAll;
+            public double MaxAbsHeight;
+            public long TotalAreaPx2;
+            public int TotalHillCells;
+            public double MaskIoU;
+            public double AutoLowOrTmin;
+            public double MergeTauOrR;
+            public int DefectPeaks;
+            public int SurvivingGroups;
+            public double DetectMs;
+            public double ClipRate;
+            public string Note;
+            public List<RegionInfo> Regions = new List<RegionInfo>();
+        }
+
+        private sealed class CompareInput
+        {
+            public string Group;
+            public string Actual;
+            public string File;
+            public List<GtBox> Boxes = new List<GtBox>();
+        }
+
+        private sealed class CountDiffLine
+        {
+            public int AbsDiff;
+            public string Line;
         }
 
         private static int Main(string[] args)
@@ -109,6 +155,19 @@ namespace DefectCoatEval
                 RunBench(opt);
                 return 0;
             }
+            if (opt.Compare)
+            {
+                RunCompare(opt);
+                return 0;
+            }
+            if (opt.AdaptiveCheck)
+            {
+                return RunAdaptiveSelfCheck();
+            }
+            if (opt.SortingCheck)
+            {
+                return RunSortingSelfCheck();
+            }
             if (opt.EdgeCheck)
             {
                 return RunEdgeSelfCheck();
@@ -116,8 +175,7 @@ namespace DefectCoatEval
             Console.WriteLine("测试根目录: " + opt.Root);
             Console.WriteLine("输出目录: " + opt.OutDir);
             Console.WriteLine("参数: Tstd=" + opt.TStd.ToString("F3", CultureInfo.InvariantCulture)
-                + " Tmin=" + opt.TMin.ToString("F3", CultureInfo.InvariantCulture)
-                + " R=" + opt.IntervalPx + " MinArea=" + opt.MinAreaPx2
+                + " MinArea=" + opt.MinAreaPx2
                 + " MaxGrid=" + opt.MaxGrid + " 预览宽=" + opt.PreviewWidth
                 + " 高度图=" + opt.DumpHeight
                 + " Gain=" + opt.Gain.ToString("F3", CultureInfo.InvariantCulture)
@@ -140,7 +198,7 @@ namespace DefectCoatEval
         private static int RunEdgeSelfCheck()
         {
             const int W = 640, H = 400;
-            GrayHillDefectOptions hillOpt = new GrayHillDefectOptions { StandardThreshold = 0.5, MinThreshold = 0.25, IntervalPx = 10, MinAreaPx2 = 0 };
+            GrayHillDefectOptions hillOpt = new GrayHillDefectOptions { StandardThreshold = 0.5, MinAreaPx2 = 0 };
             int failures = 0;
             // 1) 均匀纹理+平滑照明渐变、无缺陷：四边均不应出现山丘
             byte[] clean = MakeCheckBackground(W, H, 0);
@@ -226,23 +284,41 @@ namespace DefectCoatEval
         private static void RunBench(EvalOptions opt)
         {
             string okDir = Path.Combine(opt.Root, "OK");
-            string file = SortedFiles(okDir)[0];
+            if (!Directory.Exists(okDir)) okDir = Path.Combine(opt.Root, "正常图");
+            string file = null;
+            if (Directory.Exists(okDir))
+            {
+                foreach (string candidate in SortedFiles(okDir))
+                {
+                    if (IsImageFile(candidate)) { file = candidate; break; }
+                }
+            }
+            if (file == null)
+            {
+                Console.WriteLine("BENCH 跳过：未找到正常图目录或图片: " + okDir);
+                return;
+            }
             int w, h;
             byte[] gray = LoadGray(file, out w, out h);
             int roiX0, roiX1;
-            if (!DetectGrayStrip(gray, w, h, out roiX0, out roiX1)) { roiX0 = 728; roiX1 = 2815; }
+            if (!DetectGrayStrip(gray, w, h, out roiX0, out roiX1)) { roiX0 = Math.Min(728, w - 1); roiX1 = Math.Min(2815, w - 1); }
+            if (roiX0 < 0) roiX0 = 0;
+            if (roiX1 >= w) roiX1 = w - 1;
+            if (roiX1 <= roiX0) { roiX0 = 0; roiX1 = w - 1; }
             int roiW = roiX1 - roiX0 + 1;
             byte[] crop = new byte[roiW * h];
             for (int y = 0; y < h; y++) Buffer.BlockCopy(gray, y * w + roiX0, crop, y * roiW, roiW);
+            if (Math.Abs(opt.Gain - 1.0) > 1e-9 || Math.Abs(opt.Offset) > 1e-9)
+                ApplyBrightnessVariant(crop, opt.Gain, opt.Offset);
             GrayRoiSource source = new GrayRoiSource { Row0 = 0, Col0 = roiX0, Width = roiW, Height = h, GrayBytes = crop };
             GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
             {
-                StandardThreshold = opt.TStd, MinThreshold = opt.TMin,
-                IntervalPx = opt.IntervalPx, MinAreaPx2 = opt.MinAreaPx2
+                StandardThreshold = opt.TStd, MinAreaPx2 = opt.MinAreaPx2
             };
             for (int i = 0; i < 3; i++)
             {
-                GrayFeatureResult fr0 = GrayAnomalyEnhancer.Analyze(source, null, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast);
+                GrayFeatureResult fr0 = GrayAnomalyEnhancer.Analyze(source, null, CancellationToken.None,
+                    GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
                 GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
                 GrayHillDefectResult h0 = GrayHillDefectAnalyzer.Detect(d0, hillOpt, CancellationToken.None);
                 GC.KeepAlive(fr0); GC.KeepAlive(d0); GC.KeepAlive(h0);
@@ -288,12 +364,6 @@ namespace DefectCoatEval
                     case "--tstd":
                         if (i + 1 < args.Length) opt.TStd = double.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
-                    case "--tmin":
-                        if (i + 1 < args.Length) opt.TMin = double.Parse(args[++i], CultureInfo.InvariantCulture);
-                        break;
-                    case "--r":
-                        if (i + 1 < args.Length) opt.IntervalPx = int.Parse(args[++i], CultureInfo.InvariantCulture);
-                        break;
                     case "--minarea":
                         if (i + 1 < args.Length) opt.MinAreaPx2 = long.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
@@ -326,6 +396,18 @@ namespace DefectCoatEval
                         break;
                     case "--edge-check":
                         opt.EdgeCheck = true;
+                        break;
+                    case "--compare":
+                        opt.Compare = true;
+                        break;
+                    case "--compare-images":
+                        opt.CompareImages = true;
+                        break;
+                    case "--adaptive-check":
+                        opt.AdaptiveCheck = true;
+                        break;
+                    case "--sorting-check":
+                        opt.SortingCheck = true;
                         break;
                     case "--diag":
                         if (i + 1 < args.Length) opt.Diag = args[++i];
@@ -379,8 +461,15 @@ namespace DefectCoatEval
                     if (name.IndexOf("人为", StringComparison.Ordinal) >= 0) annDir = sub;
                     else if (name.IndexOf("原图", StringComparison.Ordinal) >= 0) origDir = sub;
                 }
-                bool hasAnnotation = origDir != null && annDir != null;
-                if (!hasAnnotation) origDir = dir;
+                if (origDir == null && annDir != null)
+                {
+                    origDir = dir;
+                    Console.WriteLine("警告: 仅发现人为标注目录，按目录根原图+人为标注处理: " + dir);
+                }
+                if (origDir == null) origDir = dir;
+                else if (annDir == null && !string.Equals(origDir, dir, StringComparison.OrdinalIgnoreCase))
+                    Console.WriteLine("警告: 存在原图子目录但缺少人为标注目录: " + dir);
+                bool hasAnnotation = annDir != null;
                 foreach (string file in SortedFiles(origDir))
                 {
                     if (!IsImageFile(file)) continue;
@@ -396,6 +485,1063 @@ namespace DefectCoatEval
                     ProcessImage(opt, folder, "缺陷", file, boxes, records);
                 }
             }
+        }
+
+        // ---------------- 判定参数自适应离线原型对比 ----------------
+
+        private static void RunCompare(EvalOptions opt)
+        {
+            Console.WriteLine("对比模式测试根目录: " + opt.Root);
+            Console.WriteLine("对比模式输出目录: " + opt.OutDir);
+            Console.WriteLine("对比参数: Tstd=" + opt.TStd.ToString("F3", CultureInfo.InvariantCulture)
+                + " MinArea=" + opt.MinAreaPx2
+                + " MaxGrid=" + opt.MaxGrid
+                + " 灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture));
+            Stopwatch total = Stopwatch.StartNew();
+            List<CompareRecord> records = new List<CompareRecord>();
+            List<CompareInput> inputs = CollectCompareInputs(opt);
+            int processedImages = 0;
+            foreach (CompareInput input in inputs)
+            {
+                if (opt.MaxImages > 0 && processedImages >= opt.MaxImages) break;
+                if (ProcessCompareImage(opt, input, records)) processedImages++;
+            }
+            double seconds = total.Elapsed.TotalSeconds;
+            WriteCompareImagesCsv(Path.Combine(opt.OutDir, "compare_images.csv"), records);
+            WriteCompareRegionsCsv(Path.Combine(opt.OutDir, "compare_regions.csv"), records);
+            string summary = BuildCompareSummary(opt, records, seconds);
+            File.WriteAllText(Path.Combine(opt.OutDir, "compare_summary.md"), summary, new UTF8Encoding(false));
+            Console.WriteLine(summary);
+        }
+
+        private static List<CompareInput> CollectCompareInputs(EvalOptions opt)
+        {
+            List<CompareInput> list = new List<CompareInput>();
+            string okDir = Path.Combine(opt.Root, "OK");
+            if (!Directory.Exists(okDir)) okDir = Path.Combine(opt.Root, "正常图");
+            if (Directory.Exists(okDir))
+            {
+                foreach (string file in SortedFiles(okDir))
+                {
+                    if (!IsImageFile(file)) continue;
+                    list.Add(new CompareInput { Group = "OK", Actual = "OK", File = file });
+                }
+            }
+            string[] defectFolders = { "其他缺陷", "特征较难提取的弱暗斑或弱亮斑", "弱暗斑或弱亮斑缺陷", "边缘缺陷" };
+            foreach (string folder in defectFolders)
+            {
+                string dir = Path.Combine(opt.Root, folder);
+                if (!Directory.Exists(dir)) continue;
+                string origDir = null;
+                string annDir = null;
+                foreach (string sub in Directory.GetDirectories(dir))
+                {
+                    string name = Path.GetFileName(sub);
+                    if (name.IndexOf("人为", StringComparison.Ordinal) >= 0) annDir = sub;
+                    else if (name.IndexOf("原图", StringComparison.Ordinal) >= 0) origDir = sub;
+                }
+                if (origDir == null && annDir != null)
+                {
+                    origDir = dir;
+                    Console.WriteLine("警告: 仅发现人为标注目录，按目录根原图+人为标注处理: " + dir);
+                }
+                if (origDir == null) origDir = dir;
+                else if (annDir == null && !string.Equals(origDir, dir, StringComparison.OrdinalIgnoreCase))
+                    Console.WriteLine("警告: 存在原图子目录但缺少人为标注目录: " + dir);
+                bool hasAnnotation = annDir != null;
+                foreach (string file in SortedFiles(origDir))
+                {
+                    if (!IsImageFile(file)) continue;
+                    string name = Path.GetFileName(file);
+                    CompareInput input = new CompareInput { Group = folder, Actual = "缺陷", File = file };
+                    if (hasAnnotation)
+                    {
+                        string annPath = Path.Combine(annDir, name);
+                        if (File.Exists(annPath)) input.Boxes = ExtractRedBoxes(annPath);
+                        else Console.WriteLine("警告: 缺少标注 " + annPath);
+                    }
+                    list.Add(input);
+                }
+            }
+            return list;
+        }
+
+        private static bool ProcessCompareImage(EvalOptions opt, CompareInput input, List<CompareRecord> records)
+        {
+            string file = input.File;
+            string name = Path.GetFileName(file);
+            if (!string.IsNullOrEmpty(opt.Only)
+                && input.Group.IndexOf(opt.Only, StringComparison.OrdinalIgnoreCase) < 0
+                && name.IndexOf(opt.Only, StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+
+            int w, h;
+            byte[] gray = LoadGray(file, out w, out h);
+            int roiX0, roiX1;
+            bool autoOk = DetectGrayStrip(gray, w, h, out roiX0, out roiX1);
+            if (!autoOk)
+            {
+                roiX0 = Math.Min(728, w - 1);
+                roiX1 = Math.Min(2815, w - 1);
+            }
+            if (roiX0 < 0) roiX0 = 0;
+            if (roiX1 >= w) roiX1 = w - 1;
+            if (roiX1 <= roiX0) { roiX0 = 0; roiX1 = w - 1; }
+            int roiW = roiX1 - roiX0 + 1;
+            byte[] crop = new byte[roiW * h];
+            for (int y = 0; y < h; y++)
+                Buffer.BlockCopy(gray, y * w + roiX0, crop, y * roiW, roiW);
+            double clipRate = 0;
+            if (Math.Abs(opt.Gain - 1.0) > 1e-9 || Math.Abs(opt.Offset) > 1e-9)
+                clipRate = ApplyBrightnessVariant(crop, opt.Gain, opt.Offset);
+
+            int origW = w, origH = h;
+            GrayRoiSource source = new GrayRoiSource
+            {
+                Row0 = 0,
+                Col0 = roiX0,
+                Width = roiW,
+                Height = h,
+                GrayBytes = crop
+            };
+            GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid,
+                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
+            double maxAbs = MaxAbsDetectHeight(data);
+            GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
+            {
+                StandardThreshold = opt.TStd,
+                MinAreaPx2 = opt.MinAreaPx2
+            };
+
+            if (!compareWarmedUp)
+            {
+                // 首图预热三组算法，避免 JIT/首次分配污染计时对比
+                GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
+                AdaptiveHillDiagnostics warmDiag;
+                AdaptiveHillAnalyzer.DetectAutoHysteresis(data, opt.TStd, opt.MinAreaPx2, out warmDiag);
+                AdaptiveHillAnalyzer.DetectMaxTreePersistence(data, opt.TStd, opt.MinAreaPx2, out warmDiag);
+                compareWarmedUp = true;
+            }
+
+            Stopwatch sw = Stopwatch.StartNew();
+            GrayHillDefectResult baselineResult = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
+            sw.Stop();
+            double baselineMs = sw.Elapsed.TotalMilliseconds;
+
+            Stopwatch adaptiveSw = Stopwatch.StartNew();
+            AdaptiveHillDiagnostics autoDiag;
+            GrayHillDefectResult autoResult = AdaptiveHillAnalyzer.DetectAutoHysteresis(
+                data, opt.TStd, opt.MinAreaPx2, out autoDiag);
+            adaptiveSw.Stop();
+            double autoMs = adaptiveSw.Elapsed.TotalMilliseconds;
+
+            adaptiveSw.Restart();
+            AdaptiveHillDiagnostics maxTreeDiag;
+            GrayHillDefectResult maxTreeResult = AdaptiveHillAnalyzer.DetectMaxTreePersistence(
+                data, opt.TStd, opt.MinAreaPx2, out maxTreeDiag);
+            adaptiveSw.Stop();
+            double maxTreeMs = adaptiveSw.Elapsed.TotalMilliseconds;
+
+            bool[] baselineMask;
+            CompareRecord baseRec = EvaluateCompareResult(opt, data, input, "baseline", baselineResult,
+                baselineResult.AdaptiveLowThreshold, 0, 0, 0, baselineMs, maxAbs, clipRate, null, origW, origH, roiX0, roiX1, autoOk,
+                out baselineMask);
+            records.Add(baseRec);
+
+            bool[] tmpMask;
+            CompareRecord autoRec = EvaluateCompareResult(opt, data, input, "auto_hyst", autoResult,
+                autoDiag == null ? 0 : autoDiag.BackgroundLow, 0, 0, 0, autoMs, maxAbs, clipRate,
+                baselineMask, origW, origH, roiX0, roiX1, autoOk, out tmpMask);
+            records.Add(autoRec);
+
+            CompareRecord maxTreeRec = EvaluateCompareResult(opt, data, input, "max_tree", maxTreeResult,
+                maxTreeDiag == null ? 0 : maxTreeDiag.BackgroundLow,
+                maxTreeDiag == null ? 0 : maxTreeDiag.MergeTau,
+                maxTreeDiag == null ? 0 : maxTreeDiag.DefectPeakCount,
+                maxTreeDiag == null ? 0 : maxTreeDiag.SurvivingGroupCount,
+                maxTreeMs, maxAbs, clipRate, baselineMask, origW, origH, roiX0, roiX1, autoOk, out tmpMask);
+            records.Add(maxTreeRec);
+
+            Console.WriteLine("[" + baseRec.Result + "] " + input.Group + " / " + name
+                + " regions base/auto/max=" + baseRec.RegionCount + "/" + autoRec.RegionCount + "/" + maxTreeRec.RegionCount
+                + " maxH=" + maxAbs.ToString("F3", CultureInfo.InvariantCulture)
+                + " low=" + (maxTreeDiag == null ? 0 : maxTreeDiag.BackgroundLow).ToString("F3", CultureInfo.InvariantCulture)
+                + " tau=" + (maxTreeDiag == null ? 0 : maxTreeDiag.MergeTau).ToString("F3", CultureInfo.InvariantCulture)
+                + " peaks=" + (maxTreeDiag == null ? 0 : maxTreeDiag.DefectPeakCount)
+                + " groups=" + (maxTreeDiag == null ? 0 : maxTreeDiag.SurvivingGroupCount)
+                + " ms=" + baselineMs.ToString("F2", CultureInfo.InvariantCulture)
+                + "/" + autoMs.ToString("F2", CultureInfo.InvariantCulture)
+                + "/" + maxTreeMs.ToString("F2", CultureInfo.InvariantCulture));
+            return true;
+        }
+
+        private static CompareRecord EvaluateCompareResult(EvalOptions opt, GraySurfaceData data, CompareInput input,
+            string algo, GrayHillDefectResult hill, double autoLowOrTmin, double mergeTauOrR,
+            int defectPeaks, int survivingGroups, double detectMs, double maxAbs, double clipRate,
+            bool[] baselineMask, int origW, int origH, int roiX0, int roiX1, bool autoOk,
+            out bool[] mask)
+        {
+            List<RegionInfo> regions = BuildRegions(data, hill);
+            int gtTotal = input.Boxes == null ? 0 : input.Boxes.Count;
+            bool[] gtHit = new bool[gtTotal];
+            int gtHitCount = 0;
+            if (gtTotal > 0)
+            {
+                foreach (RegionInfo region in regions)
+                {
+                    for (int i = 0; i < gtTotal; i++)
+                    {
+                        if (gtHit[i]) continue;
+                        if (Overlaps(region, input.Boxes[i]))
+                        {
+                            gtHit[i] = true;
+                            region.MatchedGt = true;
+                            gtHitCount++;
+                        }
+                    }
+                }
+            }
+            bool gtHitAny = gtHitCount > 0;
+            bool gtHitAll = gtTotal > 0 && gtHitCount == gtTotal;
+            string result;
+            string note = "";
+            if (input.Actual == "OK")
+            {
+                result = regions.Count > 0 ? "待检" : "OK";
+                if (regions.Count > 0) note = "OK图检出候选";
+            }
+            else
+            {
+                result = regions.Count > 0 ? "NG" : "OK";
+                if (regions.Count == 0) note = "漏判";
+                else if (gtTotal > 0 && !gtHitAny) note = "检出但未命中GT";
+                else if (gtTotal > 0 && !gtHitAll) note = "部分GT未命中";
+                else if (gtTotal == 0) note = "无标注矩形";
+            }
+            if (!autoOk) note = AppendNote(note, "ROI回退固定值");
+            long totalArea = 0;
+            int totalHill = 0;
+            foreach (RegionInfo region in regions)
+            {
+                totalArea += region.AreaPx2;
+                totalHill += region.HillCells;
+            }
+            mask = BuildMaskFromHill(hill, data);
+            double iou = baselineMask == null ? 1.0 : ComputeMaskIoU(baselineMask, mask);
+            CompareRecord rec = new CompareRecord
+            {
+                Group = input.Group,
+                File = Path.GetFileName(input.File),
+                Actual = input.Actual,
+                Algo = algo,
+                Result = result,
+                RegionCount = regions.Count,
+                GtBoxCount = gtTotal,
+                GtHitBoxes = gtHitCount,
+                GtHitAny = gtHitAny,
+                GtHitAll = gtHitAll,
+                MaxAbsHeight = maxAbs,
+                TotalAreaPx2 = totalArea,
+                TotalHillCells = totalHill,
+                MaskIoU = iou,
+                AutoLowOrTmin = autoLowOrTmin,
+                MergeTauOrR = mergeTauOrR,
+                DefectPeaks = defectPeaks,
+                SurvivingGroups = survivingGroups,
+                DetectMs = detectMs,
+                ClipRate = clipRate,
+                Note = note,
+                Regions = regions
+            };
+            if (opt.CompareImages)
+            {
+                string safeGroup = input.Group;
+                foreach (char ch in Path.GetInvalidFileNameChars()) safeGroup = safeGroup.Replace(ch, '_');
+                string outImg = Path.Combine(opt.OutDir, "compare_images", algo, result, safeGroup, Path.GetFileName(input.File));
+                SaveAnnotated(input.File, outImg, opt.PreviewWidth, origW, origH, roiX0, roiX1, regions);
+            }
+            return rec;
+        }
+
+        private static bool[] BuildMaskFromHill(GrayHillDefectResult hill, GraySurfaceData data)
+        {
+            int gw = data == null ? 0 : data.GridWidth;
+            int gh = data == null ? 0 : data.GridHeight;
+            bool[] mask = new bool[Math.Max(0, gw * gh)];
+            if (hill == null || hill.Labels == null || gw <= 0 || gh <= 0) return mask;
+            int rows = Math.Min(gh, hill.Labels.GetLength(0));
+            int cols = Math.Min(gw, hill.Labels.GetLength(1));
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                    mask[r * gw + c] = hill.Labels[r, c] > 0;
+            }
+            return mask;
+        }
+
+        private static double ComputeMaskIoU(bool[] baseline, bool[] current)
+        {
+            if (baseline == null || current == null) return 0;
+            int len = Math.Min(baseline.Length, current.Length);
+            int inter = 0;
+            int union = 0;
+            for (int i = 0; i < len; i++)
+            {
+                if (baseline[i] || current[i]) union++;
+                if (baseline[i] && current[i]) inter++;
+            }
+            if (union == 0) return 1.0;
+            return (double)inter / union;
+        }
+
+        private static void WriteCompareImagesCsv(string path, List<CompareRecord> records)
+        {
+            using (StreamWriter sw = new StreamWriter(path, false, new UTF8Encoding(false)))
+            {
+                sw.WriteLine("group,file,actual,algo,result,regionCount,gtBoxCount,gtHitBoxes,gtHitAny,gtHitAll,maxAbsHeight,totalAreaPx2,totalHillCells,maskIoU,autoLowOrTmin,mergeTauOrR,defectPeaks,survivingGroups,detectMs,clipRate,note");
+                foreach (CompareRecord r in records)
+                {
+                    sw.WriteLine(string.Join(",", new string[]
+                    {
+                        Csv(r.Group), Csv(r.File), r.Actual, r.Algo, r.Result,
+                        r.RegionCount.ToString(CultureInfo.InvariantCulture),
+                        r.GtBoxCount.ToString(CultureInfo.InvariantCulture),
+                        r.GtHitBoxes.ToString(CultureInfo.InvariantCulture),
+                        r.GtHitAny ? "1" : "0",
+                        r.GtHitAll ? "1" : "0",
+                        r.MaxAbsHeight.ToString("F4", CultureInfo.InvariantCulture),
+                        r.TotalAreaPx2.ToString(CultureInfo.InvariantCulture),
+                        r.TotalHillCells.ToString(CultureInfo.InvariantCulture),
+                        r.MaskIoU.ToString("F4", CultureInfo.InvariantCulture),
+                        r.AutoLowOrTmin.ToString("F4", CultureInfo.InvariantCulture),
+                        r.MergeTauOrR.ToString("F4", CultureInfo.InvariantCulture),
+                        r.DefectPeaks.ToString(CultureInfo.InvariantCulture),
+                        r.SurvivingGroups.ToString(CultureInfo.InvariantCulture),
+                        r.DetectMs.ToString("F3", CultureInfo.InvariantCulture),
+                        r.ClipRate.ToString("F5", CultureInfo.InvariantCulture),
+                        Csv(r.Note)
+                    }));
+                }
+            }
+        }
+
+        private static void WriteCompareRegionsCsv(string path, List<CompareRecord> records)
+        {
+            using (StreamWriter sw = new StreamWriter(path, false, new UTF8Encoding(false)))
+            {
+                sw.WriteLine("group,file,algo,result,regionId,minCol,maxCol,minRow,maxRow,peakCol,peakRow,peakHeight,signedPeak,bright,areaPx2,hillCells,bridgeCells,matchedGt");
+                foreach (CompareRecord rec in records)
+                {
+                    foreach (RegionInfo r in rec.Regions)
+                    {
+                        sw.WriteLine(string.Join(",", new string[]
+                        {
+                            Csv(rec.Group), Csv(rec.File), rec.Algo, rec.Result,
+                            r.Id.ToString(CultureInfo.InvariantCulture),
+                            r.Col1.ToString(CultureInfo.InvariantCulture),
+                            r.Col2.ToString(CultureInfo.InvariantCulture),
+                            r.Row1.ToString(CultureInfo.InvariantCulture),
+                            r.Row2.ToString(CultureInfo.InvariantCulture),
+                            r.PeakCol.ToString(CultureInfo.InvariantCulture),
+                            r.PeakRow.ToString(CultureInfo.InvariantCulture),
+                            r.PeakHeight.ToString("F4", CultureInfo.InvariantCulture),
+                            r.SignedPeak.ToString("F4", CultureInfo.InvariantCulture),
+                            r.Bright ? "1" : "0",
+                            r.AreaPx2.ToString(CultureInfo.InvariantCulture),
+                            r.HillCells.ToString(CultureInfo.InvariantCulture),
+                            r.BridgeCells.ToString(CultureInfo.InvariantCulture),
+                            r.MatchedGt ? "1" : "0"
+                        }));
+                    }
+                }
+            }
+        }
+
+        private static string BuildCompareSummary(EvalOptions opt, List<CompareRecord> records, double seconds)
+        {
+            string[] algos = { "baseline", "auto_hyst", "max_tree" };
+            Dictionary<string, List<CompareRecord>> byAlgo = new Dictionary<string, List<CompareRecord>>();
+            for (int i = 0; i < algos.Length; i++) byAlgo[algos[i]] = new List<CompareRecord>();
+            foreach (CompareRecord r in records)
+            {
+                if (!byAlgo.ContainsKey(r.Algo)) byAlgo[r.Algo] = new List<CompareRecord>();
+                byAlgo[r.Algo].Add(r);
+            }
+            int imageCount = 0;
+            HashSet<string> fileSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int gtBoxes = 0;
+            double maxClipRate = 0;
+            foreach (CompareRecord r in records)
+            {
+                fileSet.Add(r.Group + "/" + r.File);
+                if (r.Algo == "baseline") gtBoxes += r.GtBoxCount;
+                if (r.ClipRate > maxClipRate) maxClipRate = r.ClipRate;
+            }
+            imageCount = fileSet.Count;
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("# 判定参数自适应离线原型对比");
+            sb.AppendLine();
+            sb.AppendLine("- 测试根目录: " + opt.Root);
+            sb.AppendLine("- 图像总数: " + imageCount);
+            sb.AppendLine("- 参数: Tstd=" + opt.TStd.ToString("F3", CultureInfo.InvariantCulture)
+                + "，MaxGrid=" + opt.MaxGrid
+                + "，MinArea=" + opt.MinAreaPx2);
+            sb.AppendLine("- 亮度变体: Gain=" + opt.Gain.ToString("F3", CultureInfo.InvariantCulture)
+                + "，Offset=" + opt.Offset.ToString("F1", CultureInfo.InvariantCulture)
+                + "，灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture)
+                + "，最大限幅占比=" + (maxClipRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%");
+            sb.AppendLine("- 算法: `baseline`=插件当前自适应滞回实现（GrayHillDefectAnalyzer）；`auto_hyst`=离线原型自动背景噪声底滞回参考；`max_tree`=max-tree 0D 持续性（峰-鞍持续量自动归并 + 背景噪声底记号分水岭，无 Tmin/R）");
+            sb.AppendLine("- 自动参数口径: 背景噪声底 = 有效非种子格 |h| 中值 + 3×1.4826×MAD（上限 0.85×Tstd）；max-tree 归并阈值 τ = 背景噪声底");
+            sb.AppendLine("- 分类口径: OK 图有候选→待检；缺陷图有候选→NG；无候选→OK（缺陷图即漏判）");
+            sb.AppendLine();
+            sb.AppendLine("## 总览");
+            sb.AppendLine();
+            sb.AppendLine("| 算法 | OK 误检待检 | 缺陷检出 | 缺陷漏判 | 总候选数 | OK 候选数 | 缺陷候选数 | 平均候选/图 | 平均 mask IoU(对基线) | 平均检测耗时 ms |");
+            sb.AppendLine("|---|---|---|---|---|---|---|---|---|---|");
+            foreach (string algo in algos)
+            {
+                List<CompareRecord> list = byAlgo[algo];
+                int okActual = 0, okPending = 0, defectActual = 0, defectDetected = 0, defectMissed = 0;
+                int totalRegions = 0, okRegions = 0, defectRegions = 0;
+                double iouSum = 0, msSum = 0;
+                foreach (CompareRecord r in list)
+                {
+                    totalRegions += r.RegionCount;
+                    msSum += r.DetectMs;
+                    iouSum += r.MaskIoU;
+                    if (r.Actual == "OK")
+                    {
+                        okActual++;
+                        okRegions += r.RegionCount;
+                        if (r.Result == "待检") okPending++;
+                    }
+                    else
+                    {
+                        defectActual++;
+                        defectRegions += r.RegionCount;
+                        if (r.RegionCount > 0) defectDetected++;
+                        else defectMissed++;
+                    }
+                }
+                sb.AppendLine("| " + algo
+                    + " | " + okPending + " / " + okActual
+                    + " | " + defectDetected + " / " + defectActual
+                    + " | " + defectMissed
+                    + " | " + totalRegions
+                    + " | " + okRegions
+                    + " | " + defectRegions
+                    + " | " + (list.Count > 0 ? ((double)totalRegions / list.Count).ToString("F2", CultureInfo.InvariantCulture) : "-")
+                    + " | " + (list.Count > 0 ? (iouSum / list.Count).ToString("F3", CultureInfo.InvariantCulture) : "-")
+                    + " | " + (list.Count > 0 ? (msSum / list.Count).ToString("F3", CultureInfo.InvariantCulture) : "-")
+                    + " |");
+            }
+            sb.AppendLine();
+            AppendHeightMarginSection(sb, byAlgo, algos);
+            AppendGtSection(sb, byAlgo, algos, gtBoxes);
+            sb.AppendLine("## 分组结果");
+            sb.AppendLine();
+            sb.AppendLine("| 算法 | 分组 | 总数 | OK | NG | 待检 |");
+            sb.AppendLine("|---|---|---|---|---|---|");
+            foreach (string algo in algos)
+            {
+                Dictionary<string, int[]> groupStats = new Dictionary<string, int[]>();
+                foreach (CompareRecord r in byAlgo[algo])
+                {
+                    int[] s;
+                    if (!groupStats.TryGetValue(r.Group, out s))
+                    {
+                        s = new int[4];
+                        groupStats[r.Group] = s;
+                    }
+                    s[0]++;
+                    if (r.Result == "OK") s[1]++;
+                    else if (r.Result == "NG") s[2]++;
+                    else s[3]++;
+                }
+                foreach (KeyValuePair<string, int[]> kv in groupStats)
+                {
+                    sb.AppendLine("| " + algo + " | " + kv.Key + " | " + kv.Value[0] + " | " + kv.Value[1]
+                        + " | " + kv.Value[2] + " | " + kv.Value[3] + " |");
+                }
+            }
+            sb.AppendLine();
+            sb.AppendLine("## 漏判清单");
+            sb.AppendLine();
+            foreach (string algo in algos)
+            {
+                List<string> missed = new List<string>();
+                foreach (CompareRecord r in byAlgo[algo])
+                {
+                    if (r.Actual != "OK" && r.RegionCount == 0) missed.Add(r.Group + "/" + r.File);
+                }
+                sb.AppendLine("- " + algo + ": " + (missed.Count == 0 ? "无" : string.Join("；", missed)));
+            }
+            sb.AppendLine();
+            sb.AppendLine("## OK 图误检待检清单");
+            sb.AppendLine();
+            foreach (string algo in algos)
+            {
+                List<string> okPending = new List<string>();
+                foreach (CompareRecord r in byAlgo[algo])
+                {
+                    if (r.Actual == "OK" && r.Result == "待检") okPending.Add(r.File);
+                }
+                sb.AppendLine("- " + algo + ": " + (okPending.Count == 0 ? "无" : string.Join("；", okPending)));
+            }
+            sb.AppendLine();
+
+            // 与基线逐图结果/候选数差异
+            Dictionary<string, CompareRecord> baseByKey = new Dictionary<string, CompareRecord>(StringComparer.OrdinalIgnoreCase);
+            foreach (CompareRecord r in byAlgo["baseline"])
+                baseByKey[r.Group + "/" + r.File] = r;
+            sb.AppendLine("## 与基线差异");
+            sb.AppendLine();
+            foreach (string algo in new string[] { "auto_hyst", "max_tree" })
+            {
+                List<string> resultDiffs = new List<string>();
+                List<CountDiffLine> countDiffs = new List<CountDiffLine>();
+                int countDiffImages = 0;
+                long countAbsDiff = 0;
+                foreach (CompareRecord r in byAlgo[algo])
+                {
+                    CompareRecord b;
+                    if (!baseByKey.TryGetValue(r.Group + "/" + r.File, out b)) continue;
+                    if (r.Result != b.Result) resultDiffs.Add(r.Group + "/" + r.File + ":" + b.Result + "->" + r.Result);
+                    if (r.RegionCount != b.RegionCount)
+                    {
+                        int diff = Math.Abs(r.RegionCount - b.RegionCount);
+                        countDiffImages++;
+                        countAbsDiff += diff;
+                        countDiffs.Add(new CountDiffLine
+                        {
+                            AbsDiff = diff,
+                            Line = diff + "|" + r.Group + "/" + r.File
+                                + "|基线=" + b.RegionCount + "|" + algo + "=" + r.RegionCount
+                        });
+                    }
+                }
+                sb.AppendLine("- " + algo + ": 逐图分类结果差异 " + resultDiffs.Count + " 张"
+                    + (resultDiffs.Count > 0 ? "（" + string.Join("；", resultDiffs) + "）" : "")
+                    + "；候选数不同 " + countDiffImages + " 张，绝对差合计 " + countAbsDiff);
+                countDiffs.Sort((x, y) =>
+                {
+                    int cmp = y.AbsDiff.CompareTo(x.AbsDiff);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(x.Line, y.Line);
+                });
+                int shown = 0;
+                foreach (CountDiffLine item in countDiffs)
+                {
+                    if (shown >= 8) break;
+                    sb.AppendLine("  - " + item.Line);
+                    shown++;
+                }
+                sb.AppendLine("  平均总候选面积(px²): 基线=" + AvgTotalArea(byAlgo["baseline"]).ToString("F1", CultureInfo.InvariantCulture)
+                    + "，" + algo + "=" + AvgTotalArea(byAlgo[algo]).ToString("F1", CultureInfo.InvariantCulture)
+                    + "；平均总候选格数: 基线=" + AvgTotalHill(byAlgo["baseline"]).ToString("F1", CultureInfo.InvariantCulture)
+                    + "，" + algo + "=" + AvgTotalHill(byAlgo[algo]).ToString("F1", CultureInfo.InvariantCulture));
+            }
+            sb.AppendLine();
+            sb.AppendLine("## 自动参数统计");
+            sb.AppendLine();
+            sb.AppendLine("| 指标 | 最小 | 中位 | 最大 |");
+            sb.AppendLine("|---|---|---|---|");
+            List<double> lowValues = new List<double>();
+            foreach (CompareRecord r in byAlgo["auto_hyst"]) lowValues.Add(r.AutoLowOrTmin);
+            AppendStatRow(sb, "背景噪声底 autoLow", lowValues);
+            List<double> tauValues = new List<double>();
+            foreach (CompareRecord r in byAlgo["max_tree"]) tauValues.Add(r.MergeTauOrR);
+            AppendStatRow(sb, "max-tree 归并阈值 tau", tauValues);
+            List<double> peakValues = new List<double>();
+            List<double> groupValues = new List<double>();
+            foreach (CompareRecord r in byAlgo["max_tree"])
+            {
+                peakValues.Add(r.DefectPeaks);
+                groupValues.Add(r.SurvivingGroups);
+            }
+            AppendStatRow(sb, "max-tree 种子峰数/图", peakValues);
+            AppendStatRow(sb, "max-tree 保留峰组数/图", groupValues);
+            sb.AppendLine();
+            if (gtBoxes == 0)
+                sb.AppendLine("注: 当前测试集未提供标注矩形（gtBoxCount=0），GT 命中对比为 N/A（见“GT 命中对比”），对比以分组检出、候选几何与高度余量统计为准。");
+            sb.AppendLine("- 评测总耗时: " + seconds.ToString("F1", CultureInfo.InvariantCulture) + " s");
+            sb.AppendLine("- 明细见 compare_images.csv / compare_regions.csv。");
+            return sb.ToString();
+        }
+
+        private static void AppendHeightMarginSection(StringBuilder sb,
+            Dictionary<string, List<CompareRecord>> byAlgo, string[] algos)
+        {
+            sb.AppendLine("## 判定高度余量");
+            sb.AppendLine();
+            double okMax = -1;
+            string okMaxFile = "-";
+            double defMin = double.MaxValue;
+            string defMinFile = "-";
+            foreach (CompareRecord r in byAlgo["baseline"])
+            {
+                if (r.Actual == "OK")
+                {
+                    if (r.MaxAbsHeight > okMax) { okMax = r.MaxAbsHeight; okMaxFile = r.File; }
+                }
+                else
+                {
+                    if (r.MaxAbsHeight < defMin) { defMin = r.MaxAbsHeight; defMinFile = r.File; }
+                }
+            }
+            if (okMax < 0) okMax = 0;
+            if (defMin == double.MaxValue) defMin = 0;
+            sb.AppendLine("- 高度场数据级（三算法共用，MaxAbsHeight=max|h|）: OK 图最高 " + HeightText(okMax)
+                + "（" + okMaxFile + "）；缺陷图最低 " + HeightText(defMin)
+                + "（" + defMinFile + "）；差值(缺陷最低-OK最高)=" + HeightText(defMin - okMax)
+                + "。差值≤0 表示存在 OK 图峰值达到/超过标准阈值，单靠标准阈值无法消除全部误检源。");
+            sb.AppendLine();
+            sb.AppendLine("| 算法 | OK 未检出图最高 maxH | OK 检出图最高 maxH | 缺陷检出图最低 maxH | 缺陷漏判图最高 maxH |");
+            sb.AppendLine("|---|---|---|---|---|");
+            foreach (string algo in algos)
+            {
+                double? okClean = null;
+                double? okDetected = null;
+                double? defectDetected = null;
+                double? defectMissed = null;
+                foreach (CompareRecord r in byAlgo[algo])
+                {
+                    if (r.Actual == "OK")
+                    {
+                        if (r.Result == "OK")
+                        {
+                            if (!okClean.HasValue || r.MaxAbsHeight > okClean.Value) okClean = r.MaxAbsHeight;
+                        }
+                        else
+                        {
+                            if (!okDetected.HasValue || r.MaxAbsHeight > okDetected.Value) okDetected = r.MaxAbsHeight;
+                        }
+                    }
+                    else
+                    {
+                        if (r.RegionCount > 0)
+                        {
+                            if (!defectDetected.HasValue || r.MaxAbsHeight < defectDetected.Value) defectDetected = r.MaxAbsHeight;
+                        }
+                        else
+                        {
+                            if (!defectMissed.HasValue || r.MaxAbsHeight > defectMissed.Value) defectMissed = r.MaxAbsHeight;
+                        }
+                    }
+                }
+                sb.AppendLine("| " + algo + " | " + HeightText(okClean) + " | " + HeightText(okDetected)
+                    + " | " + HeightText(defectDetected) + " | " + HeightText(defectMissed) + " |");
+            }
+            sb.AppendLine();
+        }
+
+        private static void AppendGtSection(StringBuilder sb,
+            Dictionary<string, List<CompareRecord>> byAlgo, string[] algos, int gtBoxes)
+        {
+            sb.AppendLine("## GT 命中对比");
+            sb.AppendLine();
+            if (gtBoxes == 0)
+                sb.AppendLine("当前测试集未提供标注矩形（gtBoxCount=0），以下 GT 指标不适用（N/A）。");
+            sb.AppendLine();
+            sb.AppendLine("| 算法 | 标注框命中 | 命中率 | 缺陷图命中任一 | 缺陷图命中全部 | 检出但未命中GT |");
+            sb.AppendLine("|---|---|---|---|---|---|");
+            foreach (string algo in algos)
+            {
+                int boxTotal = 0;
+                int boxHits = 0;
+                int hitAny = 0;
+                int hitAll = 0;
+                int detectedNotGt = 0;
+                foreach (CompareRecord r in byAlgo[algo])
+                {
+                    boxTotal += r.GtBoxCount;
+                    boxHits += r.GtHitBoxes;
+                    if (r.Actual != "OK" && r.RegionCount > 0)
+                    {
+                        if (r.GtHitAny) hitAny++;
+                        if (r.GtHitAll) hitAll++;
+                        if (r.GtBoxCount > 0 && !r.GtHitAny) detectedNotGt++;
+                    }
+                }
+                string rate = boxTotal > 0
+                    ? ((double)boxHits / boxTotal * 100).ToString("F2", CultureInfo.InvariantCulture) + "%"
+                    : "N/A";
+                sb.AppendLine("| " + algo + " | " + boxHits + " / " + boxTotal + " | " + rate
+                    + " | " + (boxTotal > 0 ? hitAny.ToString(CultureInfo.InvariantCulture) : "N/A")
+                    + " | " + (boxTotal > 0 ? hitAll.ToString(CultureInfo.InvariantCulture) : "N/A")
+                    + " | " + (boxTotal > 0 ? detectedNotGt.ToString(CultureInfo.InvariantCulture) : "N/A") + " |");
+            }
+            sb.AppendLine();
+        }
+
+        private static string HeightText(double? value)
+        {
+            return value.HasValue ? value.Value.ToString("F4", CultureInfo.InvariantCulture) : "-";
+        }
+
+        private static double AvgTotalArea(List<CompareRecord> list)
+        {
+            if (list == null || list.Count == 0) return 0;
+            double sum = 0;
+            foreach (CompareRecord r in list) sum += r.TotalAreaPx2;
+            return sum / list.Count;
+        }
+
+        private static double AvgTotalHill(List<CompareRecord> list)
+        {
+            if (list == null || list.Count == 0) return 0;
+            double sum = 0;
+            foreach (CompareRecord r in list) sum += r.TotalHillCells;
+            return sum / list.Count;
+        }
+
+        private static void AppendStatRow(StringBuilder sb, string name, List<double> values)
+        {
+            if (values == null || values.Count == 0)
+            {
+                sb.AppendLine("| " + name + " | - | - | - |");
+                return;
+            }
+            List<double> sorted = new List<double>(values);
+            sorted.Sort();
+            double median;
+            int n = sorted.Count;
+            if ((n & 1) == 1) median = sorted[n / 2];
+            else median = (sorted[n / 2 - 1] + sorted[n / 2]) * 0.5;
+            sb.AppendLine("| " + name
+                + " | " + sorted[0].ToString("F4", CultureInfo.InvariantCulture)
+                + " | " + median.ToString("F4", CultureInfo.InvariantCulture)
+                + " | " + sorted[n - 1].ToString("F4", CultureInfo.InvariantCulture)
+                + " |");
+        }
+
+        /// <summary>自适应原型与插件实现边界自检：空图、平场、单峰、屏蔽阻断、NaN、平顶、负极性、极小阈值。</summary>
+        private static int RunAdaptiveSelfCheck()
+        {
+            int failures = 0;
+            CheckAdaptiveCase("null-input", () =>
+            {
+                AdaptiveHillDiagnostics d1, d2;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(null, 0.5, 0, out d1);
+                GrayHillDefectResult b = AdaptiveHillAnalyzer.DetectMaxTreePersistence(null, 0.5, 0, out d2);
+                GrayHillDefectResult p = DetectPlugin(null, 0.5);
+                GrayHillDefectResult pZero = DetectPlugin(null, 0.0);
+                return a.RegionCount == 0 && b.RegionCount == 0 && p.RegionCount == 0
+                    && LowValid(p, 0.5) && LowValid(pZero, 0.0);
+            }, ref failures);
+
+            CheckAdaptiveCase("empty-grid", () =>
+            {
+                GraySurfaceData data = MakeSyntheticData(0, 0, null, null);
+                AdaptiveHillDiagnostics d1, d2;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(data, 0.5, 0, out d1);
+                GrayHillDefectResult b = AdaptiveHillAnalyzer.DetectMaxTreePersistence(data, 0.5, 0, out d2);
+                GrayHillDefectResult p = DetectPlugin(data, 0.5);
+                return a.RegionCount == 0 && b.RegionCount == 0 && p.RegionCount == 0 && LowValid(p, 0.5);
+            }, ref failures);
+
+            CheckAdaptiveCase("flat-zero", () =>
+            {
+                GraySurfaceData data = MakeSyntheticData(16, 16, null, null);
+                AdaptiveHillDiagnostics d1, d2;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(data, 0.5, 0, out d1);
+                GrayHillDefectResult b = AdaptiveHillAnalyzer.DetectMaxTreePersistence(data, 0.5, 0, out d2);
+                GrayHillDefectResult p = DetectPlugin(data, 0.5);
+                return a.RegionCount == 0 && b.RegionCount == 0 && p.RegionCount == 0 && LowValid(p, 0.5);
+            }, ref failures);
+
+            CheckAdaptiveCase("all-masked", () =>
+            {
+                bool[,] mask = new bool[4, 4];
+                for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) mask[r, c] = true;
+                GraySurfaceData data = MakeSyntheticData(4, 4, null, mask);
+                AdaptiveHillDiagnostics d1;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(data, 0.5, 0, out d1);
+                GrayHillDefectResult p = DetectPlugin(data, 0.5);
+                return a.RegionCount == 0 && p.RegionCount == 0 && LowValid(p, 0.5);
+            }, ref failures);
+
+            CheckAdaptiveCase("single-peak", () =>
+            {
+                float[,] h = new float[16, 16];
+                h[8, 8] = 0.7f;
+                GraySurfaceData data = MakeSyntheticData(16, 16, h, null);
+                AdaptiveHillDiagnostics d1, d2;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(data, 0.5, 0, out d1);
+                GrayHillDefectResult b = AdaptiveHillAnalyzer.DetectMaxTreePersistence(data, 0.5, 0, out d2);
+                GrayHillDefectResult p = DetectPlugin(data, 0.5);
+                return a.RegionCount == 1 && b.RegionCount == 1 && p.RegionCount == 1 && LowValid(p, 0.5)
+                    && a.Regions[0].PeakRow == 8 && a.Regions[0].PeakCol == 8
+                    && b.Regions[0].PeakRow == 8 && b.Regions[0].PeakCol == 8
+                    && p.Regions[0].PeakRow == 8 && p.Regions[0].PeakCol == 8
+                    && Math.Abs(a.Regions[0].PeakHeight - 0.7) < 1e-4
+                    && Math.Abs(b.Regions[0].PeakHeight - 0.7) < 1e-4
+                    && Math.Abs(p.Regions[0].PeakHeight - 0.7) < 1e-4;
+            }, ref failures);
+
+            CheckAdaptiveCase("masked-bridge", () =>
+            {
+                float[,] h = new float[9, 9];
+                h[4, 1] = 0.7f;
+                h[4, 2] = 0.35f;
+                h[4, 3] = 0.6f;
+                h[4, 4] = 0.35f;
+                h[4, 5] = 0.7f;
+                bool[,] mask = new bool[9, 9];
+                mask[4, 3] = true;
+                GraySurfaceData data = MakeSyntheticData(9, 9, h, mask);
+                AdaptiveHillDiagnostics d1, d2;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(data, 0.5, 0, out d1);
+                GrayHillDefectResult b = AdaptiveHillAnalyzer.DetectMaxTreePersistence(data, 0.5, 0, out d2);
+                GrayHillDefectResult p = DetectPlugin(data, 0.5);
+                return a.RegionCount == 2 && b.RegionCount == 2 && p.RegionCount == 2 && LowValid(p, 0.5)
+                    && a.Labels[4, 3] == 0 && b.Labels[4, 3] == 0 && p.Labels[4, 3] == 0;
+            }, ref failures);
+
+            CheckAdaptiveCase("nan-block", () =>
+            {
+                float[,] h = new float[9, 9];
+                h[4, 2] = 0.7f;
+                h[4, 3] = 0.35f;
+                h[4, 4] = float.NaN;
+                h[4, 5] = 0.35f;
+                h[4, 6] = 0.7f;
+                GraySurfaceData data = MakeSyntheticData(9, 9, h, null);
+                AdaptiveHillDiagnostics d1, d2;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(data, 0.5, 0, out d1);
+                GrayHillDefectResult b = AdaptiveHillAnalyzer.DetectMaxTreePersistence(data, 0.5, 0, out d2);
+                GrayHillDefectResult p = DetectPlugin(data, 0.5);
+                return a.RegionCount == 2 && b.RegionCount == 2 && p.RegionCount == 2 && LowValid(p, 0.5)
+                    && a.Labels[4, 4] == 0 && b.Labels[4, 4] == 0 && p.Labels[4, 4] == 0;
+            }, ref failures);
+
+            CheckAdaptiveCase("flat-top-plateau", () =>
+            {
+                float[,] h = new float[16, 16];
+                h[8, 8] = 0.8f;
+                h[8, 9] = 0.8f;
+                GraySurfaceData data = MakeSyntheticData(16, 16, h, null);
+                AdaptiveHillDiagnostics d1, d2;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(data, 0.5, 0, out d1);
+                GrayHillDefectResult b = AdaptiveHillAnalyzer.DetectMaxTreePersistence(data, 0.5, 0, out d2);
+                GrayHillDefectResult p = DetectPlugin(data, 0.5);
+                return a.RegionCount == 1 && b.RegionCount == 1 && p.RegionCount == 1 && LowValid(p, 0.5)
+                    && b.Regions[0].HillCells == 2 && p.Regions[0].HillCells == 2;
+            }, ref failures);
+
+            CheckAdaptiveCase("negative-polarity", () =>
+            {
+                float[,] h = new float[16, 16];
+                h[8, 8] = -0.7f;
+                GraySurfaceData data = MakeSyntheticData(16, 16, h, null);
+                AdaptiveHillDiagnostics d1, d2;
+                GrayHillDefectResult a = AdaptiveHillAnalyzer.DetectAutoHysteresis(data, 0.5, 0, out d1);
+                GrayHillDefectResult b = AdaptiveHillAnalyzer.DetectMaxTreePersistence(data, 0.5, 0, out d2);
+                GrayHillDefectResult p = DetectPlugin(data, 0.5);
+                return a.RegionCount == 1 && b.RegionCount == 1 && p.RegionCount == 1 && LowValid(p, 0.5)
+                    && Math.Abs(a.Regions[0].PeakHeight - 0.7) < 1e-4
+                    && Math.Abs(b.Regions[0].PeakHeight - 0.7) < 1e-4
+                    && Math.Abs(p.Regions[0].PeakHeight - 0.7) < 1e-4;
+            }, ref failures);
+
+            CheckAdaptiveCase("tiny-threshold", () =>
+            {
+                float[,] h = new float[16, 16];
+                h[8, 8] = 0.9f;
+                GraySurfaceData data = MakeSyntheticData(16, 16, h, null);
+                GrayHillDefectResult p1 = DetectPlugin(data, 1e-4);
+                GrayHillDefectResult p2 = DetectPlugin(data, 1e-6);
+                GrayHillDefectResult p0 = DetectPlugin(data, 0.0);
+                return LowValid(p1, 1e-4) && LowValid(p2, 1e-6) && LowValid(p0, 0.0)
+                    && p1.RegionCount == 1 && p2.RegionCount == 1 && p0.RegionCount == 1;
+            }, ref failures);
+
+            return failures == 0 ? 0 : 1;
+        }
+
+        /// <summary>人工分拣归档自检：误判/漏判目录、文件名保留、内容一致、覆盖、源文件保留、边界提示。</summary>
+        private static int RunSortingSelfCheck()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "FastDefectCoatSortingCheck_" + Guid.NewGuid().ToString("N"));
+            int failures = 0;
+            try
+            {
+                string sourceDir = Path.Combine(root, "source");
+                Directory.CreateDirectory(sourceDir);
+                string source = Path.Combine(sourceDir, "sample.jpg");
+                byte[] payload = { 1, 2, 3, 4, 5, 6, 7, 8 };
+                File.WriteAllBytes(source, payload);
+
+                CheckSortingCase("misjudge-copy", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, root, SortingArchiveService.MisjudgeFolderName);
+                    string expected = Path.GetFullPath(Path.Combine(root, "误判", "sample.jpg"));
+                    return r.Success && File.Exists(expected)
+                        && string.Equals(Path.GetFullPath(r.DestinationPath), expected, StringComparison.OrdinalIgnoreCase)
+                        && BytesEqual(File.ReadAllBytes(expected), payload) && File.Exists(source);
+                }, ref failures);
+
+                CheckSortingCase("missed-copy", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, root, SortingArchiveService.MissedFolderName);
+                    string expected = Path.GetFullPath(Path.Combine(root, "漏判", "sample.jpg"));
+                    return r.Success && File.Exists(expected)
+                        && BytesEqual(File.ReadAllBytes(expected), payload) && File.Exists(source);
+                }, ref failures);
+
+                CheckSortingCase("overwrite-existing", () =>
+                {
+                    string expected = Path.Combine(root, "误判", "sample.jpg");
+                    File.WriteAllBytes(expected, new byte[] { 9, 9 });
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, root, SortingArchiveService.MisjudgeFolderName);
+                    return r.Success && BytesEqual(File.ReadAllBytes(expected), payload);
+                }, ref failures);
+
+                CheckSortingCase("same-path-preserve", () =>
+                {
+                    string insideDir = Path.Combine(root, "误判");
+                    Directory.CreateDirectory(insideDir);
+                    string inside = Path.Combine(insideDir, "same.jpg");
+                    File.WriteAllBytes(inside, payload);
+                    SortingArchiveResult r = SortingArchiveService.Archive(inside, root, SortingArchiveService.MisjudgeFolderName);
+                    return r.Success && File.Exists(inside) && BytesEqual(File.ReadAllBytes(inside), payload);
+                }, ref failures);
+
+                CheckSortingCase("missing-source", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(
+                        Path.Combine(sourceDir, "not-exist.jpg"), root, SortingArchiveService.MisjudgeFolderName);
+                    return !r.Success && !string.IsNullOrWhiteSpace(r.Message);
+                }, ref failures);
+
+                CheckSortingCase("empty-root", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, "", SortingArchiveService.MisjudgeFolderName);
+                    return !r.Success && !string.IsNullOrWhiteSpace(r.Message);
+                }, ref failures);
+
+                CheckSortingCase("invalid-category", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, root, "其他");
+                    return !r.Success && !string.IsNullOrWhiteSpace(r.Message);
+                }, ref failures);
+
+                CheckSortingCase("quoted-root-trim", () =>
+                {
+                    string quotedRoot = "\"" + root + "\"";
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, quotedRoot, SortingArchiveService.MissedFolderName);
+                    return r.Success && File.Exists(Path.Combine(root, "漏判", "sample.jpg"));
+                }, ref failures);
+
+                CheckSortingCase("relative-root-rejected", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, "relative_root", SortingArchiveService.MisjudgeFolderName);
+                    return !r.Success && !string.IsNullOrWhiteSpace(r.Message);
+                }, ref failures);
+
+                CheckSortingCase("invalid-char-root-rejected", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, root + "|bad", SortingArchiveService.MisjudgeFolderName);
+                    return !r.Success && !string.IsNullOrWhiteSpace(r.Message);
+                }, ref failures);
+
+                CheckSortingCase("drive-relative-root-rejected", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, "C:relative", SortingArchiveService.MissedFolderName);
+                    return !r.Success && !string.IsNullOrWhiteSpace(r.Message);
+                }, ref failures);
+
+                CheckSortingCase("valid-root-multilevel-trailing-unc", () =>
+                {
+                    bool multiLevel = SortingArchiveService.IsValidRootPath(Path.Combine(root, "a", "b"));
+                    bool trailing = SortingArchiveService.IsValidRootPath(root + Path.DirectorySeparatorChar);
+                    bool unc = SortingArchiveService.IsValidRootPath(@"\\server\share\folder");
+                    bool badUnc = SortingArchiveService.IsValidRootPath(@"\\server");
+                    bool badName = SortingArchiveService.IsValidRootPath(root + Path.DirectorySeparatorChar + "bad|name");
+                    return multiLevel && trailing && unc && !badUnc && !badName;
+                }, ref failures);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("FAIL sorting-exception exception=" + ex.Message);
+                failures++;
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+            }
+            return failures == 0 ? 0 : 1;
+        }
+
+        private static void CheckSortingCase(string name, Func<bool> test, ref int failures)
+        {
+            bool ok;
+            try
+            {
+                ok = test();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("FAIL sorting-" + name + " exception=" + ex.Message);
+                failures++;
+                return;
+            }
+            Console.WriteLine((ok ? "PASS " : "FAIL ") + "sorting-" + name);
+            if (!ok) failures++;
+        }
+
+        private static bool BytesEqual(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        private static GrayHillDefectResult DetectPlugin(GraySurfaceData data, double standardThreshold)
+        {
+            return GrayHillDefectAnalyzer.Detect(data,
+                new GrayHillDefectOptions { StandardThreshold = standardThreshold, MinAreaPx2 = 0 });
+        }
+
+        private static bool LowValid(GrayHillDefectResult result, double standardThreshold)
+        {
+            if (result == null) return false;
+            double low = result.AdaptiveLowThreshold;
+            if (standardThreshold > 0) return low > 0 && low < standardThreshold;
+            return Math.Abs(low) <= 1e-12;
+        }
+
+        private static void CheckAdaptiveCase(string name, Func<bool> test, ref int failures)
+        {
+            bool ok;
+            try
+            {
+                ok = test();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("FAIL adaptive-" + name + " exception=" + ex.Message);
+                failures++;
+                return;
+            }
+            Console.WriteLine((ok ? "PASS " : "FAIL ") + "adaptive-" + name);
+            if (!ok) failures++;
+        }
+
+        private static GraySurfaceData MakeSyntheticData(int gw, int gh, float[,] heights, bool[,] masked)
+        {
+            float[,] h = heights ?? new float[gh, gw];
+            return new GraySurfaceData
+            {
+                GridWidth = gw,
+                GridHeight = gh,
+                SourceWidth = gw,
+                SourceHeight = gh,
+                Heights = h,
+                DetectHeights = h,
+                Masked = masked ?? new bool[gh, gw]
+            };
         }
 
         private static void ProcessImage(EvalOptions opt, string group, string actual, string file,
@@ -444,8 +1590,6 @@ namespace DefectCoatEval
             GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
             {
                 StandardThreshold = opt.TStd,
-                MinThreshold = opt.TMin,
-                IntervalPx = opt.IntervalPx,
                 MinAreaPx2 = opt.MinAreaPx2
             };
             GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
@@ -486,10 +1630,11 @@ namespace DefectCoatEval
             {
                 result = regions.Count > 0 ? "NG" : "OK";
                 if (regions.Count == 0) note = "漏判";
-                else if (!gtHitAny) note = "检出但未命中GT";
-                else if (!gtHitAll) note = "部分GT未命中";
-                if (!autoOk) note = AppendNote(note, "ROI回退固定值");
+                else if (gtTotal > 0 && !gtHitAny) note = "检出但未命中GT";
+                else if (gtTotal > 0 && !gtHitAll) note = "部分GT未命中";
+                else if (gtTotal == 0) note = "无标注矩形";
             }
+            if (!autoOk) note = AppendNote(note, "ROI回退固定值");
 
             string outImg = Path.Combine(opt.OutDir, result, name);
             SaveAnnotated(file, outImg, opt.PreviewWidth, origW, origH, roiX0, roiX1, regions);
@@ -515,6 +1660,7 @@ namespace DefectCoatEval
                 GtHitAll = gtHitAll,
                 MaxAbsHeight = maxAbs,
                 AlgoMs = sw.ElapsedMilliseconds,
+                ClipRate = clipRate,
                 Note = note,
                 Regions = regions
             };
@@ -1155,9 +2301,11 @@ namespace DefectCoatEval
             List<string> okPending = new List<string>();
             int roiMin = int.MaxValue, roiMax = int.MinValue, roiEndMin = int.MaxValue, roiEndMax = int.MinValue, roiFallback = 0;
             double maxHSum = 0;
+            double maxClipRate = 0;
             long algoMsSum = 0;
             foreach (EvalRecord r in records)
             {
+                if (r.ClipRate > maxClipRate) maxClipRate = r.ClipRate;
                 int[] stats;
                 if (!groupStats.TryGetValue(r.Group, out stats))
                 {
@@ -1210,9 +2358,12 @@ namespace DefectCoatEval
             sb.AppendLine("- 测试根目录: " + opt.Root);
             sb.AppendLine("- 图像总数: " + total + "（OK图 " + okActual + "，缺陷图 " + defectActual + "）");
             sb.AppendLine("- 参数: Tstd=" + opt.TStd.ToString("F3", CultureInfo.InvariantCulture)
-                + "，Tmin=" + opt.TMin.ToString("F3", CultureInfo.InvariantCulture)
-                + "，R=" + opt.IntervalPx + "，MinArea=" + opt.MinAreaPx2
+                + "，MinArea=" + opt.MinAreaPx2
                 + "，MaxGrid=" + opt.MaxGrid);
+            sb.AppendLine("- 亮度变体: Gain=" + opt.Gain.ToString("F3", CultureInfo.InvariantCulture)
+                + "，Offset=" + opt.Offset.ToString("F1", CultureInfo.InvariantCulture)
+                + "，灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture)
+                + "，最大限幅占比=" + (maxClipRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%");
             sb.AppendLine("- 分类口径: OK 图检出候选→待检；缺陷图检出→NG；无检出→OK；良率 = OK / (OK + NG)，待检不纳入");
             sb.AppendLine("- GT 命中容差: 预测区域框与标注框外扩 " + MatchTolerancePx + " 像素相交");
             sb.AppendLine();
@@ -1225,9 +2376,9 @@ namespace DefectCoatEval
             sb.AppendLine("| OK 图误检为待检（误判率） | " + okToPending + " / " + okActual + "（" + (okFalseRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%） |");
             sb.AppendLine("| 缺陷图检出数（正判） | " + defectDetected + " / " + defectActual + "（" + (detectRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%） |");
             sb.AppendLine("| 缺陷图漏判数 | " + defectMissed + " |");
-            sb.AppendLine("| 标注框命中（缺陷级） | " + gtHits + " / " + gtBoxes + "（" + (gtBoxRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%） |");
-            sb.AppendLine("| 缺陷图命中全部标注 / 至少一个 | " + defectHitAll + " / " + defectHitAny + " |");
-            sb.AppendLine("| 缺陷图检出但未命中任何标注 | " + defectDetectedNotGt + " |");
+            sb.AppendLine("| 标注框命中（缺陷级） | " + (gtBoxes > 0 ? gtHits + " / " + gtBoxes + "（" + (gtBoxRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%）" : "N/A（gtBoxCount=0）") + " |");
+            sb.AppendLine("| 缺陷图命中全部标注 / 至少一个 | " + (gtBoxes > 0 ? defectHitAll + " / " + defectHitAny : "N/A") + " |");
+            sb.AppendLine("| 缺陷图检出但未命中任何标注 | " + (gtBoxes > 0 ? defectDetectedNotGt.ToString(CultureInfo.InvariantCulture) : "N/A") + " |");
             sb.AppendLine("| ROI 自动检测范围 col0 min~max / col1 min~max | "
                 + (total > 0 ? roiMin.ToString(CultureInfo.InvariantCulture) + "~" + roiMax.ToString(CultureInfo.InvariantCulture) : "-")
                 + " / "

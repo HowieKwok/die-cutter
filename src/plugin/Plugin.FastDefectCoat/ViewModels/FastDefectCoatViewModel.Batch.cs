@@ -109,6 +109,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                 {
                     OnPropertyChanged(nameof(CurrentImagePath));
                     OnPropertyChanged(nameof(CurrentImageDisplayPath));
+                    OnSortingCurrentImageChanged();
                 }
             }
         }
@@ -270,11 +271,14 @@ namespace Plugin.FastDefectCoat.ViewModels
             FolderPath = "未加载文件夹";
             FolderImageCount = 0;
             CurrentFolderIndex = -1;
+            loadedImageObject = null;
+            loadedImagePath = null;
             CurrentImagePath = "--";
             ClearBatchRecordsCore();
             halconView?.SetRedrawSuspended(false);
             halconView?.SetInteractionSuspended(false);
             NotifyBatchStateChanged();
+            ResetSortingForRebind();
         }
 
         /// <summary>页面关闭时停止批量任务、文件夹扫描和配置监听，防止后台续体访问已释放控件。</summary>
@@ -338,6 +342,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             (LoadParamsCommand as RelayCommand)?.RaiseCanExecuteChanged();
             (ShowRuleSettingsCommand as RelayCommand)?.RaiseCanExecuteChanged();
             (SelectFeatureRulePathCommand as RelayCommand)?.RaiseCanExecuteChanged();
+            RefreshSortingCommandStates();
         }
 
         #region 文件夹加载与导航
@@ -436,13 +441,14 @@ namespace Plugin.FastDefectCoat.ViewModels
                 bool configLoaded = LoadFolderParamsIfExists(folder);
                 if (items.Count == 0)
                 {
+                    loadedImageObject = null;
+                    loadedImagePath = null;
                     CurrentImagePath = "--";
                     StatusText = "文件夹内没有支持的图像。" + (configLoaded ? "已自动加载该文件夹保存的参数。" : string.Empty);
                     AddDebug("文件夹扫描完成但未找到支持格式图像：" + folder);
                     return;
                 }
 
-                CurrentImagePath = items[0].FullPath;
                 try
                 {
                     LoadImageFile(items[0].FullPath);
@@ -538,7 +544,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             int targetIndex = ((baseIndex + delta) % count + count) % count;
             CurrentFolderIndex = targetIndex;
             BatchImageItem item = batchImages[targetIndex];
-            CurrentImagePath = item.FullPath;
             try
             {
                 LoadImageFile(item.FullPath);
@@ -669,7 +674,6 @@ namespace Plugin.FastDefectCoat.ViewModels
 
                     BatchImageItem item = snapshot[i];
                     CurrentFolderIndex = i;
-                    CurrentImagePath = item.FullPath;
                     StatusText = string.Format("批量执行中：[{0}/{1}] 正在加载 {2}", i + 1, snapshot.Count, item.FileName);
                     try
                     {
@@ -941,8 +945,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             {
                 summary.HillGridSize = Params.HillGridSize;
                 summary.HillStandardThreshold = Params.HillStandardThreshold;
-                summary.HillMinThreshold = Params.HillMinThreshold;
-                summary.HillIntervalPx = Params.HillIntervalPx;
                 summary.EnablePositionFollow = Params.EnablePositionFollow;
                 summary.DetectModeText = Params.DetectMode == DetectRangeMode.Global ? "全局检测" : "局部ROI检测";
                 summary.PixelToMmH = Params.PixelToMmH;
@@ -1247,9 +1249,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             PrepareDetectionUi(true);
             AddDebug("开始检测。");
             AddDebug(string.Format(
-                "参数：网格={0}, 标准阈值={1:F3}, 最小阈值={2:F3}, 区间R={3}px, 灰度均值={4:F1}",
-                Params.HillGridSize, Params.HillStandardThreshold, Params.HillMinThreshold,
-                Params.HillIntervalPx, Params.RoiBrightnessGray));
+                "参数：网格={0}, 标准阈值={1:F3}, 灰度均值={2:F1}（低阈值与区域合并由算法自动推导）",
+                Params.HillGridSize, Params.HillStandardThreshold, Params.RoiBrightnessGray));
 
             Stopwatch watch = Stopwatch.StartNew();
             bool success = plugin.ExecuteObj();

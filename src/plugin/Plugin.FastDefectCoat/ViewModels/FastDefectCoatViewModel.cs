@@ -88,6 +88,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         private ClassifyResultWindow classifyResultWindow;
         /// <summary>界面调试用的最近一次手动加载图像路径，不写入 ParamsDefectCoat，正式插件运行只依赖 Params.ho_Image。</summary>
         private string loadedImagePath;
+        /// <summary>与 loadedImagePath 对应的已加载 HObject 引用，用于检测宿主是否替换了输入图像。</summary>
+        private HObject loadedImageObject;
         /// <summary>最近一次检测耗时显示文本，只用于界面状态栏，不写入参数文件。</summary>
         private string runElapsedText = "耗时：-- ms";
 
@@ -144,6 +146,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             UpdateRoiInfo();
             graySurface = new GraySurfaceController(OnGraySurfaceVisibilityChanged, AddDebug);
             InitializeBatchFeature();
+            InitializeSortingFeature();
             AddDebug("模块初始化完成。");
         }
 
@@ -289,8 +292,6 @@ namespace Plugin.FastDefectCoat.ViewModels
         {
             OnPropertyChanged(nameof(HillGridSize));
             OnPropertyChanged(nameof(HillStandardThreshold));
-            OnPropertyChanged(nameof(HillMinThreshold));
-            OnPropertyChanged(nameof(HillIntervalPx));
             OnPropertyChanged(nameof(RoiBrightnessGray));
         }
 
@@ -489,40 +490,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             set
             {
                 double normalized = GrayHillDetectionParams.NormalizeThreshold(value, Params.HillStandardThreshold);
-                if (Params.HillStandardThreshold == normalized && Params.HillMinThreshold <= normalized) return;
+                if (Params.HillStandardThreshold == normalized) return;
                 Params.HillStandardThreshold = normalized;
-                if (Params.HillMinThreshold > normalized) Params.HillMinThreshold = normalized;
-                OnPropertyChanged();
-                OnPropertyChanged(nameof(HillMinThreshold));
-                RefreshGraySurface();
-            }
-        }
-
-        /// <summary>山丘缺陷最小阈值，不应超过标准阈值。</summary>
-        public double HillMinThreshold
-        {
-            get => Params.HillMinThreshold;
-            set
-            {
-                double normalized = GrayHillDetectionParams.NormalizeThreshold(value, Params.HillMinThreshold);
-                double max = GrayHillDetectionParams.NormalizeThreshold(Params.HillStandardThreshold, 0.5);
-                if (normalized > max) normalized = max;
-                if (Params.HillMinThreshold == normalized) return;
-                Params.HillMinThreshold = normalized;
-                OnPropertyChanged();
-                RefreshGraySurface();
-            }
-        }
-
-        /// <summary>山丘缺陷合并区间 R，单位源像素。</summary>
-        public int HillIntervalPx
-        {
-            get => Params.HillIntervalPx;
-            set
-            {
-                int normalized = Math.Max(0, Math.Min(GrayHillDefectAnalyzer.MaxIntervalPx, value));
-                if (Params.HillIntervalPx == normalized) return;
-                Params.HillIntervalPx = normalized;
                 OnPropertyChanged();
                 RefreshGraySurface();
             }
@@ -677,6 +646,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         public void RefreshBindings()
         {
+            if (!IsLoadedImageStillCurrent())
+                InvalidateImagePathForExternalExecution();
             OnPropertyChanged(nameof(Params));
             OnPropertyChanged(nameof(PluginParams));
             OnPropertyChanged(nameof(FeatureRuleConfig));
@@ -816,6 +787,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         public void OnPluginExecutedFromOutside(PluginExecuteCompletedEventArgs e)
         {
+            if (!IsLoadedImageStillCurrent())
+                InvalidateImagePathForExternalExecution();
             if (!IsUiEditable) return;
             RefreshResultCollectionsFromParams();
             halconView?.SyncRoiFromParams(Params);
@@ -913,6 +886,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             BatchRunCommand = null;
             ClearBatchRecordsCommand = null;
             SelectBatchExportPathCommand = null;
+            ClearSortingCommands();
 
 
 
@@ -1003,8 +977,13 @@ namespace Plugin.FastDefectCoat.ViewModels
             ClearResults();
             halconView?.ClearImage();
             Params.ReleaseOwnedInputImage();
+            loadedImageObject = null;
+            loadedImagePath = null;
+            if (!string.Equals(CurrentImagePath, "--", StringComparison.Ordinal))
+                CurrentImagePath = "--";
             HOperatorSet.ReadImage(out Params.ho_Image, filePath);
             Params.OwnsInputImage = true;
+            loadedImageObject = Params.ho_Image;
             loadedImagePath = filePath;
             CurrentImagePath = filePath;
             ImageName = Path.GetFileName(filePath);
@@ -1593,10 +1572,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             Params.CurrentAngle = loaded.CurrentAngle;
             Params.HillGridSize = GrayHillDetectionParams.NormalizeGridSize(loaded.HillGridSize);
             Params.HillStandardThreshold = GrayHillDetectionParams.NormalizeThreshold(loaded.HillStandardThreshold, 0.5);
-            Params.HillMinThreshold = GrayHillDetectionParams.NormalizeThreshold(loaded.HillMinThreshold, 0.25);
-            if (Params.HillMinThreshold > Params.HillStandardThreshold)
-                Params.HillMinThreshold = Params.HillStandardThreshold;
-            Params.HillIntervalPx = Math.Max(0, Math.Min(GrayHillDefectAnalyzer.MaxIntervalPx, loaded.HillIntervalPx));
             Params.RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(loaded.RoiBrightnessGray);
             Params.MaskRois.Clear();
             if (loaded.MaskRois != null)

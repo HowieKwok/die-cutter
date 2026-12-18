@@ -1,6 +1,6 @@
 # DefectCoatEval（三维统计图特征算法离线评测）
 
-从 `src/plugin/Plugin.DefectCoat/Core/Visualization/` 抽离三维统计图核心算法（`Algo/` 目录副本），插件代码保持零改动；用于对 `D:\项目\模切项目\茜恩\极片缺陷图片\测试` 做全量离线评测与算法优化验证。
+通过 `DefectCoatEval.csproj` 的 `Link` 直接编译 `src/plugin/Plugin.FastDefectCoat/Core/Visualization/` 下插件源文件，不改插件源码；`Algo/` 下的旧副本不参与编译（仅历史参考，修改不会生效）。测试项目根目录的 `AdaptiveHillAnalyzer.cs` 为离线判定原型补充。默认测试集为 `D:\Code\项目代码\模切\极片缺陷图片\测试`。
 
 ## 构建与运行
 
@@ -18,10 +18,14 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 # --only <文件名片段>     只评测匹配的图片
 # --dump-height         额外输出 DetectHeights 高度图 PNG 到 output/height
 # --diag <文件名片段>     输出单图工作尺度诊断数据到 output/diag
-# --tstd/--tmin/--r/--minarea  山丘判定参数（默认 0.5 / 0.25 / 10 / 0）
+# --tstd/--minarea      山丘判定参数（默认 0.5 / 0；低阈值与合并由算法自动推导）
 # --brightness <灰度>    灰度均值（默认 73=标定基准，范围 19~255），暗图调小、亮图调大
 # --gain <倍率>          验证用：ROI 灰度围绕自身均值缩放对比度（默认 1.0）
 # --offset <灰度>        验证用：ROI 灰度整体加减偏移（默认 0）
+# --compare             离线三组判定算法对比（baseline / auto_hyst / max_tree）
+# --compare-images      对比模式下额外输出三组算法的标注结果图到 compare_images/
+# --adaptive-check      自适应原型边界自检（空图/平场/单峰/屏蔽阻断/NaN/平顶/负极性）
+# --sorting-check       人工分拣归档服务自检（误判/漏判目录、文件名保留、覆盖、同路径与错误提示）
 ```
 
 ## 输出内容（`output/final/`）
@@ -32,7 +36,9 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 - `summary.md`：总体指标、分组统计、漏判/待检清单、标签冲突提示。
 - 评测口径：OK 图检出候选→待检；缺陷图检出→NG；无检出→OK（缺陷图即漏判）；良率 = OK / (OK + NG)，待检不纳入；GT 命中为预测区域框与标注框外扩 8 像素相交。
 
-## 算法调整点（仅测试项目 Algo/ 副本）
+## 算法调整点（历史记录）
+
+> 注：当前 csproj 直接链接插件源文件，以下调整均已移植回插件；离线实验请新增独立文件并在 csproj 显式 `Compile Include`（如 `AdaptiveHillAnalyzer.cs`），不要再修改不生效的 `Algo/` 旧副本。
 
 1. 新增 `GrayAnomalyEnhancer.cs` 替换原特征计算入口（原 `GrayFeatureEnhancer.cs` 保留提供数据类型）：
    - 工作尺度 384 最长边块均值图，列中值背景去除（消除照明梯度与左右边缘自然滚降）；
@@ -64,3 +70,25 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 
 - 支持 `OK/` 或 `正常图/` 作为正常图目录；缺陷目录支持旧版 `原图/人为` 子目录（带红色标注框）与新版 `其他缺陷`、`弱暗斑或弱亮斑缺陷`、`边缘缺陷` 直接存放图片两种结构。
 - `--gain`/`--offset` 在按原图确定 ROI 后对 ROI 灰度做逐像素变换，保持 ROI 与标注坐标系完全对齐；`--brightness` 为灰度均值（19~255，默认 73），按 `灰度/73` 比例缩放垂直通道固定灰度阈值。
+
+## 判定参数自适应离线原型对比（2026-12-18）
+
+`--compare` 对同一批图像仅构建一次高度场，同时评估三组判定算法并输出 `compare_images.csv`、`compare_regions.csv`、`compare_summary.md`；`--compare-images` 额外输出三组算法标注图到 `compare_images/<算法>/<结果>/<分组>/`。`AdaptiveHillAnalyzer.cs` 为离线原型参考；插件已移植 `auto_hyst`，`GrayHillDefectAnalyzer` 改用自适应低阈值（无 Tmin/R）。
+
+- `baseline`：插件当前实现 `GrayHillDefectAnalyzer`（自适应背景噪声底滞回）。
+- `auto_hyst`：离线原型自动背景噪声底滞回参考，用于核对插件移植一致性。
+- `max_tree`：按 `|h|` 降序并查集构建 merge tree（0D 持续性），峰-鞍持续量小于背景噪声底时归并多个种子峰；标准阈值以上已连通的峰强制归并；再以背景噪声底为区域下界做记号分水岭划分区域。
+
+插件移植后 152 图（62 正常图 + 90 缺陷图；该目录暂无标注矩形）结果（`output/compare_plugin/`）：
+
+| 算法 | OK 误检待检 | 缺陷检出 | 漏判 | 总候选数 | 平均 mask IoU(对基线) | 平均检测耗时 |
+|---|---|---|---|---|---|---|
+| baseline(插件自适应) | 8 / 62 | 87 / 90 | 3 | 235 | 1.000 | 0.86 ms |
+| auto_hyst(原型参考) | 8 / 62 | 87 / 90 | 3 | 235 | 1.000 | 0.88 ms |
+| max_tree | 8 / 62 | 87 / 90 | 3 | 291 | 1.000 | 0.97 ms |
+
+注：耗时为单次采集批次示例，随机器负载/预热会有波动；以实际 `compare_summary.md` 为准。历史固定参数基线（Tmin=0.25、R=10px）结果：235 候选，mask IoU 0.922（对自适应实现）。
+
+三组算法逐图 OK/NG/待检 分类结果完全一致；背景噪声底范围 0.2088~0.2903（中位 0.2307）。插件 `baseline` 与原型 `auto_hyst` 逐图候选数差异 0、mask 完全一致；`max_tree` 在 27 张图上候选数更多（合计 +56），存在把同一连通弱迹线拆成多个峰组的倾向，需要结合标注框或人工复核确认拆分是否合理。
+
+高度余量（三算法共用同一高度场）：OK 未检出图最高 maxH=0.4957，缺陷检出图最低 maxH=0.5077，缺陷漏判图最高 maxH=0.4740；OK 检出图含 maxH=1.0000 的边缘伪影，需靠标准阈值以外的分割/分类约束控制。当前测试集无标注矩形，GT 命中对比在汇总中标记为 N/A；`compare_images.csv` 逐图记录 `clipRate` 与备注（无标注时备注为“无标注矩形”）。

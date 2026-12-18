@@ -41,6 +41,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="AdaptiveHillAnalyzer.cs" />
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayRoiSource.cs">
       <Link>Algo\GrayRoiSource.cs</Link>
     </Compile>
@@ -58,6 +59,9 @@
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayHillDefectAnalyzer.cs">
       <Link>Algo\GrayHillDefectAnalyzer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Services\SortingArchiveService.cs">
+      <Link>Algo\SortingArchiveService.cs</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
