@@ -17,7 +17,6 @@ namespace
 
     const int kWorkMaxSide = 384;
     const double kZRef = 17.1;
-    const int kSideMask = 12;
     const double kVBoundDead = 10.0;
     const double kVBoundScale = 1.0;
     const double kVIntDead = 2.5;
@@ -606,7 +605,7 @@ namespace
         std::lock_guard<std::mutex> callLock(g_callMutex);
         WorkPool& pool = WorkPool::Instance();
         const int workCount = workW * workH;
-        const int kIw = workW - 2 * kSideMask;
+        const int kIw = workW;
         const int kIh = workH;
         const int innerCountAll = kIw > 20 ? kIw * kIh : 0;
         const int isoCount = 7;
@@ -765,16 +764,7 @@ namespace
             {
                 int off = y * workW;
                 for (int x = 0; x < workW; ++x)
-                {
-                    if (x < kSideMask || x >= workW - kSideMask)
-                    {
-                        zBand[off + x] = 0.0f;
-                    }
-                    else
-                    {
-                        zBand[off + x] = (float)(((double)resp[off + x] - (double)med) / scale);
-                    }
-                }
+                    zBand[off + x] = (float)(((double)resp[off + x] - (double)med) / scale);
             }
         }
 
@@ -787,12 +777,12 @@ namespace
             const int innerCount = innerCountAll;
             for (int y = 0; y < ih; ++y)
             {
-                int so = y * workW + kSideMask;
+                int so = y * workW;
                 int doff = y * iw;
                 for (int x = 0; x < iw; ++x)
                 {
                     int srcIdx = so + x;
-                    wint[doff + x] = workValid[srcIdx] ? work[srcIdx] : colProfile[kSideMask + x];
+                    wint[doff + x] = workValid[srcIdx] ? work[srcIdx] : colProfile[x];
                 }
             }
             {
@@ -937,7 +927,7 @@ namespace
             for (int y = 0; y < ih; ++y)
             {
                 int rowOff = y * iw;
-                float* outRow = zGen + (size_t)y * workW + kSideMask;
+                float* outRow = zGen + (size_t)y * workW;
                 int x = 0;
                 for (; x + 8 <= iw; x += 8)
                 {

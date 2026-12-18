@@ -38,6 +38,13 @@ namespace DefectRuleClassifier.ViewModels
         /// <summary>规则窗口顶部保存状态提示。</summary>
         private string saveStatusText = "尚未保存";
 
+        /// <summary>是否显示并加载保存传统分类器/AI 配置页；FastDefectCoat 传 false。</summary>
+        private readonly bool includeModelAiTabs;
+
+        /// <summary>调用方默认规则路径；FastDefectCoat 注入自己的独立配置目录，避免空路径回退到共享 Demo 目录。</summary>
+        private readonly string defaultRuleConfigPath;
+
+
         /// <summary>
         /// 创建分类规则编辑窗口的 ViewModel。
         /// 这里会把主流程当前正在使用的规则复制到窗口自己的编辑对象中，
@@ -47,17 +54,33 @@ namespace DefectRuleClassifier.ViewModels
         /// <param name="rulePath">特征值分类规则文件路径。</param>
         /// <param name="modelConfig">主流程当前加载的传统分类器参数。</param>
         /// <param name="aiConfig">主流程当前加载的 AI 分类参数。</param>
+        /// <summary>向后兼容的原始 4 参数构造重载，保持模型/AI 页与共享默认路径行为不变。</summary>
         public RuleSettingsViewModel(
             FeatureRuleClassifierConfig sourceConfig,
             string rulePath,
             ModelClassifierConfig modelConfig,
             AiClassifierConfig aiConfig)
+            : this(sourceConfig, rulePath, modelConfig, aiConfig, true, null)
         {
+        }
+
+        public RuleSettingsViewModel(
+            FeatureRuleClassifierConfig sourceConfig,
+            string rulePath,
+            ModelClassifierConfig modelConfig,
+            AiClassifierConfig aiConfig,
+            bool includeModelAiTabs,
+            string defaultRuleConfigPath)
+        {
+            this.includeModelAiTabs = includeModelAiTabs;
+            this.defaultRuleConfigPath = defaultRuleConfigPath;
             // 特征值分类规则是规则窗口的主体。
             // 复制一份而不是直接引用 sourceConfig，是为了避免用户编辑到一半关闭窗口时污染主流程参数。
             FeatureRuleConfig = new FeatureRuleClassifierConfig();
             CopyConfig(sourceConfig, FeatureRuleConfig);
-            RuleConfigPath = DefaultConfigPathService.EnsureFeatureRulePath(rulePath);
+            RuleConfigPath = string.IsNullOrWhiteSpace(rulePath) && !string.IsNullOrWhiteSpace(defaultRuleConfigPath)
+                ? defaultRuleConfigPath
+                : DefaultConfigPathService.EnsureFeatureRulePath(rulePath);
 
             // 传统分类器和 AI 参数是独立 XML。
             // 规则主文件只保存这两个 XML 的路径，后续插件 InitObj 时再按路径分别加载。
@@ -65,12 +88,22 @@ namespace DefectRuleClassifier.ViewModels
             AiRuleConfig = new AiClassifierConfig();
             CopyModelConfig(modelConfig, ModelRuleConfig);
             CopyAiConfig(aiConfig, AiRuleConfig);
-            ModelConfigPath = string.IsNullOrWhiteSpace(ModelRuleConfig.ConfigPath)
-                ? DefaultConfigPathService.GetDefaultModelClassifierPath(RuleConfigPath)
-                : ModelRuleConfig.ConfigPath;
-            AiConfigPath = string.IsNullOrWhiteSpace(AiRuleConfig.ConfigPath)
-                ? DefaultConfigPathService.GetDefaultAiClassifierPath(RuleConfigPath)
-                : AiRuleConfig.ConfigPath;
+            if (includeModelAiTabs)
+            {
+                ModelConfigPath = string.IsNullOrWhiteSpace(ModelRuleConfig.ConfigPath)
+                    ? DefaultConfigPathService.GetDefaultModelClassifierPath(RuleConfigPath)
+                    : ModelRuleConfig.ConfigPath;
+                AiConfigPath = string.IsNullOrWhiteSpace(AiRuleConfig.ConfigPath)
+                    ? DefaultConfigPathService.GetDefaultAiClassifierPath(RuleConfigPath)
+                    : AiRuleConfig.ConfigPath;
+            }
+            else
+            {
+                FeatureRuleConfig.ModelClassifierConfigPath = null;
+                FeatureRuleConfig.AiClassifierConfigPath = null;
+                ModelConfigPath = "";
+                AiConfigPath = "";
+            }
 
             FeatureTypes = new ObservableCollection<FeatureTypeOption>(FeatureCatalog.All);
             JudgeConditionModes = new ObservableCollection<JudgeConditionModeOption>
@@ -122,6 +155,9 @@ namespace DefectRuleClassifier.ViewModels
 
         /// <summary>窗口正在编辑的特征值分类规则副本。</summary>
         public FeatureRuleClassifierConfig FeatureRuleConfig { get; }
+
+        /// <summary>是否显示模型/AI 配置页；默认 true，保持其他插件行为不变。</summary>
+        public bool ShowModelAiTabs => includeModelAiTabs;
 
         /// <summary>窗口正在编辑的传统分类器参数副本。</summary>
         public ModelClassifierConfig ModelRuleConfig { get; }
@@ -272,11 +308,14 @@ namespace DefectRuleClassifier.ViewModels
         {
             // 这里只选择特征值分类规则主文件路径。
             // 传统分类器参数和 AI 参数有各自路径，不直接混在主参数里。
+            string currentPath = string.IsNullOrWhiteSpace(RuleConfigPath) && !string.IsNullOrWhiteSpace(defaultRuleConfigPath)
+                ? defaultRuleConfigPath
+                : DefaultConfigPathService.EnsureFeatureRulePath(RuleConfigPath);
             SaveFileDialog dialog = new SaveFileDialog
             {
                 Filter = "分类规则参数|*.json",
-                FileName = Path.GetFileName(DefaultConfigPathService.EnsureFeatureRulePath(RuleConfigPath)),
-                InitialDirectory = Path.GetDirectoryName(DefaultConfigPathService.EnsureFeatureRulePath(RuleConfigPath)),
+                FileName = Path.GetFileName(currentPath),
+                InitialDirectory = Path.GetDirectoryName(currentPath),
                 Title = "选择分类规则保存路径"
             };
             if (dialog.ShowDialog() != true) return;
@@ -301,27 +340,35 @@ namespace DefectRuleClassifier.ViewModels
             // 路径为空时使用默认路径，避免保存时生成空路径异常。
             if (string.IsNullOrWhiteSpace(RuleConfigPath))
             {
-                RuleConfigPath = DefaultConfigPathService.GetDefaultFeatureRulePath();
+                RuleConfigPath = string.IsNullOrWhiteSpace(defaultRuleConfigPath)
+                    ? DefaultConfigPathService.GetDefaultFeatureRulePath()
+                    : defaultRuleConfigPath;
             }
 
-            // 分类器参数和 AI 参数分别落盘，特征规则文件只记录它们的参数路径。
-            // 这样多个检测模块可以复用同一套分类规则入口，也能单独替换分类器或 AI 参数。
-            string modelPath = string.IsNullOrWhiteSpace(ModelConfigPath)
-                ? DefaultConfigPathService.GetDefaultModelClassifierPath(RuleConfigPath)
-                : ModelConfigPath;
-            string aiPath = string.IsNullOrWhiteSpace(AiConfigPath)
-                ? DefaultConfigPathService.GetDefaultAiClassifierPath(RuleConfigPath)
-                : AiConfigPath;
+            if (includeModelAiTabs)
+            {
+                // 分类器参数和 AI 参数分别落盘，特征规则文件只记录它们的参数路径。
+                string modelPath = string.IsNullOrWhiteSpace(ModelConfigPath)
+                    ? DefaultConfigPathService.GetDefaultModelClassifierPath(RuleConfigPath)
+                    : ModelConfigPath;
+                string aiPath = string.IsNullOrWhiteSpace(AiConfigPath)
+                    ? DefaultConfigPathService.GetDefaultAiClassifierPath(RuleConfigPath)
+                    : AiConfigPath;
 
-            ModelRuleConfig.Save(modelPath);
-            AiRuleConfig.Save(aiPath);
-            ModelConfigPath = modelPath;
-            AiConfigPath = aiPath;
+                ModelRuleConfig.Save(modelPath);
+                AiRuleConfig.Save(aiPath);
+                ModelConfigPath = modelPath;
+                AiConfigPath = aiPath;
 
-            // 特征规则文件是主入口，里面只记录分类器和 AI 的参数文件路径。
-            // 真正的模型路径、数量限制等仍然保存在各自独立 XML 中。
-            FeatureRuleConfig.ModelClassifierConfigPath = ModelConfigPath;
-            FeatureRuleConfig.AiClassifierConfigPath = AiConfigPath;
+                FeatureRuleConfig.ModelClassifierConfigPath = ModelConfigPath;
+                FeatureRuleConfig.AiClassifierConfigPath = AiConfigPath;
+            }
+            else
+            {
+                // FastDefectCoat 独立配置：只保存特征值分类规则，不生成模型/AI 配置文件。
+                FeatureRuleConfig.ModelClassifierConfigPath = null;
+                FeatureRuleConfig.AiClassifierConfigPath = null;
+            }
             FeatureRuleConfig.Save(RuleConfigPath);
 
             UpdateSaveStatus("规则保存成功");
@@ -449,16 +496,26 @@ namespace DefectRuleClassifier.ViewModels
             FeatureRuleClassifierConfig loaded = FeatureRuleClassifierConfig.LoadOrDefault(fileName);
             CopyConfig(loaded, FeatureRuleConfig);
             RuleConfigPath = DefaultConfigPathService.EnsureFeatureRulePath(fileName);
-            ModelConfigPath = string.IsNullOrWhiteSpace(FeatureRuleConfig.ModelClassifierConfigPath)
-                ? DefaultConfigPathService.GetDefaultModelClassifierPath(RuleConfigPath)
-                : FeatureRuleConfig.ModelClassifierConfigPath;
-            AiConfigPath = string.IsNullOrWhiteSpace(FeatureRuleConfig.AiClassifierConfigPath)
-                ? DefaultConfigPathService.GetDefaultAiClassifierPath(RuleConfigPath)
-                : FeatureRuleConfig.AiClassifierConfigPath;
-            if (!string.IsNullOrWhiteSpace(ModelConfigPath) && File.Exists(ModelConfigPath))
-                CopyModelConfig(ModelClassifierConfig.LoadOrDefault(ModelConfigPath), ModelRuleConfig);
-            if (!string.IsNullOrWhiteSpace(AiConfigPath) && File.Exists(AiConfigPath))
-                CopyAiConfig(AiClassifierConfig.LoadOrDefault(AiConfigPath), AiRuleConfig);
+            if (includeModelAiTabs)
+            {
+                ModelConfigPath = string.IsNullOrWhiteSpace(FeatureRuleConfig.ModelClassifierConfigPath)
+                    ? DefaultConfigPathService.GetDefaultModelClassifierPath(RuleConfigPath)
+                    : FeatureRuleConfig.ModelClassifierConfigPath;
+                AiConfigPath = string.IsNullOrWhiteSpace(FeatureRuleConfig.AiClassifierConfigPath)
+                    ? DefaultConfigPathService.GetDefaultAiClassifierPath(RuleConfigPath)
+                    : FeatureRuleConfig.AiClassifierConfigPath;
+                if (!string.IsNullOrWhiteSpace(ModelConfigPath) && File.Exists(ModelConfigPath))
+                    CopyModelConfig(ModelClassifierConfig.LoadOrDefault(ModelConfigPath), ModelRuleConfig);
+                if (!string.IsNullOrWhiteSpace(AiConfigPath) && File.Exists(AiConfigPath))
+                    CopyAiConfig(AiClassifierConfig.LoadOrDefault(AiConfigPath), AiRuleConfig);
+            }
+            else
+            {
+                FeatureRuleConfig.ModelClassifierConfigPath = null;
+                FeatureRuleConfig.AiClassifierConfigPath = null;
+                ModelConfigPath = "";
+                AiConfigPath = "";
+            }
             SelectedNgType = FeatureRuleConfig.NgTypes.FirstOrDefault();
             SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
             OnPropertyChanged(nameof(FeatureRuleConfig));

@@ -2,6 +2,7 @@ using DefectRuleClassifier.Core.Models;
 using DefectRuleClassifier.Core.Classifiers;
 using DefectRuleClassifier.Core.Features;
 using Plugin.FastDefectCoat.Models;
+using Plugin.FastDefectCoat.Core.Detection;
 using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Services;
 using Plugin.FastDefectCoat.Views;
@@ -31,7 +32,7 @@ namespace Plugin.FastDefectCoat.ViewModels
     /// 主界面只负责参数绑定、ROI 同步、结果显示和宿主生命周期转发；
     /// 检测算法、分类调度和输出对象回写统一交给 FastDefectCoatObj/DefectDetectPipeline。
     /// </summary>
-    public sealed class FastDefectCoatViewModel : BindableBase, IPluginWpfView
+    public sealed partial class FastDefectCoatViewModel : BindableBase, IPluginWpfView
     {
         /// <summary>当前页面绑定的插件对象。独立调试时默认创建；接入框架时由 BindPlugin 替换为宿主传入对象。</summary>
         private FastDefectCoatObj plugin = new FastDefectCoatObj();
@@ -100,15 +101,9 @@ namespace Plugin.FastDefectCoat.ViewModels
             Results = new ObservableCollection<NgDefectResult>();
             ClassifyResults = new ObservableCollection<NgDefectResult>();
             MaskRoiItems = new ObservableCollection<CoatRoiParamViewModel>();
-            PartitionItems = new ObservableCollection<CoatPartitionParamViewModel>();
             FeatureRows = new ObservableCollection<DefectFeatureSummaryRow>();
             FeatureDetailRows = new ObservableCollection<FeatureValueRow>();
             DebugLogs = new ObservableCollection<string>();
-            PartitionDirections = new ObservableCollection<PartitionDirectionOption>
-            {
-                new PartitionDirectionOption { Value = PartitionSplitDirection.LongSide, DisplayName = "长向分段" },
-                new PartitionDirectionOption { Value = PartitionSplitDirection.WideSide, DisplayName = "宽向分段" }
-            };
             FeatureTypes = new ObservableCollection<FeatureTypeOption>(FeatureCatalog.All);
             JudgeConditionModes = new ObservableCollection<JudgeConditionModeOption>
             {
@@ -118,12 +113,12 @@ namespace Plugin.FastDefectCoat.ViewModels
                 new JudgeConditionModeOption { Value = JudgeConditionMode.LengthOrWidthAndArea, DisplayName = "(长||宽)&&面积", Remark = "长度或宽度任意一项通过，并且面积通过" }
             };
       
-            LoadImageCommand = new RelayCommand(LoadImage);
+            LoadImageCommand = new RelayCommand(LoadImage, () => IsUiEditable);
             DrawRoiCommand = new RelayCommand(DrawRoi);
             GetRoiDataCommand = new RelayCommand(GetRoiData);
-            DetectCommand = new RelayCommand(Detect);
+            DetectCommand = new RelayCommand(Detect, () => IsUiEditable);
             ShowClassifyCommand = new RelayCommand(ShowClassifyResult);
-            ShowRuleSettingsCommand = new RelayCommand(ShowRuleSettings);
+            ShowRuleSettingsCommand = new RelayCommand(ShowRuleSettings, () => IsUiEditable);
             AddNgTypeCommand = new RelayCommand(AddNgType);
             DeleteNgTypeCommand = new RelayCommand(DeleteNgType, () => SelectedNgType != null);
             MoveNgUpCommand = new RelayCommand(() => MoveNgType(-1), () => SelectedNgType != null);
@@ -135,20 +130,11 @@ namespace Plugin.FastDefectCoat.ViewModels
             SortFeatureRowsCommand = new RelayCommand(SortFeatureRows);
             GetAllFeaturesCommand = new RelayCommand(GetAllFeaturesForSelected, () => SelectedResult != null);
             ClearResultsCommand = new RelayCommand(ClearResults);
-            SaveParamsCommand = new RelayCommand(SaveParams);
-            LoadParamsCommand = new RelayCommand(LoadParams);
-            SelectFeatureRulePathCommand = new RelayCommand(SelectFeatureRulePath);
+            SaveParamsCommand = new RelayCommand(SaveParams, () => IsUiEditable);
+            LoadParamsCommand = new RelayCommand(LoadParams, () => IsUiEditable);
+            SelectFeatureRulePathCommand = new RelayCommand(SelectFeatureRulePath, () => IsUiEditable);
             AddMaskRoiCommand = new RelayCommand(AddMaskRoi);
             DeleteMaskRoiCommand = new RelayCommand(DeleteMaskRoi, () => SelectedMaskRoi != null);
-            RebuildPartitionsCommand = new RelayCommand(RebuildPartitions);
-            NormalizePartitionsCommand = new RelayCommand(NormalizePartitions);
-            AiPlaceholderCommand = new RelayCommand(() =>
-            {
-                Params.EnableAiClassify = true;
-                plugin.InitObj();
-                AddDebug("AI分类接口已预留：InitObj已初始化占位对象，真实模型路径后续放入AI独立参数类。");
-                StatusText = "AI分类接口已预留：当前占位对象不执行真实推理。";
-            });
 
             plugin.InitObj();
             OnPropertyChanged(nameof(Params));
@@ -157,15 +143,15 @@ namespace Plugin.FastDefectCoat.ViewModels
             selectedFeatureOption = selectedFeature == null ? FeatureTypes.FirstOrDefault() : FeatureCatalog.Get(selectedFeature.FeatureType);
             UpdateRoiInfo();
             graySurface = new GraySurfaceController(OnGraySurfaceVisibilityChanged, AddDebug);
-            graySurface.HillOverlayChanged += OnHillOverlayChanged;
+            InitializeBatchFeature();
             AddDebug("模块初始化完成。");
         }
 
         /// <summary>当前界面绑定的强类型参数。BindPlugin 或读取参数后会保持与 plugin.PluginParams 同步。</summary>
-        public ParamsDefectCoat Params { get; private set; }
+        public ParamsFastDefectCoat Params { get; private set; }
         /// <summary>提供给宿主框架读取的插件对象引用，始终返回当前绑定的 FastDefectCoatObj。</summary>
         public IPlugin PluginObject => plugin;
-        /// <summary>提供给宿主框架读取的参数基类引用，实际类型应为 ParamsDefectCoat。</summary>
+        /// <summary>提供给宿主框架读取的参数基类引用，实际类型应为 ParamsFastDefectCoat。</summary>
         public PluginParamsBase PluginParams => plugin.PluginParams;
 
         /// <summary>
@@ -178,6 +164,11 @@ namespace Plugin.FastDefectCoat.ViewModels
             set
             {
                 if (isGraySurfaceVisible == value) return;
+                if (value && IsBatchActive)
+                {
+                    OnPropertyChanged(nameof(IsGraySurfaceVisible));
+                    return;
+                }
                 if (value)
                 {
                     if (graySurface == null || !graySurface.SetVisible(true))
@@ -188,7 +179,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                     }
                     isGraySurfaceVisible = true;
                     OnPropertyChanged(nameof(IsGraySurfaceVisible));
-                    halconView?.SyncRoiFromParams(Params);
+                    if (IsUiEditable) halconView?.SyncRoiFromParams(Params);
                     RefreshGraySurface();
                 }
                 else
@@ -213,6 +204,69 @@ namespace Plugin.FastDefectCoat.ViewModels
             }
         }
 
+        /// <summary>启用检测区域ROI开关；影响三维统计图 ROI 范围，切换后刷新三维窗口。</summary>
+        public bool EnableLocalRoi
+        {
+            get => Params.EnableLocalRoi;
+            set { if (Params.EnableLocalRoi == value) return; Params.EnableLocalRoi = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
+        /// <summary>位置跟随开关；影响 ROI/屏蔽区域，切换后刷新三维窗口。</summary>
+        public bool EnablePositionFollow
+        {
+            get => Params.EnablePositionFollow;
+            set { if (Params.EnablePositionFollow == value) return; Params.EnablePositionFollow = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
+        /// <summary>检测范围模式；切换后刷新三维窗口。</summary>
+        public DetectRangeMode DetectMode
+        {
+            get => Params.DetectMode;
+            set { if (Params.DetectMode == value) return; Params.DetectMode = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
+        /// <summary>位置跟随基准行坐标；改变后刷新三维窗口。</summary>
+        public double BaseRow
+        {
+            get => Params.BaseRow;
+            set { if (Params.BaseRow == value) return; Params.BaseRow = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
+        /// <summary>位置跟随基准列坐标；改变后刷新三维窗口。</summary>
+        public double BaseCol
+        {
+            get => Params.BaseCol;
+            set { if (Params.BaseCol == value) return; Params.BaseCol = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
+        /// <summary>位置跟随基准角度；改变后刷新三维窗口。</summary>
+        public double BaseAngle
+        {
+            get => Params.BaseAngle;
+            set { if (Params.BaseAngle == value) return; Params.BaseAngle = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
+        /// <summary>当前位置行坐标；改变后刷新三维窗口。</summary>
+        public double CurrentRow
+        {
+            get => Params.CurrentRow;
+            set { if (Params.CurrentRow == value) return; Params.CurrentRow = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
+        /// <summary>当前位置列坐标；改变后刷新三维窗口。</summary>
+        public double CurrentCol
+        {
+            get => Params.CurrentCol;
+            set { if (Params.CurrentCol == value) return; Params.CurrentCol = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
+        /// <summary>当前位置角度；改变后刷新三维窗口。</summary>
+        public double CurrentAngle
+        {
+            get => Params.CurrentAngle;
+            set { if (Params.CurrentAngle == value) return; Params.CurrentAngle = value; OnPropertyChanged(); RefreshGraySurface(); }
+        }
+
         /// <summary>页面加载后把宿主窗口交给三维统计窗协调器，用于设置 Owner 与初始位置。</summary>
         public void AttachHostWindow(Window owner)
         {
@@ -226,7 +280,35 @@ namespace Plugin.FastDefectCoat.ViewModels
         private void RefreshGraySurface()
         {
             if (graySurface == null) return;
+            if (IsBatchActive) return;
             graySurface.RequestRefresh(Params);
+        }
+
+        /// <summary>通知主界面刷新三维检测参数绑定。</summary>
+        private void NotifyDetectionParamsChanged()
+        {
+            OnPropertyChanged(nameof(HillGridSize));
+            OnPropertyChanged(nameof(HillStandardThreshold));
+            OnPropertyChanged(nameof(HillMinThreshold));
+            OnPropertyChanged(nameof(HillIntervalPx));
+            OnPropertyChanged(nameof(HillMinAreaPx2));
+        }
+
+        /// <summary>通知主界面刷新 ROI 范围与位置跟随参数绑定。</summary>
+        private void NotifyDetectionRoiParamsChanged()
+        {
+            OnPropertyChanged(nameof(EnableLocalRoi));
+            OnPropertyChanged(nameof(EnableMaskRoi));
+            OnPropertyChanged(nameof(ShowViewRoi));
+            OnPropertyChanged(nameof(EditRole));
+            OnPropertyChanged(nameof(EnablePositionFollow));
+            OnPropertyChanged(nameof(DetectMode));
+            OnPropertyChanged(nameof(BaseRow));
+            OnPropertyChanged(nameof(BaseCol));
+            OnPropertyChanged(nameof(BaseAngle));
+            OnPropertyChanged(nameof(CurrentRow));
+            OnPropertyChanged(nameof(CurrentCol));
+            OnPropertyChanged(nameof(CurrentAngle));
         }
 
         /// <summary>统计窗被用户点击关闭按钮（等同隐藏）时同步图标状态，不反向调用 SetVisible。</summary>
@@ -237,19 +319,12 @@ namespace Plugin.FastDefectCoat.ViewModels
             OnPropertyChanged(nameof(IsGraySurfaceVisible));
         }
 
-        /// <summary>统计图山丘判定区域变化时同步绘制/隐藏主图上的缺陷叠加层。</summary>
-        private void OnHillOverlayChanged(GrayHillDefectOverlay overlay)
-        {
-            halconView?.ShowHillDefectOverlay(overlay);
-        }
         /// <summary>主检测结果表数据源。集合项持有 HObject 结果引用，清空或释放前必须先解除选中引用。</summary>
         public ObservableCollection<NgDefectResult> Results { get; }
         /// <summary>分类结果窗口数据源。与 Params.NgResults 同步，不单独拥有结果对象释放权。</summary>
         public ObservableCollection<NgDefectResult> ClassifyResults { get; }
         /// <summary>屏蔽 ROI 界面适配集合；每一项包装 Params.MaskRois 中的一个 CoatRoiParam。</summary>
         public ObservableCollection<CoatRoiParamViewModel> MaskRoiItems { get; }
-        /// <summary>分区参数界面适配集合；每一项包装 Params.Partitions 中的一个 CoatPartitionParam。</summary>
-        public ObservableCollection<CoatPartitionParamViewModel> PartitionItems { get; }
         /// <summary>局部检测 ROI 的界面适配对象，包装 Params.LocalRoi。</summary>
         public CoatRoiParamViewModel LocalRoiItem { get; private set; }
         /// <summary>结果表的常用特征摘要集合，优先展示面积、长宽、灰度等常查字段。</summary>
@@ -258,16 +333,12 @@ namespace Plugin.FastDefectCoat.ViewModels
         public ObservableCollection<FeatureValueRow> FeatureDetailRows { get; }
         /// <summary>界面调试日志集合，只用于排查流程，不写入参数文件。</summary>
         public ObservableCollection<string> DebugLogs { get; }
-        /// <summary>分区方向候选项，决定按局部 ROI 长向还是宽向切分。</summary>
-        public ObservableCollection<PartitionDirectionOption> PartitionDirections { get; }
         /// <summary>可选特征类型目录，由分类规则模块 FeatureCatalog 提供。</summary>
         public ObservableCollection<FeatureTypeOption> FeatureTypes { get; }
         /// <summary>长宽面积判定条件模式候选项，用于规则分类的二次判定。</summary>
         public ObservableCollection<JudgeConditionModeOption> JudgeConditionModes { get; }
         /// <summary>特征值规则分类配置对象，由插件对象持有并负责保存。</summary>
         public FeatureRuleClassifierConfig FeatureRuleConfig => plugin.FeatureRuleConfig;
-        /// <summary>传统模型分类配置对象，由插件对象持有并负责保存。</summary>
-        public ModelClassifierConfig ModelClassifierConfig => plugin.ModelClassifierConfig;
         /// <summary>手动导入测试图像命令；正式宿主流程通常直接写入 Params.ho_Image。</summary>
         public ICommand LoadImageCommand { set; get; }
         /// <summary>刷新/创建当前编辑 ROI 的命令，不做检测，只同步 ViewROI 显示。</summary>
@@ -308,16 +379,10 @@ namespace Plugin.FastDefectCoat.ViewModels
         public ICommand LoadParamsCommand { set; get; }
         /// <summary>选择特征规则文件路径命令，分类器参数路径会随规则路径自动维护。</summary>
         public ICommand SelectFeatureRulePathCommand { set; get; }
-        /// <summary>AI 分类占位命令，用于验证配置入口，不执行真实 AI 推理。</summary>
-        public ICommand AiPlaceholderCommand { set; get; }
         /// <summary>新增屏蔽 ROI 命令，新 ROI 默认基于局部 ROI 中心生成 Rectangle1。</summary>
         public ICommand AddMaskRoiCommand { set; get; }
         /// <summary>删除当前屏蔽 ROI 命令，删除后会重排 Index/Name 并刷新 ViewROI。</summary>
         public ICommand DeleteMaskRoiCommand { set; get; }
-        /// <summary>按当前局部 ROI 和分区数量重建分区命令。</summary>
-        public ICommand RebuildPartitionsCommand { set; get; }
-        /// <summary>归一化分区长度命令，负责像素/mm 换算和固定长度分配。</summary>
-        public ICommand NormalizePartitionsCommand { set; get; }
 
         /// <summary>状态栏显示文本，所有长流程入口都会更新它，便于现场快速判断当前步骤。</summary>
         public string StatusText { get => statusText; set => SetProperty(ref statusText, value); }
@@ -400,27 +465,90 @@ namespace Plugin.FastDefectCoat.ViewModels
 
 
 
-        /// <summary>分区方向上的局部 ROI 总长度，同时显示像素和毫米换算值。</summary>
-        public string PartitionTotalLengthText => string.Format("{0:F2}px / {1:F4}mm", GetPartitionTotalLength(), GetPartitionTotalLength() * GetPartitionPixelUnit());
-        /// <summary>分区固定边长度显示文本；长向切分时固定宽度，宽向切分时固定高度。</summary>
-        public string PartitionFixedWidthText
+        /// <summary>三维统计网格最大边格数下拉选项。</summary>
+        public int[] HillGridSizeOptions { get; } = new[] { 32, 64, 128, 192, 256 };
+
+        /// <summary>三维统计网格最大边格数（主界面配置）。</summary>
+        public int HillGridSize
         {
-            get
+            get => Params.HillGridSize;
+            set
             {
-                CoatRoiParam roi = Params.LocalRoi;
-                double widthPx = Params.PartitionDirection == PartitionSplitDirection.WideSide ? GetRoiHeight(roi) : GetRoiWidth(roi);
-                double unit = Params.PartitionDirection == PartitionSplitDirection.WideSide
-                    ? (Params.PixelToMmV <= 0 ? 1 : Params.PixelToMmV)
-                    : (Params.PixelToMmH <= 0 ? 1 : Params.PixelToMmH);
-                return string.Format("{0:F2}px / {1:F4}mm", Math.Max(1, widthPx), Math.Max(1, widthPx) * unit);
+                int normalized = GrayHillDetectionParams.NormalizeGridSize(value);
+                if (Params.HillGridSize == normalized) return;
+                Params.HillGridSize = normalized;
+                OnPropertyChanged();
+                RefreshGraySurface();
             }
         }
+
+        /// <summary>山丘缺陷标准阈值。</summary>
+        public double HillStandardThreshold
+        {
+            get => Params.HillStandardThreshold;
+            set
+            {
+                double normalized = GrayHillDetectionParams.NormalizeThreshold(value, Params.HillStandardThreshold);
+                if (Params.HillStandardThreshold == normalized && Params.HillMinThreshold <= normalized) return;
+                Params.HillStandardThreshold = normalized;
+                if (Params.HillMinThreshold > normalized) Params.HillMinThreshold = normalized;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HillMinThreshold));
+                RefreshGraySurface();
+            }
+        }
+
+        /// <summary>山丘缺陷最小阈值，不应超过标准阈值。</summary>
+        public double HillMinThreshold
+        {
+            get => Params.HillMinThreshold;
+            set
+            {
+                double normalized = GrayHillDetectionParams.NormalizeThreshold(value, Params.HillMinThreshold);
+                double max = GrayHillDetectionParams.NormalizeThreshold(Params.HillStandardThreshold, 0.5);
+                if (normalized > max) normalized = max;
+                if (Params.HillMinThreshold == normalized) return;
+                Params.HillMinThreshold = normalized;
+                OnPropertyChanged();
+                RefreshGraySurface();
+            }
+        }
+
+        /// <summary>山丘缺陷合并区间 R，单位源像素。</summary>
+        public int HillIntervalPx
+        {
+            get => Params.HillIntervalPx;
+            set
+            {
+                int normalized = Math.Max(0, Math.Min(GrayHillDefectAnalyzer.MaxIntervalPx, value));
+                if (Params.HillIntervalPx == normalized) return;
+                Params.HillIntervalPx = normalized;
+                OnPropertyChanged();
+                RefreshGraySurface();
+            }
+        }
+
+        /// <summary>山丘缺陷最小面积，单位像素平方。</summary>
+        public double HillMinAreaPx2
+        {
+            get => Params.HillMinAreaPx2;
+            set
+            {
+                double v = double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
+                long normalized = (long)Math.Max(0, Math.Round(v));
+                if (Params.HillMinAreaPx2 == normalized) return;
+                Params.HillMinAreaPx2 = normalized;
+                OnPropertyChanged();
+                RefreshGraySurface();
+            }
+        }
+
         /// <summary>NG Region 预览标题，随 SelectedResult 改变。</summary>
         public string RegionPreviewTitle => SelectedResult == null ? "NG Region：未选择缺陷" : string.Format("NG Region：#{0} {1} {2}", SelectedResult.Index, SelectedResult.ClassName, SelectedResult.Polarity);
         /// <summary>NG 小图预览标题，随 SelectedResult 改变。</summary>
         public string SmallPreviewTitle => SelectedResult == null ? "NG小图：未选择缺陷" : string.Format("NG小图：#{0} {1}", SelectedResult.Index, SelectedResult.ClassName);
         /// <summary>预处理预览固定标题，说明叠加颜色含义。</summary>
-        public string PreprocessPreviewTitle => "预处理/阈值图：缩放图 + 暗区(蓝) + 亮区(黄) + NG(红)";
+        public string PreprocessPreviewTitle => "检测叠加图：原图灰度 + 暗区(蓝) + 亮区(黄) + NG(红)";
         /// <summary>
         /// 当前选中的屏蔽 ROI。
         /// 切换时会刷新参数面板四坐标，并在 Mask 编辑模式下同步主图 ViewROI。
@@ -527,17 +655,20 @@ namespace Plugin.FastDefectCoat.ViewModels
                 return;
             }
 
+            ResetBatchForRebind();
             if (!ReferenceEquals(plugin, typed))
                 plugin.ReleaseOutputs();
 
             plugin = typed;
-            if (!(plugin.PluginParams is ParamsDefectCoat))
-                plugin.SetParams(new ParamsDefectCoat());
+            if (!(plugin.PluginParams is ParamsFastDefectCoat))
+                plugin.SetParams(new ParamsFastDefectCoat());
 
             Params = plugin.Params;
             plugin.InitObj();
             RebuildUiAdaptersFromParams();
             RefreshBindings();
+            InitializeConfigWatcher();
+            NotifyUiEditableChanged();
             AddDebug("已绑定宿主插件对象。");
         }
 
@@ -550,7 +681,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             OnPropertyChanged(nameof(Params));
             OnPropertyChanged(nameof(PluginParams));
             OnPropertyChanged(nameof(FeatureRuleConfig));
-            OnPropertyChanged(nameof(ModelClassifierConfig));
+            NotifyDetectionParamsChanged();
+            NotifyDetectionRoiParamsChanged();
             OnPropertyChanged(nameof(ShowViewRoi));
             OnPropertyChanged(nameof(EnableMaskRoi));
             SyncRectangle1FieldsFromEditRoi();
@@ -559,6 +691,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             SyncViewFromEditRoi();
             RefreshResultCollectionsFromParams();
             RefreshGraySurface();
+            RefreshWatcherTargets();
         }
 
         /// <summary>
@@ -567,6 +700,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         public PluginViewActionResult RunFromHost()
         {
+            if (!IsUiEditable)
+                return PluginViewActionResult.Fail(IsClosed ? "插件页面已关闭。" : "批量执行或检测进行中，无法单次执行。");
             Stopwatch watch = Stopwatch.StartNew();
             try
             {
@@ -591,21 +726,28 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         public PluginViewActionResult SaveFromHost(string filePath)
         {
+            if (!IsUiEditable)
+                return PluginViewActionResult.Fail(IsClosed ? "插件页面已关闭。" : "批量执行或检测进行中，无法保存参数。");
             Stopwatch watch = Stopwatch.StartNew();
             try
             {
                 BeforeSave();
-                //if (string.IsNullOrWhiteSpace(filePath))
-                //    filePath = Path.Combine(DefaultConfigPathService.GetModuleConfigDirectory(), "ParamsDefectCoat.xml");
-
-                //if (!filePath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                //    filePath += ".xml";
-
-                EnsureRuleConfigPathForParamFile(filePath);
-                SaveCurrentRuleConfig();
-                plugin.moduleInfo.filePath = filePath;
-                plugin.Params.filePath = filePath;/*Path.ChangeExtension(filePath, null);*/
+                string basePath = DefaultConfigPathService.NormalizeParamsBasePath(filePath);
+                EnsureRuleConfigPathForParamFile(basePath);
+                if (!SaveCurrentRuleConfig())
+                {
+                    watch.Stop();
+                    AfterSave(false);
+                    return PluginViewActionResult.Fail(StatusText, watch.ElapsedMilliseconds);
+                }
+                plugin.moduleInfo.filePath = basePath;
+                plugin.Params.filePath = basePath;
                 bool success = plugin.saveParams();
+                if (success)
+                {
+                    MarkOwnConfigFilesSaved();
+                    RefreshWatcherTargets();
+                }
                 AfterSave(success);
                 watch.Stop();
                 return success
@@ -642,7 +784,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         public void AfterRun(bool success, long elapsedMs)
         {
             // 宿主可能已替换输入图或 ROI，自动同步主图 ROI 框，无需用户再点“绘制/刷新ROI”
-            if (Params != null && Params.ho_Image != null)
+            if (IsUiEditable && Params != null && Params.ho_Image != null)
                 halconView?.SyncRoiFromParams(Params);
             RunElapsedText = string.Format("耗时：{0} ms", elapsedMs);
             StatusText = success ? "宿主执行完成。" : Params.m_strRunMessage;
@@ -673,6 +815,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         public void OnPluginExecutedFromOutside(PluginExecuteCompletedEventArgs e)
         {
+            if (!IsUiEditable) return;
             RefreshResultCollectionsFromParams();
             halconView?.SyncRoiFromParams(Params);
             halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion);
@@ -718,6 +861,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         public void Close()
         {
+            SaveFolderParamsForCurrentFolder();
+            ShutdownBatchAndWatcher();
             pendingRoiReleaseRefresh = false;
             if (roiReleaseTimer != null)
             {
@@ -727,7 +872,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             }
             if (graySurface != null)
             {
-                graySurface.HillOverlayChanged -= OnHillOverlayChanged;
                 graySurface.Dispose();
                 graySurface = null;
             }
@@ -760,11 +904,14 @@ namespace Plugin.FastDefectCoat.ViewModels
             SaveParamsCommand = null;
             LoadParamsCommand = null;
             SelectFeatureRulePathCommand = null;
-            AiPlaceholderCommand = null;
             AddMaskRoiCommand = null;
             DeleteMaskRoiCommand = null;
-            RebuildPartitionsCommand = null;
-            NormalizePartitionsCommand = null;
+            LoadFolderCommand = null;
+            PrevImageCommand = null;
+            NextImageCommand = null;
+            BatchRunCommand = null;
+            ClearBatchRecordsCommand = null;
+            SelectBatchExportPathCommand = null;
 
 
 
@@ -778,13 +925,11 @@ namespace Plugin.FastDefectCoat.ViewModels
             Results.Clear();
             ClassifyResults.Clear();
             MaskRoiItems.Clear();
-            PartitionItems.Clear();
             Results.Clear();
             ClassifyResults.Clear();
             FeatureRows.Clear();
             FeatureDetailRows.Clear();
             DebugLogs.Clear();
-            PartitionDirections.Clear();
             FeatureTypes.Clear();
             JudgeConditionModes.Clear();
            
@@ -835,24 +980,43 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         private void LoadImage()
         {
+            if (!IsUiEditable) return;
             OpenFileDialog dialog = new OpenFileDialog { Filter = "图像文件|*.bmp;*.jpg;*.jpeg;*.png;*.tif;*.tiff|所有文件|*.*" };
             if (dialog.ShowDialog() != true) return;
+            try
+            {
+                LoadImageFile(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                StatusText = "导入图像失败：" + ex.Message;
+                AddDebug(StatusText);
+            }
+        }
+
+        /// <summary>
+        /// 统一图像加载入口：加载图像、文件夹首图、批量执行和上一张/下一张共用。
+        /// </summary>
+        private void LoadImageFile(string filePath)
+        {
             ClearResults();
+            halconView?.ClearImage();
             Params.ReleaseOwnedInputImage();
-            HOperatorSet.ReadImage(out Params.ho_Image, dialog.FileName);
+            HOperatorSet.ReadImage(out Params.ho_Image, filePath);
             Params.OwnsInputImage = true;
-            loadedImagePath = dialog.FileName;
-            ImageName = Path.GetFileName(dialog.FileName);
+            loadedImagePath = filePath;
+            CurrentImagePath = filePath;
+            ImageName = Path.GetFileName(filePath);
             HOperatorSet.GetImageSize(Params.ho_Image, out HTuple width, out HTuple height);
             ImageInfo = string.Format("图像大小(W*H): {0}*{1}", width, height);
-        
+
             halconView?.RefreshFromParams(Params, true);
             regionPreview?.ShowImage(Params.ho_Image, true);
             smallPreview?.ShowImage(Params.ho_Image, true);
             preprocessPreview?.ShowImage(Params.ho_Image, true);
             RefreshGraySurface();
 
-            AddDebug("导入图像：" + dialog.FileName);
+            AddDebug("导入图像：" + filePath);
             StatusText = "已导入图像：" + ImageName;
         }
 
@@ -892,39 +1056,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         private void Detect()
         {
-            GetRoiData();
-            ClearUiResultReferences();
-            Results.Clear();
-            ClassifyResults.Clear();
-            FeatureRows.Clear();
-            FeatureDetailRows.Clear();
-            DebugLogs.Clear();
-            AddDebug("开始检测。");
-            AddDebug(string.Format(
-                "参数：ReferenceGray={0}, UpOffset={1}, DownOffset={2}, Open={3}, Close={4}, MinArea={5}",
-                Params.ReferenceGray, Params.UpGrayOffset, Params.DownGrayOffset, Params.OpenRadius, Params.CloseRadius, Params.MinCandidateArea));
-
-            Stopwatch watch = Stopwatch.StartNew();
-            bool success = plugin.ExecuteObj();
-            watch.Stop();
-            RunElapsedText = string.Format("耗时：{0} ms", watch.ElapsedMilliseconds);
-            if (plugin.LastRunResult != null && plugin.LastRunResult.DetectResult != null)
-            {
-                halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion);
-                ShowPreprocessPreview(true);
-                OnPropertyChanged(nameof(Params));
-                OnPropertyChanged(nameof(PreprocessPreviewTitle));
-
-                foreach (string log in plugin.LastRunResult.DetectResult.DebugLogs)
-                    AddDebug(log);
-
-                RefreshResultCollectionsFromParams();
-            }
-            AddDebug("Elapsed=" + RunElapsedText);
-            AddDebug("检测结束：Success=" + success + "，候选数=" + Results.Count + "，外层表已同步规则分类结果。");
-            StatusText = success ? string.Format("检测完成，候选缺陷数：{0}。分类特征按规则按需计算，全部特征请点按钮获取。", Results.Count) : Params.m_strRunMessage;
-            // 强制回收 Gen0、Gen1、Gen2（完整回收）
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced);
+            if (!IsUiEditable) return;
+            ExecuteCurrentImageSingle(true);
         }
 
         /// <summary>
@@ -933,6 +1066,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         private void ShowRuleSettings()
         {
+            if (!IsUiEditable) return;
             plugin.EnsureDefaultConfigPaths();
             OnPropertyChanged(nameof(Params));
             if (ruleSettingsWindow != null)
@@ -945,8 +1079,10 @@ namespace Plugin.FastDefectCoat.ViewModels
             var ruleVm = new RuleSettingsViewModel(
                 plugin.FeatureRuleConfig,
                 Params.RuleConfigPath,
-                plugin.ModelClassifierConfig,
-                plugin.AiClassifierConfig);
+                null,
+                null,
+                false,
+                DefaultConfigPathService.GetDefaultFeatureRulePath());
             ruleVm.Saved += OnRuleSettingsSaved;
             ruleSettingsWindow = new RuleSettingsWindow
             {
@@ -987,18 +1123,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         {
             RuleSettingsViewModel vm = sender as RuleSettingsViewModel;
             if (vm == null) return;
-
-            Params.RuleConfigPath = vm.RuleConfigPath;
-            CopyFeatureRuleConfig(vm.FeatureRuleConfig, plugin.FeatureRuleConfig);
-            plugin.CopyClassifierConfigs(vm.ModelRuleConfig, vm.AiRuleConfig);
-            plugin.InitObj();
-            SelectedNgType = plugin.FeatureRuleConfig.NgTypes.FirstOrDefault();
-            SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
-            StatusText = "分类规则已保存并重新加载。";
-            AddDebug("分类规则保存事件触发：已执行 InitObj() 重新加载分类对象。");
-            OnPropertyChanged(nameof(Params));
-            OnPropertyChanged(nameof(FeatureRuleConfig));
-            OnPropertyChanged(nameof(ModelClassifierConfig));
+            RequestRuleSettingsApply(vm);
         }
 
         /// <summary>
@@ -1097,6 +1222,8 @@ namespace Plugin.FastDefectCoat.ViewModels
 
             SelectedResult = Results.FirstOrDefault();
             SelectedFeatureRow = FeatureRows.FirstOrDefault();
+            plugin.RefreshClassifiedDisplayRegions();
+            RefreshGraySurface();
 
             foreach (NgDefectResult item in ClassifyResults)
                 AddDebug(string.Format("分类#{0}：{1}，来源={2}，规则={3}", item.Index, item.ClassName, item.Source, item.HitRule));
@@ -1108,16 +1235,9 @@ namespace Plugin.FastDefectCoat.ViewModels
             }
             else
             {
-                string modelPath = plugin.ModelClassifierConfig?.ModelPath;
-                string runsDir = string.IsNullOrWhiteSpace(modelPath)
-                    ? @"E:\软件代码库\OpenCV分类Demo\runs"
-                    : Path.GetDirectoryName(modelPath);
                 classifyResultWindow = new ClassifyResultWindow
                 {
-                    DataContext = ClassifyResults,
-                    TrainingDataRoot = @"E:\软件代码库\测试",
-                    TrainingRunsDir = runsDir,
-                    TrainingCompleted = () => plugin.InitObj()
+                    DataContext = ClassifyResults
                 };
                 SetSafeOwner(classifyResultWindow);
                 classifyResultWindow.Closed += (s, e) => classifyResultWindow = null;
@@ -1285,14 +1405,27 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         private void SaveParams()
         {
+            if (!IsUiEditable) return;
             SyncParamsFromAdapterItems();
-            SaveFileDialog dialog = new SaveFileDialog { Filter = "XML参数|*.xml", FileName = "FastDefectCoatParams.xml" };
+            SaveFileDialog dialog = new SaveFileDialog { Filter = "XML参数|*.xml", FileName = "ParamsFastDefectCoat.xml" };
             if (dialog.ShowDialog() != true) return;
 
-            EnsureRuleConfigPathForParamFile(dialog.FileName);
-            SaveCurrentRuleConfig();
-            StatusText = plugin.SaveParams(dialog.FileName) ? "参数保存成功" : "参数保存失败";
-            AddDebug(StatusText + "：" + dialog.FileName);
+            string basePath = DefaultConfigPathService.NormalizeParamsBasePath(dialog.FileName);
+            EnsureRuleConfigPathForParamFile(basePath);
+            if (!SaveCurrentRuleConfig())
+            {
+                StatusText = "参数保存失败：分类规则保存失败";
+                AddDebug(StatusText);
+                return;
+            }
+            bool saved = plugin.SaveParams(basePath);
+            StatusText = saved ? "参数保存成功" : "参数保存失败";
+            AddDebug(StatusText + "：" + DefaultConfigPathService.ResolveParamsXmlFile(basePath));
+            if (saved)
+            {
+                MarkOwnConfigFilesSaved();
+                RefreshWatcherTargets();
+            }
         }
 
         /// <summary>当主参数文件没有指定规则路径时，给它补一个默认分类规则路径。</summary>
@@ -1305,47 +1438,36 @@ namespace Plugin.FastDefectCoat.ViewModels
             OnPropertyChanged(nameof(Params));
         }
 
-        /// <summary>
-        /// 保存当前分类规则及其关联的传统分类器、AI 分类器配置。
-        /// 失败只写入调试日志，不中断主参数保存流程。
-        /// </summary>
-        private void SaveCurrentRuleConfig()
+        /// <summary>保存当前特征值分类规则；FastDefectCoat 只维护特征规则文件。</summary>
+        private bool SaveCurrentRuleConfig()
         {
             plugin.EnsureDefaultConfigPaths();
             OnPropertyChanged(nameof(Params));
 
             try
             {
-                EnsureClassifierConfigPathsForRuleFile();
-                plugin.ModelClassifierConfig.Save(plugin.FeatureRuleConfig.ModelClassifierConfigPath);
-                plugin.AiClassifierConfig.Save(plugin.FeatureRuleConfig.AiClassifierConfigPath);
+                plugin.FeatureRuleConfig.ModelClassifierConfigPath = null;
+                plugin.FeatureRuleConfig.AiClassifierConfigPath = null;
                 plugin.FeatureRuleConfig.Save(Params.RuleConfigPath);
+                string ruleFile = DefaultConfigPathService.ResolvePath(Params.RuleConfigPath ?? string.Empty);
+                if (!string.IsNullOrWhiteSpace(ruleFile) && !ruleFile.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    ruleFile += ".json";
+                if (!string.IsNullOrWhiteSpace(ruleFile) && !File.Exists(ruleFile))
+                {
+                    StatusText = "分类规则保存失败：未生成规则文件 " + ruleFile;
+                    AddDebug(StatusText);
+                    return false;
+                }
                 AddDebug("分类规则参数已保存：" + Params.RuleConfigPath);
+                MarkOwnConfigFilesSaved();
+                return true;
             }
             catch (Exception ex)
             {
-                AddDebug("分类规则参数保存失败：" + ex.Message);
+                StatusText = "分类规则保存失败：" + ex.Message;
+                AddDebug(StatusText);
+                return false;
             }
-        }
-
-        /// <summary>
-        /// 主界面只让用户维护特征规则入口路径。
-        /// 保存模块参数时，分类器和 AI 的独立参数文件跟随规则文件自动生成，路径写回特征规则 XML。
-        /// </summary>
-        private void EnsureClassifierConfigPathsForRuleFile()
-        {
-            string directory = Path.GetDirectoryName(Params.RuleConfigPath);
-            if (string.IsNullOrWhiteSpace(directory))
-                directory = DefaultConfigPathService.GetModuleConfigDirectory();
-
-            string baseName = Path.GetFileNameWithoutExtension(Params.RuleConfigPath);
-            if (string.IsNullOrWhiteSpace(plugin.FeatureRuleConfig.ModelClassifierConfigPath))
-                plugin.FeatureRuleConfig.ModelClassifierConfigPath = DefaultConfigPathService.GetDefaultModelClassifierPath(Params.RuleConfigPath);
-            if (string.IsNullOrWhiteSpace(plugin.FeatureRuleConfig.AiClassifierConfigPath))
-                plugin.FeatureRuleConfig.AiClassifierConfigPath = DefaultConfigPathService.GetDefaultAiClassifierPath(Params.RuleConfigPath);
-
-            plugin.ModelClassifierConfig.ConfigPath = plugin.FeatureRuleConfig.ModelClassifierConfigPath;
-            plugin.AiClassifierConfig.ConfigPath = plugin.FeatureRuleConfig.AiClassifierConfigPath;
         }
 
         /// <summary>
@@ -1354,6 +1476,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         private void SelectFeatureRulePath()
         {
+            if (!IsUiEditable) return;
             SaveFileDialog dialog = new SaveFileDialog
             {
                 Filter = "分类规则参数|*.json",
@@ -1367,15 +1490,16 @@ namespace Plugin.FastDefectCoat.ViewModels
             {
                 Params.RuleConfigPath = dialog.FileName;
                 OnPropertyChanged(nameof(Params));
-                EnsureClassifierConfigPathsForRuleFile();
-                plugin.ModelClassifierConfig.Save(plugin.FeatureRuleConfig.ModelClassifierConfigPath);
-                plugin.AiClassifierConfig.Save(plugin.FeatureRuleConfig.AiClassifierConfigPath);
+                plugin.FeatureRuleConfig.ModelClassifierConfigPath = null;
+                plugin.FeatureRuleConfig.AiClassifierConfigPath = null;
                 plugin.FeatureRuleConfig.Save(Params.RuleConfigPath);
                 StatusText = "分类规则保存路径已设置。";
                 AddDebug("已设置分类规则保存路径：" + dialog.FileName);
                 plugin.InitObj();
                 OnPropertyChanged(nameof(Params));
                 OnPropertyChanged(nameof(FeatureRuleConfig));
+                MarkOwnConfigFilesSaved();
+                RefreshWatcherTargets();
             }
             catch (Exception ex)
             {
@@ -1390,37 +1514,20 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         private void LoadParams()
         {
+            if (!IsUiEditable) return;
             OpenFileDialog dialog = new OpenFileDialog { Filter = "XML参数|*.xml" };
             if (dialog.ShowDialog() != true) return;
             try
             {
-                ParamsDefectCoat loaded = FastDefectCoatObj.LoadParams(dialog.FileName);
-                // 加载参数只更新算法配置，不释放也不替换输入图像。
-                // 正式插件运行时图像由宿主写入 Params.ho_Image，Demo 手动打开图像时由 LoadImage 管理。
-                ClearResults();
-
-                CopyLoadedParams(loaded);
-                plugin.InitObj();
-                SelectedNgType = FeatureRuleConfig.NgTypes.FirstOrDefault();
-                SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
-                if (Params.ho_Image != null)
+                ParamsFastDefectCoat loaded;
+                string error;
+                if (!FastDefectCoatObj.TryLoadParamsFile(dialog.FileName, out loaded, out error))
                 {
-                    halconView?.RefreshFromParams(Params, true);
-                    regionPreview?.ShowImage(Params.ho_Image, true);
-                    smallPreview?.ShowImage(Params.ho_Image, true);
-                    preprocessPreview?.ShowImage(Params.ho_Image, true);
+                    StatusText = "参数读取失败：" + error;
+                    AddDebug(StatusText);
+                    return;
                 }
-                else
-                {
-                    halconView?.ClearImage();
-                    regionPreview?.Clear();
-                    smallPreview?.Clear();
-                    preprocessPreview?.Clear();
-                }
-
-                SyncRectangle1FieldsFromEditRoi();
-                SyncViewFromEditRoi();
-                OnPropertyChanged(nameof(Params));
+                ApplyLoadedParams(loaded, dialog.FileName, true, false);
                 AddDebug("读取参数：" + dialog.FileName);
                 StatusText = Params.ho_Image != null ? "参数读取成功，保留当前图像并刷新参数和ROI。" : "参数读取成功，当前未传入图像，仅刷新参数和ROI。";
             }
@@ -1439,8 +1546,6 @@ namespace Plugin.FastDefectCoat.ViewModels
         {
             if (source == null || target == null) return;
             target.ConfigPath = source.ConfigPath;
-            target.ModelClassifierConfigPath = source.ModelClassifierConfigPath;
-            target.AiClassifierConfigPath = source.AiClassifierConfigPath;
             target.EnableCandidateCountLimit = source.EnableCandidateCountLimit;
             target.MaxCandidateCount = source.MaxCandidateCount;
             target.EnableMaxEnterClassifyLimit = source.EnableMaxEnterClassifyLimit;
@@ -1462,31 +1567,14 @@ namespace Plugin.FastDefectCoat.ViewModels
 
         /// <summary>
         /// 把从 XML 加载的参数复制到当前 Params。
-        /// 复制范围只限检测、ROI、分区、分类路径等配置项；运行态图像和窗口引用不从文件导入。
+        /// 复制范围只限检测、ROI、分类路径等配置项；运行态图像和窗口引用不从文件导入。
         /// </summary>
-        private void CopyLoadedParams(ParamsDefectCoat loaded)
+        private void CopyLoadedParams(ParamsFastDefectCoat loaded)
         {
             Params.EnableFeatureRuleClassify = loaded.EnableFeatureRuleClassify;
-            Params.EnableModelClassify = loaded.EnableModelClassify;
-            Params.EnableAiClassify = loaded.EnableAiClassify;
             Params.RuleConfigPath = loaded.RuleConfigPath;
             if (string.IsNullOrWhiteSpace(Params.RuleConfigPath))
                 Params.RuleConfigPath = DefaultConfigPathService.GetDefaultFeatureRulePath();
-            Params.PartitionCount = Math.Max(1, loaded.PartitionCount);
-            Params.PartitionDirection = loaded.PartitionDirection;
-            Params.PartitionLengthUnit = loaded.PartitionLengthUnit;
-            Params.ReferenceGray = loaded.ReferenceGray;
-            Params.UpGrayOffset = loaded.UpGrayOffset;
-            Params.DownGrayOffset = loaded.DownGrayOffset;
-            Params.OpenRadius = loaded.OpenRadius;
-            Params.CloseRadius = loaded.CloseRadius;
-            Params.MinCandidateArea = loaded.MinCandidateArea;
-            Params.EnableBackgroundGrayScale = loaded.EnableBackgroundGrayScale;
-            Params.EnableSmallRegionMerge = loaded.EnableSmallRegionMerge;
-            Params.SmallRegionMergeMaxArea = loaded.SmallRegionMergeMaxArea;
-            Params.SmallRegionMergeWidth = loaded.SmallRegionMergeWidth;
-            Params.SmallRegionMergeHeight = loaded.SmallRegionMergeHeight;
-            Params.MaxGrayScaleAbs = loaded.MaxGrayScaleAbs;
             Params.PixelToMmH = loaded.PixelToMmH;
             Params.PixelToMmV = loaded.PixelToMmV;
             Params.DetectMode = loaded.DetectMode;
@@ -1502,13 +1590,16 @@ namespace Plugin.FastDefectCoat.ViewModels
             Params.CurrentRow = loaded.CurrentRow;
             Params.CurrentCol = loaded.CurrentCol;
             Params.CurrentAngle = loaded.CurrentAngle;
+            Params.HillGridSize = GrayHillDetectionParams.NormalizeGridSize(loaded.HillGridSize);
+            Params.HillStandardThreshold = GrayHillDetectionParams.NormalizeThreshold(loaded.HillStandardThreshold, 0.5);
+            Params.HillMinThreshold = GrayHillDetectionParams.NormalizeThreshold(loaded.HillMinThreshold, 0.25);
+            if (Params.HillMinThreshold > Params.HillStandardThreshold)
+                Params.HillMinThreshold = Params.HillStandardThreshold;
+            Params.HillIntervalPx = Math.Max(0, Math.Min(GrayHillDefectAnalyzer.MaxIntervalPx, loaded.HillIntervalPx));
+            Params.HillMinAreaPx2 = Math.Max(0, loaded.HillMinAreaPx2);
             Params.MaskRois.Clear();
             if (loaded.MaskRois != null)
                 foreach (CoatRoiParam item in loaded.MaskRois) Params.MaskRois.Add(item);
-            Params.Partitions.Clear();
-            if (loaded.Partitions != null)
-                foreach (CoatPartitionParam item in loaded.Partitions) Params.Partitions.Add(item);
-            NormalizePartitions(false);
             RebuildMaskRoiItemsFromParams();
             SelectedMaskRoi = MaskRoiItems.FirstOrDefault();
             SelectedNgType = plugin.FeatureRuleConfig.NgTypes.FirstOrDefault();
@@ -1520,12 +1611,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             return new CoatRoiParamViewModel(model, OnRoiAdapterChanged);
         }
 
-        /// <summary>创建分区参数的 ViewModel 适配项，并挂接统一的分区参数变化回调。</summary>
-        private CoatPartitionParamViewModel CreatePartitionItem(CoatPartitionParam model)
-        {
-            return new CoatPartitionParamViewModel(model, OnPartitionAdapterChanged);
-        }
-
         /// <summary>
         /// 根据当前 Params 重建所有 UI 适配对象。
         /// BindPlugin 或加载参数后调用，确保界面集合包装的是当前参数对象。
@@ -1534,7 +1619,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         {
             LocalRoiItem = new CoatRoiParamViewModel(Params.LocalRoi, OnRoiAdapterChanged);
             RebuildMaskRoiItemsFromParams();
-            RebuildPartitionItemsFromParams();
+            if (SelectedMaskRoi == null || !MaskRoiItems.Contains(SelectedMaskRoi))
+                SelectedMaskRoi = MaskRoiItems.FirstOrDefault();
             OnPropertyChanged(nameof(LocalRoiItem));
         }
 
@@ -1550,26 +1636,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             OnPropertyChanged(nameof(MaskRoiItems));
         }
 
-        /// <summary>用 Params.Partitions 重建分区界面集合，保持分区编号和参数集合一致。</summary>
-        private void RebuildPartitionItemsFromParams()
-        {
-            PartitionItems.Clear();
-            if (Params.Partitions != null)
-            {
-                foreach (CoatPartitionParam item in Params.Partitions)
-                    PartitionItems.Add(CreatePartitionItem(item));
-            }
-            OnPropertyChanged(nameof(PartitionItems));
-        }
-
-        /// <summary>刷新分区适配项的属性通知，用于单位换算或总长度变化后的界面更新。</summary>
-        private void RefreshPartitionItems()
-        {
-            foreach (CoatPartitionParamViewModel item in PartitionItems)
-                item.RefreshAll();
-            OnPropertyChanged(nameof(PartitionItems));
-        }
-
         /// <summary>
         /// 把 UI 适配集合写回 Params。
         /// 保存、绘制、检测和分区归一化前都要调用，避免界面改动停留在适配层。
@@ -1582,10 +1648,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             Params.MaskRois.Clear();
             foreach (CoatRoiParamViewModel item in MaskRoiItems)
                 if (item.Model != null) Params.MaskRois.Add(item.Model);
-
-            Params.Partitions.Clear();
-            foreach (CoatPartitionParamViewModel item in PartitionItems)
-                if (item.Model != null) Params.Partitions.Add(item.Model);
         }
 
         /// <summary>
@@ -1600,157 +1662,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             RefreshEditRoiBindings();
             SyncViewFromEditRoi();
             UpdateRoiInfo();
-        }
-
-        /// <summary>分区适配项属性变化回调，只刷新分区总长度和固定边显示。</summary>
-        private void OnPartitionAdapterChanged()
-        {
-            OnPropertyChanged(nameof(PartitionTotalLengthText));
-            OnPropertyChanged(nameof(PartitionFixedWidthText));
-        }
-
-        /// <summary>
-        /// 按当前局部 ROI 总长度和分区数量重建分区列表。
-        /// 新分区继承当前全局检测阈值参数，长度默认均分。
-        /// </summary>
-        private void RebuildPartitions()
-        {
-            SyncParamsFromAdapterItems();
-            int count = Math.Max(1, Params.PartitionCount);
-            CommitEditRoiFieldsToModel();
-            Params.Partitions.Clear();
-            double length = GetPartitionTotalLength();
-            double each = length / count;
-            for (int i = 0; i < count; i++)
-                Params.Partitions.Add(CreatePartitionFromGlobal(i + 1, each, false));
-
-            NormalizePartitions(false);
-            AddDebug(string.Format("分区参数已重建：总长度={0:F2}px，分区数={1}", length, count));
-            StatusText = "分区参数已重建。";
-        }
-
-        /// <summary>使用当前界面集合归一化分区长度。</summary>
-        private void NormalizePartitions()
-        {
-            NormalizePartitions(true);
-        }
-
-        /// <summary>
-        /// 归一化分区集合。
-        /// 会补齐/裁剪分区数量、处理像素/mm 换算，并把未固定长度分区按剩余长度均分。
-        /// </summary>
-        private void NormalizePartitions(bool syncFromUi)
-        {
-            if (syncFromUi)
-                SyncParamsFromAdapterItems();
-            int count = Math.Max(1, Params.PartitionCount);
-            CommitEditRoiFieldsToModel();
-            double totalLength = GetPartitionTotalLength();
-            while (Params.Partitions.Count < count)
-                Params.Partitions.Add(CreatePartitionFromGlobal(Params.Partitions.Count + 1, totalLength / count, false));
-
-            while (Params.Partitions.Count > count)
-                Params.Partitions.RemoveAt(Params.Partitions.Count - 1);
-
-            double unit = GetPartitionPixelUnit();
-            double fixedSum = 0;
-            int autoCount = 0;
-            for (int i = 0; i < Params.Partitions.Count; i++)
-            {
-                CoatPartitionParam item = Params.Partitions[i];
-                item.Index = i + 1;
-                item.Name = string.IsNullOrWhiteSpace(item.Name) ? "分区" + item.Index : item.Name;
-
-                if (Params.PartitionLengthUnit == PartitionLengthUnit.Millimeter)
-                    item.SetLengthFromSystem(Math.Max(1, item.LengthMm / unit));
-                else
-                {
-                    if (item.Length <= 0)
-                        item.SetLengthFromSystem(totalLength / count);
-                    item.SetLengthMmFromSystem(item.Length * unit);
-                }
-
-                if (item.IsLengthFixed)
-                    fixedSum += Math.Max(0, item.Length);
-                else
-                    autoCount++;
-            }
-
-            if (autoCount > 0)
-            {
-                double autoLength = Math.Max(1, (totalLength - fixedSum) / autoCount);
-                foreach (CoatPartitionParam item in Params.Partitions.Where(item => !item.IsLengthFixed))
-                    item.SetLengthFromSystem(autoLength);
-            }
-
-            foreach (CoatPartitionParam item in Params.Partitions)
-                item.SetLengthMmFromSystem(item.Length * unit);
-
-            RebuildPartitionItemsFromParams();
-            OnPropertyChanged(nameof(Params));
-            OnPropertyChanged(nameof(PartitionItems));
-            OnPropertyChanged(nameof(PartitionTotalLengthText));
-            OnPropertyChanged(nameof(PartitionFixedWidthText));
-            AddDebug(string.Format(
-                "分区长度已换算：总长度={0:F2}px，总长度={1:F4}mm，单位={2}，固定分区={3}，自动分区={4}",
-                totalLength,
-                totalLength * unit,
-                Params.PartitionLengthUnit == PartitionLengthUnit.Millimeter ? "mm" : "px",
-                Params.Partitions.Count(item => item.IsLengthFixed),
-                Params.Partitions.Count(item => !item.IsLengthFixed)));
-        }
-
-        /// <summary>
-        /// 获取分区方向上的局部 ROI 总长度，单位为像素。
-        /// Rectangle1 以四坐标为准，宽度来自 Col2-Col1，高度来自 Row2-Row1。
-        /// </summary>
-        private double GetPartitionTotalLength()
-        {
-            CoatRoiParam roi = Params.LocalRoi;
-            if (roi != null) NormalizeRoiDerivedFields(roi);
-            double width = GetRoiWidth(roi);
-            double height = GetRoiHeight(roi);
-            return Params.PartitionDirection == PartitionSplitDirection.WideSide
-                ? Math.Max(1, width)
-                : Math.Max(1, height);
-        }
-
-        /// <summary>获取当前分区方向使用的像素到毫米比例，非法值按 1 处理避免除零。</summary>
-        private double GetPartitionPixelUnit()
-        {
-            double unit = Params.PartitionDirection == PartitionSplitDirection.WideSide
-                ? Params.PixelToMmH
-                : Params.PixelToMmV;
-            return unit <= 0 ? 1 : unit;
-        }
-
-        /// <summary>
-        /// 从当前全局检测参数创建一个分区参数。
-        /// 分区默认继承全局阈值/形态学/小区域合并参数，长度由调用方传入。
-        /// </summary>
-        private CoatPartitionParam CreatePartitionFromGlobal(int index, double lengthPx, bool fixedLength)
-        {
-            CoatPartitionParam item = new CoatPartitionParam
-            {
-                Index = index,
-                Name = "分区" + index,
-                ReferenceGray = Params.ReferenceGray,
-                UpGrayOffset = Params.UpGrayOffset,
-                DownGrayOffset = Params.DownGrayOffset,
-                OpenRadius = Params.OpenRadius,
-                CloseRadius = Params.CloseRadius,
-                MinCandidateArea = Params.MinCandidateArea,
-                EnableBackgroundGrayScale = Params.EnableBackgroundGrayScale,
-                EnableSmallRegionMerge = Params.EnableSmallRegionMerge,
-                SmallRegionMergeMaxArea = Params.SmallRegionMergeMaxArea,
-                SmallRegionMergeWidth = Params.SmallRegionMergeWidth,
-                SmallRegionMergeHeight = Params.SmallRegionMergeHeight,
-                MaxGrayScaleAbs = Params.MaxGrayScaleAbs,
-                IsLengthFixed = fixedLength
-            };
-            item.SetLengthFromSystem(Math.Max(1, lengthPx));
-            item.SetLengthMmFromSystem(item.Length * GetPartitionPixelUnit());
-            return item;
         }
 
         /// <summary>
@@ -1879,8 +1790,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             OnPropertyChanged(nameof(EditRoiCol1));
             OnPropertyChanged(nameof(EditRoiRow2));
             OnPropertyChanged(nameof(EditRoiCol2));
-            OnPropertyChanged(nameof(PartitionTotalLengthText));
-            OnPropertyChanged(nameof(PartitionFixedWidthText));
         }
 
         /// <summary>

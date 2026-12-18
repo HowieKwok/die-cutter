@@ -36,6 +36,7 @@ namespace DefectCoatEval
             public int MaxGrid = DefaultGridSize;
             public int PreviewWidth = 2048;
             public bool DumpHeight = false;
+            public bool EdgeCheck = false;
             public string Diag = null;
             public string Only = null;
             public int MaxImages = 0;
@@ -105,6 +106,10 @@ namespace DefectCoatEval
                 RunBench(opt);
                 return 0;
             }
+            if (opt.EdgeCheck)
+            {
+                return RunEdgeSelfCheck();
+            }
             Console.WriteLine("测试根目录: " + opt.Root);
             Console.WriteLine("输出目录: " + opt.OutDir);
             Console.WriteLine("参数: Tstd=" + opt.TStd.ToString("F3", CultureInfo.InvariantCulture)
@@ -124,6 +129,92 @@ namespace DefectCoatEval
             File.WriteAllText(Path.Combine(opt.OutDir, "summary.md"), summary, new UTF8Encoding(false));
             Console.WriteLine(summary);
             return 0;
+        }
+
+        private static int RunEdgeSelfCheck()
+        {
+            const int W = 640, H = 400;
+            GrayHillDefectOptions hillOpt = new GrayHillDefectOptions { StandardThreshold = 0.5, MinThreshold = 0.25, IntervalPx = 10, MinAreaPx2 = 0 };
+            int failures = 0;
+            // 1) 均匀纹理+平滑照明渐变、无缺陷：四边均不应出现山丘
+            byte[] clean = MakeCheckBackground(W, H, 0);
+            int cleanRegions = RunCheckDetect(clean, W, H, hillOpt, 0, 0, 0, 0);
+            bool ok = cleanRegions == 0;
+            Console.WriteLine((ok ? "PASS " : "FAIL ") + "edge-clean-flat regions=" + cleanRegions);
+            if (!ok) failures++;
+
+            // 2) 缺陷贴 ROI 左/右/上/下边缘：均应检出山丘
+            int[][] cases =
+            {
+                new[] { 0, 3, 160, 176 },        // 左边缘
+                new[] { W - 4, W - 1, 160, 176 },// 右边缘
+                new[] { 200, 216, 0, 3 },         // 上边缘
+                new[] { 200, 216, H - 4, H - 1 }  // 下边缘
+            };
+            string[] names = { "left", "right", "top", "bottom" };
+            for (int i = 0; i < cases.Length; i++)
+            {
+                byte[] img = MakeCheckBackground(W, H, i + 1);
+                DrawCheckDefect(img, W, cases[i][0], cases[i][1], cases[i][2], cases[i][3], -28);
+                int regions = RunCheckDetect(img, W, H, hillOpt, cases[i][0], cases[i][1], cases[i][2], cases[i][3]);
+                bool hit = regions > 0;
+                Console.WriteLine((hit ? "PASS " : "FAIL ") + "edge-defect-" + names[i] + " regions=" + regions);
+                if (!hit) failures++;
+            }
+            // 3) 中心缺陷对照
+            byte[] center = MakeCheckBackground(W, H, 9);
+            DrawCheckDefect(center, W, 300, 316, 180, 196, -28);
+            int centerRegions = RunCheckDetect(center, W, H, hillOpt, 300, 316, 180, 196);
+            bool centerOk = centerRegions > 0;
+            Console.WriteLine((centerOk ? "PASS " : "FAIL ") + "center-defect regions=" + centerRegions);
+            if (!centerOk) failures++;
+            return failures == 0 ? 0 : 1;
+        }
+
+        private static byte[] MakeCheckBackground(int w, int h, int seed)
+        {
+            byte[] img = new byte[w * h];
+            Random rnd = new Random(1234 + seed);
+            for (int y = 0; y < h; y++)
+            {
+                double rowBias = Math.Sin(y * 0.015) * 2.0;
+                for (int x = 0; x < w; x++)
+                {
+                    double v = 150.0 + (x - w * 0.5) * 0.03 + rowBias + (rnd.NextDouble() - 0.5) * 3.0;
+                    int iv = (int)Math.Round(v);
+                    if (iv < 0) iv = 0; else if (iv > 255) iv = 255;
+                    img[y * w + x] = (byte)iv;
+                }
+            }
+            return img;
+        }
+
+        private static void DrawCheckDefect(byte[] img, int w, int x0, int x1, int y0, int y1, int delta)
+        {
+            int h = img.Length / w;
+            if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+            if (x1 >= w) x1 = w - 1; if (y1 >= h) y1 = h - 1;
+            for (int y = y0; y <= y1; y++)
+            {
+                for (int x = x0; x <= x1; x++)
+                {
+                    int v = img[y * w + x] + delta;
+                    if (v < 0) v = 0; else if (v > 255) v = 255;
+                    img[y * w + x] = (byte)v;
+                }
+            }
+        }
+
+        private static int RunCheckDetect(byte[] img, int w, int h, GrayHillDefectOptions hillOpt,
+            int x0, int x1, int y0, int y1)
+        {
+            GrayRoiSource source = new GrayRoiSource
+            {
+                Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = img
+            };
+            GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, 128, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast);
+            GrayHillDefectResult result = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
+            return result == null ? 0 : result.RegionCount;
         }
 
         private static void RunBench(EvalOptions opt)
@@ -217,6 +308,9 @@ namespace DefectCoatEval
                         break;
                     case "--dump-height":
                         opt.DumpHeight = true;
+                        break;
+                    case "--edge-check":
+                        opt.EdgeCheck = true;
                         break;
                     case "--diag":
                         if (i + 1 < args.Length) opt.Diag = args[++i];

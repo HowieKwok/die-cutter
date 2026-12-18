@@ -1,8 +1,10 @@
 using DefectRuleClassifier.Core.Models;
 using Frame_Core.pluginParams;
-using FrameCommunity.公共类;
 using HalconDotNet;
+using Plugin.FastDefectCoat.Core.Detection;
+using Plugin.FastDefectCoat.Core.Pipeline;
 using Plugin.FastDefectCoat.Core.Visualization;
+using Plugin.FastDefectCoat.Models;
 using Plugin.FastDefectCoat.Views;
 using System;
 using System.Collections.Generic;
@@ -17,8 +19,7 @@ namespace Plugin.FastDefectCoat.Services
 {
     /// <summary>
     /// 三维灰度分布统计窗的协调器：管理单例窗口、可见性、防抖异步刷新与窗口关闭拦截。
-    /// 同一图像只做一次快照拷贝并在后台复用；ROI 变化时后台流式降采样，
-    /// 新请求通过取消令牌与代际号让旧任务尽快停止并丢弃过期结果。
+    /// 统计图参数统一从主界面 ParamsFastDefectCoat 读取；窗口只负责显示。
     /// 不持有外部 HObject 的所有权。
     /// </summary>
     public sealed class GraySurfaceController : IDisposable
@@ -57,14 +58,11 @@ namespace Plugin.FastDefectCoat.Services
         private readonly Action<bool> visibilityChanged;
         private readonly Action<string> log;
 
-        /// <summary>主图山丘缺陷叠加区域变化（UI 线程触发；null 表示清除）。</summary>
-        public event Action<GrayHillDefectOverlay> HillOverlayChanged;
-
         private GraySurfaceWindow window;
         private Window hostWindow;
-        private ParamsDefectCoat pendingParameters;
+        private ParamsFastDefectCoat pendingParameters;
         /// <summary>最近一次请求刷新时的参数；窗口未显示时也保留，显示时用于补刷。</summary>
-        private ParamsDefectCoat lastParameters;
+        private ParamsFastDefectCoat lastParameters;
         /// <summary>控制器维护的统计窗显示状态，不依赖 WPF Window.IsVisible 的首次显示时序。</summary>
         private bool isWindowShown;
         private bool disposed;
@@ -75,13 +73,7 @@ namespace Plugin.FastDefectCoat.Services
         private GrayImagePlane cachedPlane;
         private HObject cachedPlaneImage;
         private bool parallelConfigLogged;
-        /// <summary>最近一次统计图生成结果（算法已完成计算，供“显示缺陷”开关仅做绘制切换）。</summary>
-        private GraySurfaceData lastSurfaceData;
-        private GrayHillDefectResult lastHillDefects;
 
-        /// <summary>
-        /// 创建控制器。visibilityChanged 用于窗口被用户关闭（隐藏）时通知 ViewModel 同步图标状态。
-        /// </summary>
         public GraySurfaceController(Action<bool> visibilityChanged = null, Action<string> log = null)
         {
             this.visibilityChanged = visibilityChanged;
@@ -92,14 +84,14 @@ namespace Plugin.FastDefectCoat.Services
             refreshTimer.Tick += OnRefreshTimerTick;
         }
 
-        /// <summary>记录宿主页面所在窗口，用于设置 Owner 与初始位置；窗口延迟到第一次显示时创建。</summary>
+        /// <summary>记录宿主页面所在窗口，用于设置 Owner 与初始位置。</summary>
         public void AttachHostWindow(Window owner)
         {
             if (disposed) return;
             hostWindow = owner;
         }
 
-        /// <summary>显示或隐藏统计窗；显示失败返回 false 并记录日志，供 ViewModel 回滚图标状态。</summary>
+        /// <summary>显示或隐藏统计窗；显示失败返回 false 并记录日志。</summary>
         public bool SetVisible(bool visible)
         {
             if (disposed) return false;
@@ -117,7 +109,6 @@ namespace Plugin.FastDefectCoat.Services
                 if (!target.IsVisible)
                     target.Show();
                 target.Activate();
-                // 首次 Show 后立即用最近参数补刷，不等调用方再次请求
                 ScheduleRefresh();
                 return true;
             }
@@ -133,9 +124,6 @@ namespace Plugin.FastDefectCoat.Services
                         {
                             window.Loaded -= OnWindowLoaded;
                             window.Closing -= OnWindowClosing;
-                            window.GridSizeChanged -= OnGridSizeChanged;
-            window.ViewSettingsChanged -= OnViewSettingsChanged;
-                window.HillDefectVisibilityChanged -= OnHillDefectVisibilityChanged;
                             window.Close();
                         }
                         catch { }
@@ -150,11 +138,8 @@ namespace Plugin.FastDefectCoat.Services
             }
         }
 
-        /// <summary>
-        /// 请求刷新曲面。参数始终记录为最新值；窗口未显示时只缓存，窗口显示后立即补刷；
-        /// 多次请求在防抖间隔内合并为最后一次。
-        /// </summary>
-        public void RequestRefresh(ParamsDefectCoat parameters)
+        /// <summary>请求刷新曲面。参数始终记录为最新值；窗口未显示时缓存，显示后立即补刷。</summary>
+        public void RequestRefresh(ParamsFastDefectCoat parameters)
         {
             if (disposed || parameters == null) return;
             lastParameters = parameters;
@@ -173,18 +158,14 @@ namespace Plugin.FastDefectCoat.Services
         private void OnWindowLoaded(object sender, RoutedEventArgs e)
         {
             if (disposed || !isWindowShown) return;
-            // 首次加载完成后补一次刷新，兜底窗口显示早期被合并/未启动的请求
             ScheduleRefresh();
         }
 
-        /// <summary>隐藏并销毁统计窗，停止计时器与后台刷新；之后不再回调 ViewModel。</summary>
+        /// <summary>隐藏并销毁统计窗，停止计时器与后台刷新。</summary>
         public void Dispose()
         {
             if (disposed) return;
             disposed = true;
-            lastSurfaceData = null;
-            lastHillDefects = null;
-            NotifyHillOverlay(null);
             isWindowShown = false;
             refreshGeneration++;
             CancelInFlight();
@@ -198,9 +179,6 @@ namespace Plugin.FastDefectCoat.Services
             {
                 window.Loaded -= OnWindowLoaded;
                 window.Closing -= OnWindowClosing;
-                window.GridSizeChanged -= OnGridSizeChanged;
-            window.ViewSettingsChanged -= OnViewSettingsChanged;
-                window.HillDefectVisibilityChanged -= OnHillDefectVisibilityChanged;
                 try { window.Close(); }
                 catch (Exception ex) { log?.Invoke("关闭三维统计窗失败：" + ex.Message); }
                 window = null;
@@ -213,14 +191,10 @@ namespace Plugin.FastDefectCoat.Services
             if (window != null && window.IsLoaded) return window;
             if (window != null)
             {
-                // 窗口曾被关闭或上次 Show 失败，丢弃旧实例重新创建
                 try
                 {
                     window.Loaded -= OnWindowLoaded;
                     window.Closing -= OnWindowClosing;
-                    window.GridSizeChanged -= OnGridSizeChanged;
-            window.ViewSettingsChanged -= OnViewSettingsChanged;
-                window.HillDefectVisibilityChanged -= OnHillDefectVisibilityChanged;
                 }
                 catch { }
                 window = null;
@@ -236,9 +210,6 @@ namespace Plugin.FastDefectCoat.Services
                 PositionWindow(created);
                 created.Loaded += OnWindowLoaded;
                 created.Closing += OnWindowClosing;
-                created.GridSizeChanged += OnGridSizeChanged;
-                created.ViewSettingsChanged += OnViewSettingsChanged;
-                created.HillDefectVisibilityChanged += OnHillDefectVisibilityChanged;
                 window = created;
                 return window;
             }
@@ -251,18 +222,13 @@ namespace Plugin.FastDefectCoat.Services
 
         private void PositionWindow(GraySurfaceWindow target)
         {
-            // 手动定位，默认靠宿主窗口右侧并下移，避免遮挡主图标题栏右上角图标
             try
             {
                 Rect area;
                 if (hostWindow != null && hostWindow.IsLoaded && hostWindow.ActualWidth > 0 && hostWindow.ActualHeight > 0)
-                {
                     area = new Rect(hostWindow.Left, hostWindow.Top, hostWindow.ActualWidth, hostWindow.ActualHeight);
-                }
                 else
-                {
                     area = SystemParameters.WorkArea;
-                }
                 double left = area.Right - target.Width - 40;
                 if (left < area.Left + 20) left = area.Left + (area.Width - target.Width) / 2.0;
                 double top = area.Top + Math.Max(90, (area.Height - target.Height) * 0.35);
@@ -280,9 +246,6 @@ namespace Plugin.FastDefectCoat.Services
         private void HideWindow(bool notify)
         {
             isWindowShown = false;
-            lastSurfaceData = null;
-            lastHillDefects = null;
-            NotifyHillOverlay(null);
             CancelInFlight();
             refreshGeneration++;
             pendingParameters = null;
@@ -337,42 +300,13 @@ namespace Plugin.FastDefectCoat.Services
             RefreshNow(pendingParameters ?? lastParameters);
         }
 
-        private void OnGridSizeChanged()
-        {
-            if (disposed) return;
-            CancelInFlight();
-            refreshGeneration++;
-            if (lastParameters != null) RequestRefresh(lastParameters);
-        }
-
-        /// <summary>统计图窗口内阈值/区间/最小面积变化时，沿用同一防抖链路刷新重算。</summary>
-        private void OnViewSettingsChanged()
-        {
-            if (disposed) return;
-            CancelInFlight();
-            refreshGeneration++;
-            if (lastParameters != null) RequestRefresh(lastParameters);
-        }
-
-        /// <summary>
-        /// “显示缺陷”复选框切换：仅切换统计图覆盖层与主图绿色轮廓绘制，
-        /// 直接复用最近一次已计算的判定结果，不重新执行算法。
-        /// </summary>
-        private void OnHillDefectVisibilityChanged()
-        {
-            if (disposed || window == null) return;
-            bool showHill = window.GetViewSettings().EnableHillDefectJudge;
-            NotifyHillOverlay(showHill && lastSurfaceData != null && lastHillDefects != null
-                && lastHillDefects.RegionCount > 0
-                ? GrayHillDefectOverlay.Build(lastSurfaceData, lastHillDefects)
-                : null);
-        }
-
         private static CoatRoiParam CopyRoi(CoatRoiParam roi)
         {
             if (roi == null) return null;
             return new CoatRoiParam
             {
+                Index = roi.Index,
+                Name = roi.Name,
                 Row1 = roi.Row1,
                 Col1 = roi.Col1,
                 Row2 = roi.Row2,
@@ -381,34 +315,22 @@ namespace Plugin.FastDefectCoat.Services
             };
         }
 
-        private static double NormalizeThreshold(double value, double fallback)
+        private static DefectDetectRequest SnapshotRequest(ParamsFastDefectCoat parameters)
         {
-            if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;
-            if (value < 0) return 0;
-            if (value > 1) return 1;
-            return value;
-        }
-
-        private static GrayHillDefectOptions BuildHillDefectOptions(GraySurfaceViewSettings settings)
-        {
-            double tstd = NormalizeThreshold(settings.StandardThreshold, 0.5);
-            double tmin = NormalizeThreshold(settings.MinThreshold, 0.25);
-            if (tmin > tstd) tmin = tstd;
-            int rPx = settings.IntervalPx;
-            if (rPx < 0) rPx = 0;
-            if (rPx > GrayHillDefectAnalyzer.MaxIntervalPx) rPx = GrayHillDefectAnalyzer.MaxIntervalPx;
-            long minAreaPx2 = settings.MinAreaPx2;
-            if (minAreaPx2 < 0) minAreaPx2 = 0;
-            return new GrayHillDefectOptions
+            DefectDetectRequest request = DefectDetectPipeline.CreateDetectRequest(parameters, null);
+            request.Image = null;
+            request.LocalRoi = CopyRoi(parameters.LocalRoi);
+            List<CoatRoiParam> maskCopies = new List<CoatRoiParam>();
+            if (parameters.MaskRois != null)
             {
-                StandardThreshold = tstd,
-                MinThreshold = tmin,
-                IntervalPx = rPx,
-                MinAreaPx2 = minAreaPx2
-            };
+                foreach (CoatRoiParam item in parameters.MaskRois)
+                    if (item != null) maskCopies.Add(CopyRoi(item));
+            }
+            request.MaskRois = maskCopies;
+            return request;
         }
 
-        private static List<GraySurfaceDefect> CopyDefects(ParamsDefectCoat parameters)
+        private static List<GraySurfaceDefect> CopyDefects(ParamsFastDefectCoat parameters)
         {
             List<GraySurfaceDefect> list = new List<GraySurfaceDefect>();
             if (parameters == null || parameters.NgResults == null) return list;
@@ -429,7 +351,7 @@ namespace Plugin.FastDefectCoat.Services
             return list;
         }
 
-        private void RefreshNow(ParamsDefectCoat parameters)
+        private void RefreshNow(ParamsFastDefectCoat parameters)
         {
             if (disposed || !isWindowShown || window == null) return;
             if (!parallelConfigLogged)
@@ -438,7 +360,6 @@ namespace Plugin.FastDefectCoat.Services
                 log?.Invoke("三维灰度统计图并行配置：CPU 逻辑核 " + Environment.ProcessorCount
                     + "，并行度上限 " + ParallelWork.MaxDegree);
             }
-            int maxGrid = window.MaxGridSize;
             HObject sourceImage = parameters == null ? null : parameters.ho_Image;
             if (parameters == null || !HasImage(sourceImage))
             {
@@ -446,23 +367,11 @@ namespace Plugin.FastDefectCoat.Services
                 return;
             }
 
-            CoatRoiParam roiCopy;
-            List<RoiRect> maskRects;
+            DefectDetectRequest request = SnapshotRequest(parameters);
             List<GraySurfaceDefect> defects = CopyDefects(parameters);
-            // UI 线程快照统计图窗口本地参数，后台线程不访问共享 Params
-            GraySurfaceViewSettings viewSettings = window.GetViewSettings();
-            // 所有算法计算都在生成统计图之前完成，“显示缺陷”只控制后续叠加绘制
-            GrayHillDefectOptions hillOptions = BuildHillDefectOptions(viewSettings);
             ImageSnapshot lease;
             try
             {
-                roiCopy = CopyRoi(parameters.LocalRoi);
-                maskRects = BuildMaskRects(parameters);
-                if (roiCopy == null)
-                {
-                    SafeShowMessage("检测ROI为空");
-                    return;
-                }
                 // 仅当图像变化时才在 UI 线程做一次快照拷贝；同一图像下的 ROI/屏蔽参数刷新复用快照
                 if (cachedSnapshot == null || !ReferenceEquals(cachedSnapshot.SourceRef, sourceImage))
                 {
@@ -500,10 +409,15 @@ namespace Plugin.FastDefectCoat.Services
                     GrayHillDefectResult hillDefects = null;
                     string error = null;
                     bool cancelled = false;
+                    GrayHillInputPlan plan = null;
                     try
                     {
                         token.ThrowIfCancellationRequested();
-                        if (!HalconRoiGrayExtractor.TryExtract(taskImage, roiCopy,
+                        if (!GrayHillInputPlanner.TryBuild(taskImage, request, out plan, out string planError))
+                        {
+                            error = planError;
+                        }
+                        else if (!HalconRoiGrayExtractor.TryExtract(taskImage, plan.CropRoi,
                             out GrayRoiSource source, out string extractError))
                         {
                             error = extractError;
@@ -511,7 +425,14 @@ namespace Plugin.FastDefectCoat.Services
                         else
                         {
                             token.ThrowIfCancellationRequested();
-                            data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token, GrayFeatureEnhancer.DefaultContrast);
+                            source = GrayHillInputPlanner.ApplyPixelValidityMask(source, request, plan);
+                            int gridSize = GrayHillDetectionParams.NormalizeGridSize(request.HillGridSize);
+                            GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(
+                                request.HillStandardThreshold,
+                                request.HillMinThreshold,
+                                request.HillIntervalPx,
+                                request.HillMinAreaPx2);
+                            data = GraySurfaceNormalizer.Build(source, plan.MaskRects, gridSize, token, GrayFeatureEnhancer.DefaultContrast);
                             token.ThrowIfCancellationRequested();
                             if (data != null && !data.IsEmpty)
                             {
@@ -538,6 +459,7 @@ namespace Plugin.FastDefectCoat.Services
                     }
                     finally
                     {
+                        plan?.Dispose();
                         lease.Release();
                     }
 
@@ -590,12 +512,6 @@ namespace Plugin.FastDefectCoat.Services
             try
             {
                 window.SetData(data, plane, terrainTexture, defects, hillDefects);
-                lastSurfaceData = data;
-                lastHillDefects = hillDefects;
-                bool showHill = window.GetViewSettings().EnableHillDefectJudge;
-                NotifyHillOverlay(showHill && hillDefects != null && hillDefects.RegionCount > 0
-                    ? GrayHillDefectOverlay.Build(data, hillDefects)
-                    : null);
             }
             catch (Exception ex)
             {
@@ -607,24 +523,8 @@ namespace Plugin.FastDefectCoat.Services
                 log?.Invoke("三维灰度图：ROI 无有效像素或全部被屏蔽。");
         }
 
-        private void NotifyHillOverlay(GrayHillDefectOverlay overlay)
-        {
-            Action<GrayHillDefectOverlay> handler = HillOverlayChanged;
-            if (handler == null) return;
-            try
-            {
-                handler(overlay);
-            }
-            catch (Exception ex)
-            {
-                log?.Invoke("更新主图山丘缺陷标注失败：" + ex.Message);
-            }
-        }
-
         private void SafeShowMessage(string message)
         {
-            lastSurfaceData = null;
-            lastHillDefects = null;
             try
             {
                 if (window != null && window.IsVisible)
@@ -634,21 +534,6 @@ namespace Plugin.FastDefectCoat.Services
             {
                 log?.Invoke("显示三维统计窗提示失败：" + ex.Message);
             }
-            NotifyHillOverlay(null);
-        }
-
-        /// <summary>按 Params.EnableMaskRoi 与每个屏蔽 ROI 的 Enabled 构造有效屏蔽矩形。</summary>
-        public static List<RoiRect> BuildMaskRects(ParamsDefectCoat parameters)
-        {
-            List<RoiRect> masks = new List<RoiRect>();
-            if (parameters == null || !parameters.EnableMaskRoi || parameters.MaskRois == null)
-                return masks;
-            foreach (CoatRoiParam roi in parameters.MaskRois)
-            {
-                if (roi == null || !roi.Enabled) continue;
-                masks.Add(new RoiRect(roi.Row1, roi.Col1, roi.Row2, roi.Col2));
-            }
-            return masks;
         }
 
         private static bool HasImage(HObject image)

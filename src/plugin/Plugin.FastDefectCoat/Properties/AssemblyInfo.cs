@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 
 [assembly: AssemblyTitle("Plugin.FastDefectCoat")]
-[assembly: AssemblyDescription("Defect detect process demo with HALCON ViewROI and reserved AI interface.")]
+[assembly: AssemblyDescription("Fast defect detection with 3D gray surface hill algorithm and feature rule classification.")]
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("")]
 [assembly: AssemblyProduct("Plugin.FastDefectCoat")]

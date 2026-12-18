@@ -80,6 +80,7 @@
     <Reference Include="System.Data" />
     <Reference Include="System.Data.DataSetExtensions" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xaml" />
@@ -93,7 +94,9 @@
     <Compile Include="Core\Detection\DefectDetectRequest.cs" />
     <Compile Include="Core\Detection\DefectDetectResult.cs" />
     <Compile Include="Core\Detection\DefectRoiFollowTransformer.cs" />
-    <Compile Include="Core\Detection\HalconThresholdDefectDetector.cs" />
+    <Compile Include="Core\Detection\GrayHillDefectDetector.cs" />
+    <Compile Include="Core\Detection\GrayHillDetectionParams.cs" />
+    <Compile Include="Core\Detection\GrayHillInputPlanner.cs" />
     <Compile Include="Core\Detection\IDefectDetector.cs" />
     <Compile Include="Core\Pipeline\DefectDetectPipeline.cs" />
     <Compile Include="Core\Visualization\GrayFeatureEnhancer.cs" />
@@ -102,19 +105,27 @@
     <Compile Include="Core\Visualization\GrayRoiSource.cs" />
     <Compile Include="Core\Visualization\GraySurfaceData.cs" />
     <Compile Include="Core\Visualization\GraySurfaceNormalizer.cs" />
+    <Compile Include="Models\BatchExportData.cs" />
+    <Compile Include="Models\BatchImageItem.cs" />
+    <Compile Include="Models\BatchRecordRow.cs" />
     <Compile Include="Models\FastDefectCoatObj.cs" />
+    <Compile Include="Models\ParamsFastDefectCoat.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Services\BatchExcelExporter.cs" />
+    <Compile Include="Services\BatchExportSettingsService.cs" />
+    <Compile Include="Services\ConfigHotReloadWatcher.cs" />
     <Compile Include="Services\DefaultConfigPathService.cs" />
+    <Compile Include="Services\FolderParamsService.cs" />
+    <Compile Include="Services\ModernFolderPicker.cs" />
     <Compile Include="Services\HalconMouseInfoArgs.cs" />
     <Compile Include="Services\GraySurfaceController.cs" />
     <Compile Include="Services\HalconPreviewAdapter.cs" />
     <Compile Include="Services\HalconRoiGrayExtractor.cs" />
     <Compile Include="Services\HalconViewRoiAdapter.cs" />
     <Compile Include="ViewModels\BindableBase.cs" />
-    <Compile Include="ViewModels\CoatPartitionParamViewModel.cs" />
     <Compile Include="ViewModels\CoatRoiParamViewModel.cs" />
     <Compile Include="ViewModels\FastDefectCoatViewModel.cs" />
-    <Compile Include="ViewModels\PartitionDirectionOption.cs" />
+    <Compile Include="ViewModels\FastDefectCoatViewModel.Batch.cs" />
     <Compile Include="ViewModels\RelayCommand.cs" />
     <Compile Include="Views\ClassifyResultWindow.xaml.cs">
       <DependentUpon>ClassifyResultWindow.xaml</DependentUpon>
@@ -144,6 +155,8 @@
     <None Include="app.config" />
     <None Include="Docs\开发手册.md" />
     <None Include="packages.config" />
+    <None Include="Native\GrayAnomalyCore.cpp" />
+    <None Include="Native\build_native.bat" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\frame\Frame_Core\Frame_Core.csproj">
@@ -174,19 +187,44 @@
       <Private>False</Private>
     </ProjectReference>
   </ItemGroup>
-  <Target Name="CopyClassifierNativeDlls" AfterTargets="Build">
-    <!--
-      传统分类器（ONNX Runtime + OpenCvSharp）原生 DLL 随插件输出一起复制，
-      保证宿主运行时无需手工部署 onnxruntime.dll / OpenCvSharpExtern.dll。
-    -->
+  <Target Name="ExcludeClassifierNativeAssetsFromPluginOutput" BeforeTargets="_CopyOutOfDateSourceItemsToOutputDirectory;_CopyOutOfDateSourceItemsToOutputDirectoryAlways">
+    <!-- 阻止 DefectRuleClassifier 传递引入的 ONNX/OpenCV 原生资产复制到本插件构建输出清单；该库仍供其他插件使用。 -->
     <ItemGroup>
-      <ClassifierNative Include="..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\onnxruntime.dll" Condition="Exists('..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\onnxruntime.dll')" />
-      <ClassifierNative Include="..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\onnxruntime_providers_shared.dll" Condition="Exists('..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\onnxruntime_providers_shared.dll')" />
-      <ClassifierNative Include="..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\OpenCvSharpExtern.dll" Condition="Exists('..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\OpenCvSharpExtern.dll')" />
-      <ClassifierNative Include="..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\dll\x64\OpenCvSharpExtern.dll" Condition="Exists('..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\dll\x64\OpenCvSharpExtern.dll')" />
-      <ClassifierNative Include="Native\bin\x64\FastDefectCoatAlgo.dll" Condition="Exists('Native\bin\x64\FastDefectCoatAlgo.dll')" />
+      <_SourceItemsToCopyToOutputDirectory Remove="@(_SourceItemsToCopyToOutputDirectory)" Condition="$([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('onnxruntime')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencvsharpextern')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencv_videoio_ffmpeg'))" />
+      <_SourceItemsToCopyToOutputDirectoryAlways Remove="@(_SourceItemsToCopyToOutputDirectoryAlways)" Condition="$([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('onnxruntime')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencvsharpextern')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencv_videoio_ffmpeg'))" />
+      <_SourceItemsToCopyToOutputDirectoryIfDifferent Remove="@(_SourceItemsToCopyToOutputDirectoryIfDifferent)" Condition="$([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('onnxruntime')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencvsharpextern')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencv_videoio_ffmpeg'))" />
     </ItemGroup>
-    <Copy SourceFiles="@(ClassifierNative)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="ExcludeClassifierNativeAssetsFromIncrementalClean" AfterTargets="_CleanGetCurrentAndPriorFileWrites">
+    <!-- 共享 Plugins 目录中这些原生文件由 Plugin.DefectCoat 等旧插件输出；本工程不再声称拥有它们，也不得在增量清理时删除。 -->
+    <ItemGroup>
+      <_CleanPriorFileWrites Remove="@(_CleanPriorFileWrites)" Condition="$([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('onnxruntime')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencvsharpextern')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencv_videoio_ffmpeg'))" />
+      <_CleanCurrentFileWrites Remove="@(_CleanCurrentFileWrites)" Condition="$([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('onnxruntime')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencvsharpextern')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencv_videoio_ffmpeg'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="RemoveClassifierNativeAssetsFromCleanList" BeforeTargets="CoreClean" Condition="Exists('$(IntermediateOutputPath)$(CleanFile)')">
+    <!-- 旧构建清单里可能记录过传递复制的原生文件；Clean/Rebuild 前先从清单剔除，避免删除共享 Plugins 目录中其他插件的原生库。 -->
+    <ReadLinesFromFile File="$(IntermediateOutputPath)$(CleanFile)">
+      <Output TaskParameter="Lines" ItemName="_FdCleanFileLines" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <_FdCleanFileLines Remove="@(_FdCleanFileLines)" Condition="$([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('onnxruntime')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencvsharpextern')) Or $([System.String]::Copy('%(Filename)').ToLowerInvariant().StartsWith('opencv_videoio_ffmpeg'))" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)$(CleanFile)" Lines="@(_FdCleanFileLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="BuildFastDefectAlgoNativeDll" BeforeTargets="CopyFastDefectAlgoNativeDll"
+          Inputs="Native\GrayAnomalyCore.cpp;Native\build_native.bat"
+          Outputs="Native\bin\x64\FastDefectCoatAlgo.dll">
+    <!-- C++ 原生算法改动后自动重编；未改动时 MSBuild 按 Inputs/Outputs 自动跳过。 -->
+    <Message Importance="high" Text="Building native FastDefectCoatAlgo.dll from Native\GrayAnomalyCore.cpp..." />
+    <Exec Command="call &quot;$(MSBuildProjectDirectory)\Native\build_native.bat&quot;" />
+  </Target>
+  <Target Name="CopyFastDefectAlgoNativeDll" AfterTargets="Build">
+    <!-- 三维统计检测核心算法原生 DLL 随插件输出复制。 -->
+    <ItemGroup>
+      <FastDefectNative Include="Native\bin\x64\FastDefectCoatAlgo.dll" Condition="Exists('Native\bin\x64\FastDefectCoatAlgo.dll')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FastDefectNative)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
   </Target>
   <ItemGroup>
     <!-- 视图承载令牌字典（ThemeScope）；渲染适配器属于宿主，不随本工程发布。 -->

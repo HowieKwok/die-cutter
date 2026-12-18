@@ -5,22 +5,18 @@ using System.IO;
 namespace Plugin.FastDefectCoat.Services
 {
     /// <summary>
-    /// 统一生成 Demo 和后续插件集成使用的默认参数路径。
-    /// 默认放在软件根目录下的 Config\Plugin.DefectCoat，用户仍可在界面手动改到其他模块路径。
-    ///
-    /// 注意：基础设施 DefectRuleClassifier 有独立的同名服务，默认是
-    /// Config\DefectDetectProcessDemo\FeatureRuleClassifierConfig.xml；本类默认是 .json。
-    /// 两者服务于不同工具，不要互相替换。
+    /// FastDefectCoat 独立插件配置路径服务。
+    /// 默认配置放在软件根目录下的 Config\Plugin.FastDefectCoat，与 Plugin.DefectCoat 完全隔离。
     /// </summary>
     public static class DefaultConfigPathService
     {
-        /// <summary>模块默认配置目录名。最终目录为 软件根目录\Config\Plugin.DefectCoat。</summary>
-        private const string ModuleDirectoryName = "Plugin.DefectCoat";
+        /// <summary>独立模块配置目录名。最终目录为 软件根目录\Config\Plugin.FastDefectCoat。</summary>
+        private const string ModuleDirectoryName = "Plugin.FastDefectCoat";
 
-        /// <summary>特征值分类规则默认文件名。传统分类器和 AI 配置会基于该路径改扩展名生成。</summary>
+        /// <summary>特征值分类规则默认文件名。</summary>
         private const string FeatureRuleFileName = "FeatureRuleClassifierConfig.json";
 
-        /// <summary>获取当前宿主软件根目录。插件 DLL 被宿主加载后，该值通常是宿主 exe 所在目录。</summary>
+        /// <summary>获取当前宿主软件根目录。</summary>
         public static string GetSoftwareRoot()
         {
             return AppDomain.CurrentDomain.BaseDirectory;
@@ -38,28 +34,13 @@ namespace Plugin.FastDefectCoat.Services
             return Path.Combine(GetModuleConfigDirectory(), FeatureRuleFileName);
         }
 
-        /// <summary>根据特征规则路径生成传统分类器配置路径，保证三类配置位于同一组文件。</summary>
-        public static string GetDefaultModelClassifierPath(string featureRulePath)
-        {
-            return Path.ChangeExtension(EnsureFeatureRulePath(featureRulePath), ".ModelClassifier.json");
-        }
-
-        /// <summary>根据特征规则路径生成 AI 分类配置路径，保证三类配置位于同一组文件。</summary>
-        public static string GetDefaultAiClassifierPath(string featureRulePath)
-        {
-            return Path.ChangeExtension(EnsureFeatureRulePath(featureRulePath), ".AiClassifier.json");
-        }
-
-        /// <summary>当外部未指定规则路径时回退到默认路径；不会检查文件是否存在。</summary>
+        /// <summary>外部未指定规则路径时回退默认路径；不检查文件是否存在。</summary>
         public static string EnsureFeatureRulePath(string path)
         {
             return string.IsNullOrWhiteSpace(path) ? GetDefaultFeatureRulePath() : path;
         }
 
-        /// <summary>
-        /// 运行期加载前使用：配置路径存在则保留，不存在则回退默认路径。
-        /// 界面编辑路径时仍用 EnsureFeatureRulePath，避免把用户刚输入、尚未保存的新路径改掉。
-        /// </summary>
+        /// <summary>运行期加载前使用：配置路径存在则保留，不存在则回退默认路径。</summary>
         public static string EnsureRuntimeFeatureRulePath(string path)
         {
             if (string.IsNullOrWhiteSpace(path)) return GetDefaultFeatureRulePath();
@@ -71,11 +52,7 @@ namespace Plugin.FastDefectCoat.Services
             return File.Exists(withJson) ? ResolvePath(path) : GetDefaultFeatureRulePath();
         }
 
-        /// <summary>
-        /// 解析配置里记录的模型/规则路径。
-        /// 绝对路径原样返回（老现场配置不受影响）；相对路径按软件根目录解析，
-        /// 这样配置 JSON 才能随程序一起拷到另一台机器而仍然有效。
-        /// </summary>
+        /// <summary>解析配置里的路径：绝对路径原样返回，相对路径按软件根解析。</summary>
         public static string ResolvePath(string path)
         {
             return PathPortability.Resolve(path);
@@ -87,10 +64,27 @@ namespace Plugin.FastDefectCoat.Services
             return PathPortability.RebaseIfMissing(path);
         }
 
-        /// <summary>路径存在（必要时重定位）则返回它，否则返回默认路径。</summary>
-        public static string EnsureExistingOr(string path, string fallback)
+        /// <summary>
+        /// 规范化主参数基路径。框架在 filePath 后自动追加 .xml，
+        /// 先去掉用户选择文件时带的 .xml 后缀，避免保存成 xxx.xml.xml。
+        /// </summary>
+        public static string NormalizeParamsBasePath(string path)
         {
-            return PathPortability.EnsureExistingOr(path, fallback);
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            string trimmed = path.Trim();
+            if (trimmed.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                trimmed = trimmed.Substring(0, trimmed.Length - 4);
+            return trimmed;
+        }
+
+        /// <summary>把主参数基路径或完整路径解析为实际 XML 文件路径。</summary>
+        public static string ResolveParamsXmlFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            string trimmed = path.Trim();
+            if (trimmed.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                return trimmed;
+            return trimmed + ".xml";
         }
 
         /// <summary>软件根内的路径转相对路径保存，根外的保持绝对。</summary>

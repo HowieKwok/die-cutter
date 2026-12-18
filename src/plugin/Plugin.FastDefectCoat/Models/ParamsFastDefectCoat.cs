@@ -1,0 +1,289 @@
+using DefectRuleClassifier.Core.Models;
+using Frame_Core;
+using Frame_Core.pluginParams;
+using FrameCommunity.公共类;
+using HalconDotNet;
+using Plugin.FastDefectCoat.Core.Visualization;
+using System;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Xml.Serialization;
+
+namespace Plugin.FastDefectCoat.Models
+{
+    /// <summary>
+    /// 快速缺陷检测插件独立参数。
+    /// 与共享 ParamsDefectCoat 完全独立，只保存 FastDefectCoat 自己的 ROI、三维检测与特征规则分类配置。
+    /// 旧阈值、分区、ONNX 分类与 AI 分类参数不在此类中，避免影响其他涂布缺陷检测插件。
+    /// </summary>
+    [Serializable]
+    public sealed class ParamsFastDefectCoat : PluginParamsBase
+    {
+        #region 运行输入
+
+        /// <summary>输入图像。宿主运行时写入，插件只读取，不拥有释放权除非 OwnsInputImage=true。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("输入图像（运行时）")]
+        public HObject ho_Image;
+
+        /// <summary>输入图像是否由本插件加载并拥有释放权。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("输入图像是否由本模块创建并拥有释放权")]
+        public bool OwnsInputImage;
+
+        #endregion
+
+        #region 运行输出
+
+        /// <summary>实际参与检测的检测区域 ROI。运行后由插件回写，供界面和宿主读取。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("实际参与检测的检测区域ROI")]
+        public HObject ho_DetectRegion;
+
+        /// <summary>全部候选缺陷合并区域。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("全部候选缺陷合并区域")]
+        public HObject ho_ResultRegion;
+
+        /// <summary>已分类缺陷合并区域。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("已分类缺陷区域")]
+        public HObject ho_ClassifiedRegion;
+
+        /// <summary>未分类缺陷合并区域。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("未分类缺陷区域")]
+        public HObject ho_UnclassifiedRegion;
+
+        /// <summary>已命中类别但尺寸判定未达要求的合并区域。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("已命中类别但尺寸判定未达要求的区域")]
+        public HObject ho_NotMeetRegion;
+
+        /// <summary>屏蔽 ROI 合并区域。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("屏蔽ROI合并区域")]
+        public HObject ho_MaskRoiRegion;
+
+        /// <summary>预处理/检测叠加图使用的灰度图。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("预处理后的灰度图")]
+        public HObject ho_PreprocessImage;
+
+        /// <summary>暗缺陷区域（按山丘高度负向单元合并），用于叠加显示。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("暗缺陷区域")]
+        public HObject ho_DarkRegion;
+
+        /// <summary>亮缺陷区域（按山丘高度正向单元合并），用于叠加显示。</summary>
+        [NonSerialized]
+        [XmlIgnore]
+        [Description("亮缺陷区域")]
+        public HObject ho_LightRegion;
+
+        /// <summary>最终缺陷结果列表。运行态集合不写入 XML。</summary>
+        [XmlIgnore]
+        [Description("最终缺陷结果列表")]
+        public ObservableCollection<NgDefectResult> NgResults { get; set; } = new ObservableCollection<NgDefectResult>();
+
+        #endregion
+
+        #region 模块入口与分类开关
+
+        /// <summary>是否启用特征值规则分类与二次筛选。</summary>
+        [Description("是否启用特征值分类")]
+        public bool EnableFeatureRuleClassify { get; set; } = true;
+
+        /// <summary>特征值分类规则文件路径。分类规则明细独立保存，本参数只保存入口路径。</summary>
+        [Description("分类规则文件路径")]
+        public string RuleConfigPath { get; set; } = "";
+
+        /// <summary>ROI 类型显示文本，保留给界面绑定和旧参数兼容。</summary>
+        [Description("ROI类型显示文本")]
+        public string RoiType { get; set; } = "矩形ROI";
+
+        /// <summary>默认缺陷名称。</summary>
+        [Description("默认缺陷名称")]
+        public string SelectedDefectName { get; set; } = "默认缺陷";
+
+        /// <summary>模块说明文本。</summary>
+        [Description("模块说明文本")]
+        public string LabelDescription { get; set; } = "三维统计检测主流程 + 特征值规则分类与二次筛选。";
+
+        /// <summary>检测预处理摘要信息。</summary>
+        [Description("预处理调试信息")]
+        public string PreprocessInfo { get; set; } = "预处理：--";
+
+        #endregion
+
+        #region ROI 与位置跟随
+
+        /// <summary>当前 ViewROI 编辑对象：检测 ROI 或屏蔽 ROI。</summary>
+        [Description("当前ViewROI编辑对象")]
+        public RoiEditRole EditRole { get; set; } = RoiEditRole.Local;
+
+        /// <summary>检测范围模式。</summary>
+        [Description("检测范围模式")]
+        public DetectRangeMode DetectMode { get; set; } = DetectRangeMode.LocalRoi;
+
+        /// <summary>是否启用检测区域 ROI；关闭时退化为全图检测。</summary>
+        [Description("是否启用检测区域ROI")]
+        public bool EnableLocalRoi { get; set; } = true;
+
+        /// <summary>是否启用屏蔽 ROI。</summary>
+        [Description("是否启用屏蔽ROI")]
+        public bool EnableMaskRoi { get; set; } = true;
+
+        /// <summary>是否在主图显示 ViewROI 控制框。</summary>
+        [Description("是否在主图显示ViewROI控制框")]
+        public bool ShowViewRoi { get; set; } = true;
+
+        /// <summary>是否启用位置跟随。启用后按基准位姿与当前位姿做刚性平移/旋转。</summary>
+        [Description("是否启用位置跟随")]
+        public bool EnablePositionFollow { get; set; }
+
+        /// <summary>检测区域 ROI，统一使用 Rectangle1。</summary>
+        [Description("检测区域ROI")]
+        public CoatRoiParam LocalRoi { get; set; } = new CoatRoiParam
+        {
+            Index = 1,
+            Name = "检测区域ROI",
+            Shape = RoiShapeType.Rectangle1,
+            Row1 = 140,
+            Col1 = 90,
+            Row2 = 460,
+            Col2 = 510,
+            CenterRow = 300,
+            CenterCol = 300,
+            Angle = 0,
+            Length1 = 160,
+            Length2 = 210
+        };
+
+        /// <summary>屏蔽 ROI 列表，运行时合并为 ho_MaskRoiRegion。</summary>
+        [XmlArrayItem("CoatRoiParam", typeof(CoatRoiParam))]
+        [Description("屏蔽ROI列表")]
+        public ObservableCollection<CoatRoiParam> MaskRois { get; set; } = new ObservableCollection<CoatRoiParam>();
+
+        /// <summary>位置跟随基准行坐标。</summary>
+        [Description("位置跟随基准行坐标")]
+        public double BaseRow { get; set; }
+
+        /// <summary>位置跟随基准列坐标。</summary>
+        [Description("位置跟随基准列坐标")]
+        public double BaseCol { get; set; }
+
+        /// <summary>位置跟随基准角度，单位度。</summary>
+        [Description("位置跟随基准角度(度)")]
+        public double BaseAngle { get; set; }
+
+        /// <summary>当前产品定位行坐标。</summary>
+        [Description("当前产品定位行坐标")]
+        public double CurrentRow { get; set; }
+
+        /// <summary>当前产品定位列坐标。</summary>
+        [Description("当前产品定位列坐标")]
+        public double CurrentCol { get; set; }
+
+        /// <summary>当前产品定位角度，单位度。</summary>
+        [Description("当前产品定位角度(度)")]
+        public double CurrentAngle { get; set; }
+
+        #endregion
+
+        #region 像素单位
+
+        /// <summary>横向像素单量，单位 mm/pixel。</summary>
+        [Description("横向像素单量(mm/pixel)")]
+        public double PixelToMmH { get; set; } = 1;
+
+        /// <summary>纵向像素单量，单位 mm/pixel。</summary>
+        [Description("纵向像素单量(mm/pixel)")]
+        public double PixelToMmV { get; set; } = 1;
+
+        #endregion
+
+        #region 三维统计检测参数
+
+        /// <summary>三维统计网格最大边格数。</summary>
+        [Description("三维统计网格最大边格数")]
+        public int HillGridSize { get; set; } = GraySurfaceNormalizer.DefaultMaxGridSize;
+
+        /// <summary>山丘缺陷标准阈值：|h| 严格大于该值直接判为缺陷种子。</summary>
+        [Description("山丘缺陷标准阈值")]
+        public double HillStandardThreshold { get; set; } = 0.5;
+
+        /// <summary>山丘缺陷最小阈值：区间内 |h| 大于该值的弱山丘递归并入。</summary>
+        [Description("山丘缺陷最小阈值")]
+        public double HillMinThreshold { get; set; } = 0.25;
+
+        /// <summary>山丘缺陷合并区间 R，单位源像素。</summary>
+        [Description("山丘缺陷合并区间R(px)")]
+        public int HillIntervalPx { get; set; } = 10;
+
+        /// <summary>山丘缺陷最小面积，单位源像素平方；0 表示不限制。</summary>
+        [Description("山丘缺陷最小面积(px²)")]
+        public long HillMinAreaPx2 { get; set; }
+
+        #endregion
+
+        #region 输出释放
+
+        /// <summary>释放运行输出对象与结果列表，不释放输入图像。</summary>
+        public void ReleaseOutputHObjects()
+        {
+            ho_DetectRegion?.Dispose();
+            ho_DetectRegion = null;
+            ho_ResultRegion?.Dispose();
+            ho_ResultRegion = null;
+            ho_ClassifiedRegion?.Dispose();
+            ho_ClassifiedRegion = null;
+            ho_UnclassifiedRegion?.Dispose();
+            ho_UnclassifiedRegion = null;
+            ho_NotMeetRegion?.Dispose();
+            ho_NotMeetRegion = null;
+            ho_MaskRoiRegion?.Dispose();
+            ho_MaskRoiRegion = null;
+            ho_PreprocessImage?.Dispose();
+            ho_PreprocessImage = null;
+            ho_DarkRegion?.Dispose();
+            ho_DarkRegion = null;
+            ho_LightRegion?.Dispose();
+            ho_LightRegion = null;
+            if (NgResults != null)
+            {
+                foreach (NgDefectResult item in NgResults)
+                    item?.Dispose();
+                NgResults.Clear();
+            }
+        }
+
+        /// <summary>仅在输入图像由本模块加载时释放。</summary>
+        public void ReleaseOwnedInputImage()
+        {
+            if (!OwnsInputImage) return;
+            ho_Image?.Dispose();
+            ho_Image = null;
+            OwnsInputImage = false;
+        }
+
+        /// <summary>释放运行输出和本模块拥有的输入图像。</summary>
+        public void ReleaseOwnedRuntimeHObjects()
+        {
+            ReleaseOutputHObjects();
+            ReleaseOwnedInputImage();
+        }
+
+        #endregion
+    }
+}

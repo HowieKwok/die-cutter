@@ -12,7 +12,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
     /// 1) 工作尺度均值图 + 列中值背景去除（消除照明梯度与左右条带边缘自然滚降）；
     /// 2) 水平暗/亮带匹配通道（大水平尺度各向异性 DoG），覆盖弱暗痕；
     /// 3) 多尺度通用 DoG 通道 + 局部裁剪 MAD 归一化，覆盖斑点/条痕/漏箔等；
-    /// 4) 列剖面垂直异常通道 + 边界死区，覆盖贴左右边缘的竖向缺陷；
+    /// 4) 列剖面垂直异常通道，覆盖贴左右边缘的竖向缺陷；
     /// 三通道取最大 |z|，线性映射到 [-1,1] 判定高度（zRef=17.1 时 0.5 种子门限约对应 z=8.55）。
     /// 所有通道只依赖 ROI 原始灰度与屏蔽矩形，与显示开关无关。
     /// </summary>
@@ -22,8 +22,6 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public const int WorkMaxSide = 384;
         /// <summary>判定高度映射满幅 z 值。</summary>
         public const double ZRef = 17.1;
-        /// <summary>左右边界屏蔽宽度（工作像素）。</summary>
-        private const int SideMask = 12;
         /// <summary>边界列剖面死区与缩放（灰度级）。</summary>
         private const double VBoundDead = 10.0;
         private const double VBoundScale = 1.0;
@@ -478,10 +476,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             {
                 int off = y * w;
                 for (int x = 0; x < w; x++)
-                {
-                    if (x < SideMask || x >= w - SideMask) { z[off + x] = 0f; continue; }
                     z[off + x] = (float)((resp[off + x] - med) / scale);
-                }
             }
             return z;
         }
@@ -491,19 +486,19 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int w, int h, CancellationToken token)
         {
             float[] zFull = new float[w * h];
-            int iw = w - 2 * SideMask;
+            int iw = w;
             if (iw <= 20) return zFull;
             int ih = h;
             float[] wint = new float[iw * ih];
             for (int y = 0; y < ih; y++)
             {
-                int so = y * w + SideMask;
+                int so = y * w;
                 int doff = y * iw;
                 for (int x = 0; x < iw; x++)
                 {
                     int srcIdx = so + x;
                     // 屏蔽/无效像素用列剖面灰度填充，避免掩膜边界制造假边缘
-                    wint[doff + x] = workValid[srcIdx] ? work[srcIdx] : colProfile[SideMask + x];
+                    wint[doff + x] = workValid[srcIdx] ? work[srcIdx] : colProfile[x];
                 }
             }
             float[] colP = new float[iw];
@@ -541,12 +536,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 GaussianBlur(r, g2, iw, ih, sy * AnisoRatio, sx, token);
                 CombineDog(best, g1, g2, tmp, iw, ih, 31, 61);
             }
-            for (int y = 0; y < ih; y++)
-            {
-                int so = y * iw;
-                int doff = y * w + SideMask;
-                for (int x = 0; x < iw; x++) zFull[doff + x] = best[so + x];
-            }
+            Buffer.BlockCopy(best, 0, zFull, 0, best.Length * sizeof(float));
             return zFull;
         }
 

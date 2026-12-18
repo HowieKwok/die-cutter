@@ -6,7 +6,7 @@ using System.Collections.ObjectModel;
 namespace Plugin.FastDefectCoat.Core.Detection
 {
     /// <summary>
-    /// 一次 HALCON 阈值检测的完整输出容器。
+    /// 一次三维山丘检测的完整输出容器。
     /// 该对象由检测层创建，由 pipeline 和插件入口读取；内部持有多个运行态 HObject，
     /// 因此必须在下一次检测前或插件释放时调用 Dispose，避免 HALCON 句柄泄漏。
     /// </summary>

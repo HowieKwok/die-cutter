@@ -1,3 +1,5 @@
+> **重构说明（2026-12）：** 本文档中关于 ParamsDefectCoat、HALCON 阈值检测、分区、ONNX/AI 分类与分类器工具的章节已过时；FastDefectCoat 现使用独立 ParamsFastDefectCoat 与三维统计图山丘检测，分类只保留特征值规则分类。
+
 # Plugin.FastDefectCoat 开发 SOP
 
 ## 1. 适用范围

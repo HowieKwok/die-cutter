@@ -2,7 +2,7 @@
 {
     /// <summary>
     /// 缺陷检测器抽象接口。
-    /// Pipeline 只依赖该接口调用检测，具体实现可以是 HALCON 阈值、模型检测或后续其它检测方式。
+    /// Pipeline 只依赖该接口调用检测，当前具体实现为三维统计图山丘缺陷检测器 GrayHillDefectDetector。
     /// </summary>
     public interface IDefectDetector
     {

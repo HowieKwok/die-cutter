@@ -1,8 +1,6 @@
-using Plugin.FastDefectCoat.Controls;
 using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Services;
 using System;
-using System.ComponentModel;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,9 +20,6 @@ namespace Plugin.FastDefectCoat.Views
     {
         /// <summary>归一化高度 [-1,1] 映射到的世界 Z 半幅占图像最大边长的比例。</summary>
         private const double HeightAmplitudeRatio = 0.06;
-        /// <summary>默认网格最大边格数。</summary>
-        private const int DefaultGridSize = 128;
-
         private enum DragMode
         {
             None,
@@ -55,30 +50,6 @@ namespace Plugin.FastDefectCoat.Views
         private float[,] displayHeights;
         private IList<GraySurfaceDefect> defectMarkers;
         private readonly List<DefectMarkerRange> defectRanges = new List<DefectMarkerRange>();
-
-        /// <summary>当前选择的网格最大边格数，供控制器传给曲面聚合。</summary>
-        public int MaxGridSize
-        {
-            get
-            {
-                ComboBoxItem item = GridSizeCombo == null ? null : GridSizeCombo.SelectedItem as ComboBoxItem;
-                int value;
-                if (item != null && int.TryParse(item.Content as string, out value) && value >= 2)
-                    return value;
-                return DefaultGridSize;
-            }
-        }
-
-        /// <summary>网格下拉切换通知，由控制器据此按新网格重新聚合曲面。</summary>
-        public event Action GridSizeChanged;
-
-        /// <summary>统计图窗口内山丘判定参数变化通知。</summary>
-        public event Action ViewSettingsChanged;
-
-        /// <summary>“显示缺陷”复选框切换通知（仅绘制开关，控制器不重新计算）。</summary>
-        public event Action HillDefectVisibilityChanged;
-
-        private bool suppressViewSettingsChanged;
 
         private struct DefectMarkerRange
         {
@@ -136,15 +107,6 @@ namespace Plugin.FastDefectCoat.Views
             hillMaterialGroup.Freeze();
             hillDefectMaterial = hillMaterialGroup;
             ColorBarImage.Source = colorMapBitmap;
-            GridSizeCombo.SelectionChanged += OnGridSizeChanged;
-            DefectMarkerCheck.Checked += OnDefectMarkerChanged;
-            DefectMarkerCheck.Unchecked += OnDefectMarkerChanged;
-            HillDefectCheck.Checked += OnHillDefectVisibilityChanged;
-            HillDefectCheck.Unchecked += OnHillDefectVisibilityChanged;
-            SubscribeNumericValueChanged(StandardThresholdBox);
-            SubscribeNumericValueChanged(MinThresholdBox);
-            SubscribeNumericValueChanged(IntervalBox);
-            SubscribeNumericValueChanged(MinAreaBox);
             tooltipTimer = new DispatcherTimer(DispatcherPriority.Input);
             tooltipTimer.Interval = TimeSpan.FromMilliseconds(40);
             tooltipTimer.Tick += OnTooltipTimerTick;
@@ -251,7 +213,7 @@ namespace Plugin.FastDefectCoat.Views
             }
         }
 
-        /// <summary>按缺陷数量与“缺陷标记”复选框状态刷新缺陷标注图例。</summary>
+        /// <summary>刷新缺陷标注图例；缺陷始终随数据自动显示。</summary>
         private void UpdateDefectLegend()
         {
             if (DefectLegendText == null) return;
@@ -259,15 +221,12 @@ namespace Plugin.FastDefectCoat.Views
             if (defectMarkers != null)
                 foreach (GraySurfaceDefect item in defectMarkers)
                     if (item != null) count++;
-            int hillCount = HillDefectVisible && hillDefects != null ? hillDefects.RegionCount : 0;
-            bool markersVisible = DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true;
+            int hillCount = hillDefects != null ? hillDefects.RegionCount : 0;
             DefectLegendText.Visibility = Visibility.Visible;
             if (hillCount == 0)
             {
                 DefectLegendText.Text = count > 0
-                    ? (markersVisible
-                        ? string.Format("缺陷标注 {0} 个（紫红圆环）", count)
-                        : string.Format("缺陷标注 {0} 个（标记已隐藏）", count))
+                    ? string.Format("缺陷标注 {0} 个（紫红圆环）", count)
                     : "缺陷标注 0 个";
                 return;
             }
@@ -278,7 +237,7 @@ namespace Plugin.FastDefectCoat.Views
                 if (parts.Length > 0) parts += "  ";
                 parts += string.Format("山丘缺陷 {0} 个区域（橙黄高亮）", hillCount);
             }
-            DefectLegendText.Text = markersVisible ? parts : parts + "（标记已隐藏）";
+            DefectLegendText.Text = parts;
         }
 
         /// <summary>窗口隐藏时释放大块位图与灰度缓冲，重新显示时由刷新重建。</summary>
@@ -556,74 +515,63 @@ namespace Plugin.FastDefectCoat.Views
 
         private void BuildMaskOverlay()
         {
-            if (data == null || data.MaskRects == null || data.MaskRects.Length == 0 || imageWidth <= 0 || imageHeight <= 0)
-                return;
+            if (data == null || imageWidth <= 0 || imageHeight <= 0) return;
+            bool hasMaskRects = data.MaskRects != null && data.MaskRects.Length > 0;
+            bool hasMaskedGrid = data.Masked != null && data.GridWidth > 0 && data.GridHeight > 0;
+            if (!hasMaskRects && !hasMaskedGrid) return;
             MeshGeometry3D mesh = new MeshGeometry3D();
             double z = Math.Max(0.03, heightAmp * 0.004);
-            foreach (RoiRect rect in data.MaskRects)
+            if (hasMaskRects)
             {
-                int c1 = ClampInt(RoundPixel(rect.Col1), 0, imageWidth - 1);
-                int c2 = ClampInt(RoundPixel(rect.Col2), 0, imageWidth - 1);
-                int r1 = ClampInt(RoundPixel(rect.Row1), 0, imageHeight - 1);
-                int r2 = ClampInt(RoundPixel(rect.Row2), 0, imageHeight - 1);
-                if (c1 > c2) { int tmp = c1; c1 = c2; c2 = tmp; }
-                if (r1 > r2) { int tmp = r1; r1 = r2; r2 = tmp; }
-                double x0 = c1 - 0.5;
-                double x1 = c2 + 0.5;
-                double yTop = (imageHeight - 1) - r1 + 0.5;
-                double yBottom = (imageHeight - 1) - r2 - 0.5;
-                AddQuad(mesh, new Point3D(x0, yBottom, z), new Point3D(x1, yBottom, z),
-                    new Point3D(x1, yTop, z), new Point3D(x0, yTop, z));
+                foreach (RoiRect rect in data.MaskRects)
+                {
+                    int c1 = ClampInt(RoundPixel(rect.Col1), 0, imageWidth - 1);
+                    int c2 = ClampInt(RoundPixel(rect.Col2), 0, imageWidth - 1);
+                    int r1 = ClampInt(RoundPixel(rect.Row1), 0, imageHeight - 1);
+                    int r2 = ClampInt(RoundPixel(rect.Row2), 0, imageHeight - 1);
+                    if (c1 > c2) { int tmp = c1; c1 = c2; c2 = tmp; }
+                    if (r1 > r2) { int tmp = r1; r1 = r2; r2 = tmp; }
+                    double x0 = c1 - 0.5;
+                    double x1 = c2 + 0.5;
+                    double yTop = (imageHeight - 1) - r1 + 0.5;
+                    double yBottom = (imageHeight - 1) - r2 - 0.5;
+                    AddQuad(mesh, new Point3D(x0, yBottom, z), new Point3D(x1, yBottom, z),
+                        new Point3D(x1, yTop, z), new Point3D(x0, yTop, z));
+                }
+            }
+            else if (hasMaskedGrid)
+            {
+                // 旋转位置跟随产生的逐像素无效区（NaN）不会落入矩形 MaskRects，按网格掩码补画屏蔽区。
+                int gw = data.GridWidth;
+                int gh = data.GridHeight;
+                for (int gy = 0; gy < gh; gy++)
+                {
+                    int r1 = (int)((long)gy * data.SourceHeight / gh);
+                    int r2 = (int)((long)(gy + 1) * data.SourceHeight / gh) - 1;
+                    if (r2 < r1) r2 = r1;
+                    int gx = 0;
+                    while (gx < gw)
+                    {
+                        if (!data.Masked[gy, gx]) { gx++; continue; }
+                        int startGx = gx;
+                        while (gx < gw && data.Masked[gy, gx]) gx++;
+                        int c1 = (int)((long)startGx * data.SourceWidth / gw);
+                        int c2 = (int)((long)gx * data.SourceWidth / gw) - 1;
+                        if (c2 < c1) c2 = c1;
+                        double x0 = data.SourceCol0 + c1 - 0.5;
+                        double x1 = data.SourceCol0 + c2 + 0.5;
+                        double yTop = (imageHeight - 1) - (data.SourceRow0 + r1) + 0.5;
+                        double yBottom = (imageHeight - 1) - (data.SourceRow0 + r2) - 0.5;
+                        AddQuad(mesh, new Point3D(x0, yBottom, z), new Point3D(x1, yBottom, z),
+                            new Point3D(x1, yTop, z), new Point3D(x0, yTop, z));
+                    }
+                }
             }
             if (mesh.Positions.Count == 0) return;
             mesh.Freeze();
             maskedModel = new GeometryModel3D(mesh, maskedMaterial) { BackMaterial = maskedMaterial };
             maskedModel.Freeze();
             sceneGroup.Children.Add(maskedModel);
-        }
-
-        /// <summary>网格下拉切换时通知控制器按新网格重新聚合曲面。</summary>
-        private void OnGridSizeChanged(object sender, SelectionChangedEventArgs e)
-        {
-            GridSizeChanged?.Invoke();
-        }
-
-        /// <summary>“显示缺陷”复选框是否勾选：仅控制山丘缺陷覆盖绘制，不影响已完成的算法结果。</summary>
-        private bool HillDefectVisible
-        {
-            get { return HillDefectCheck != null && HillDefectCheck.IsChecked == true; }
-        }
-
-        /// <summary>“显示缺陷”复选框切换时仅重建/移除山丘覆盖层与主图轮廓，不重新计算曲面。</summary>
-        private void OnHillDefectVisibilityChanged(object sender, RoutedEventArgs e)
-        {
-            if (data != null && !data.IsEmpty && data.GridWidth >= 2 && data.GridHeight >= 2)
-                BuildHillDefectOverlay();
-            UpdateDefectLegend();
-            Action handler = HillDefectVisibilityChanged;
-            if (handler != null) handler();
-        }
-
-        /// <summary>“缺陷标记”复选框切换时仅重建缺陷标记网格，不重新计算曲面。</summary>
-        private void OnDefectMarkerChanged(object sender, RoutedEventArgs e)
-        {
-            if (data == null || data.IsEmpty || data.GridWidth < 2 || data.GridHeight < 2) return;
-            if (hillDefectModel != null)
-            {
-                bool showHill = HillDefectVisible
-                    && (DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true);
-                if (showHill)
-                {
-                    if (!sceneGroup.Children.Contains(hillDefectModel))
-                        sceneGroup.Children.Add(hillDefectModel);
-                }
-                else
-                {
-                    sceneGroup.Children.Remove(hillDefectModel);
-                }
-            }
-            BuildDefectMarkers();
-            UpdateDefectLegend();
         }
 
         /// <summary>按山丘判定结果生成区域覆盖层：复用地形三角网格与顶点高度，整体抬高小偏移贴合地形防遮挡。</summary>
@@ -634,7 +582,6 @@ namespace Plugin.FastDefectCoat.Views
                 sceneGroup.Children.Remove(hillDefectModel);
                 hillDefectModel = null;
             }
-            if (!HillDefectVisible) return;
             if (hillDefects == null || hillDefects.Regions == null || hillDefects.Regions.Count == 0
                 || data == null || data.IsEmpty || data.GridWidth < 2 || data.GridHeight < 2
                 || hillDefects.Labels == null || data.Masked == null)
@@ -672,8 +619,7 @@ namespace Plugin.FastDefectCoat.Views
             mesh.Freeze();
             hillDefectModel = new GeometryModel3D(mesh, hillDefectMaterial) { BackMaterial = hillDefectMaterial };
             hillDefectModel.Freeze();
-            if (DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true)
-                sceneGroup.Children.Add(hillDefectModel);
+            sceneGroup.Children.Add(hillDefectModel);
         }
 
         private Point3D OverlayTerrainPoint(int gx, int gy, float[,] heights, double zLift)
@@ -717,8 +663,6 @@ namespace Plugin.FastDefectCoat.Views
             }
             defectRanges.Clear();
             if (defectMarkers == null || defectMarkers.Count == 0 || imageWidth <= 0 || imageHeight <= 0)
-                return;
-            if (DefectMarkerCheck != null && DefectMarkerCheck.IsChecked != true)
                 return;
             int markerCount = 0;
             foreach (GraySurfaceDefect item in defectMarkers)
@@ -1047,109 +991,11 @@ namespace Plugin.FastDefectCoat.Views
         private void OnWindowClosed(object sender, EventArgs e)
         {
             tooltipTimer.Stop();
-            UnsubscribeNumericValueChanged(StandardThresholdBox);
-            UnsubscribeNumericValueChanged(MinThresholdBox);
-            UnsubscribeNumericValueChanged(IntervalBox);
-            UnsubscribeNumericValueChanged(MinAreaBox);
-        }
-
-        /// <summary>读取统计图窗口当前本地参数快照（控制器在 UI 线程调用）。</summary>
-        public GraySurfaceViewSettings GetViewSettings()
-        {
-            double tstd = ClampUnitValue(StandardThresholdBox == null ? 0.5 : StandardThresholdBox.Value, 0.5);
-            double tmin = ClampUnitValue(MinThresholdBox == null ? 0.25 : MinThresholdBox.Value, 0.25);
-            if (tmin > tstd) tmin = tstd;
-            int rPx = ClampIntervalPxValue(IntervalBox == null ? 10.0 : IntervalBox.Value);
-            long minAreaPx2 = ClampMinAreaPx2Value(MinAreaBox == null ? 0.0 : MinAreaBox.Value);
-            return new GraySurfaceViewSettings
-            {
-                EnableHillDefectJudge = HillDefectCheck != null && HillDefectCheck.IsChecked == true,
-                StandardThreshold = tstd,
-                MinThreshold = tmin,
-                IntervalPx = rPx,
-                MinAreaPx2 = minAreaPx2
-            };
-        }
-
-        private void SubscribeNumericValueChanged(NumericBox box)
-        {
-            if (box == null) return;
-            DependencyPropertyDescriptor.FromProperty(NumericBox.ValueProperty, typeof(NumericBox))
-                .AddValueChanged(box, OnNumericValueChanged);
-        }
-
-        private void UnsubscribeNumericValueChanged(NumericBox box)
-        {
-            if (box == null) return;
-            DependencyPropertyDescriptor.FromProperty(NumericBox.ValueProperty, typeof(NumericBox))
-                .RemoveValueChanged(box, OnNumericValueChanged);
-        }
-
-        private void OnNumericValueChanged(object sender, EventArgs e)
-        {
-            OnViewSettingsControlChanged(sender, e);
-        }
-
-        private void OnViewSettingsControlChanged(object sender, EventArgs e)
-        {
-            if (suppressViewSettingsChanged) return;
-            suppressViewSettingsChanged = true;
-            try
-            {
-                if (StandardThresholdBox != null && MinThresholdBox != null)
-                {
-                    double tstd = ClampUnitValue(StandardThresholdBox.Value, 0.5);
-                    double tmin = ClampUnitValue(MinThresholdBox.Value, 0.25);
-                    if (tmin > tstd) MinThresholdBox.Value = tstd;
-                }
-                if (IntervalBox != null)
-                {
-                    int rPx = ClampIntervalPxValue(IntervalBox.Value);
-                    if (Math.Abs(IntervalBox.Value - rPx) > 1e-12) IntervalBox.Value = rPx;
-                }
-                if (MinAreaBox != null)
-                {
-                    long minArea = ClampMinAreaPx2Value(MinAreaBox.Value);
-                    if (Math.Abs(MinAreaBox.Value - minArea) > 1e-9) MinAreaBox.Value = minArea;
-                }
-            }
-            finally
-            {
-                suppressViewSettingsChanged = false;
-            }
-            Action handler = ViewSettingsChanged;
-            if (handler != null) handler();
-        }
-
-        private static double ClampUnitValue(double value, double fallback)
-        {
-            if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;
-            if (value < 0) return 0;
-            if (value > 1) return 1;
-            return value;
-        }
-
-        private static int ClampIntervalPxValue(double value)
-        {
-            if (double.IsNaN(value) || double.IsInfinity(value)) return 10;
-            double v = Math.Round(value);
-            if (v < 0) return 0;
-            if (v > GrayHillDefectAnalyzer.MaxIntervalPx) return GrayHillDefectAnalyzer.MaxIntervalPx;
-            return (int)v;
-        }
-
-        private static long ClampMinAreaPx2Value(double value)
-        {
-            if (double.IsNaN(value) || double.IsInfinity(value)) return 0;
-            double v = Math.Round(value);
-            if (v < 0) return 0;
-            if (v > 1000000000.0) return 1000000000L;
-            return (long)v;
         }
 
         private string BuildHillDefectTooltip(Point3D hitPoint)
         {
-            if (data == null || !HillDefectVisible || hillDefects == null || hillDefects.Labels == null
+            if (data == null || hillDefects == null || hillDefects.Labels == null
                 || data.GridWidth <= 0 || data.GridHeight <= 0 || imageHeight <= 0)
                 return null;
             double gx = (hitPoint.X - data.SourceCol0 + 0.5) * data.GridWidth / (double)data.SourceWidth - 0.5;
