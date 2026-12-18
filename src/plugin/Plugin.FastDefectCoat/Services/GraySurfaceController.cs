@@ -430,9 +430,9 @@ namespace Plugin.FastDefectCoat.Services
                             GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(
                                 request.HillStandardThreshold,
                                 request.HillMinThreshold,
-                                request.HillIntervalPx,
-                                request.HillMinAreaPx2);
-                            data = GraySurfaceNormalizer.Build(source, plan.MaskRects, gridSize, token, GrayFeatureEnhancer.DefaultContrast);
+                                request.HillIntervalPx);
+                            data = GraySurfaceNormalizer.Build(source, plan.MaskRects, gridSize, token,
+                                GrayFeatureEnhancer.DefaultContrast, request.RoiBrightnessGray);
                             token.ThrowIfCancellationRequested();
                             if (data != null && !data.IsEmpty)
                             {

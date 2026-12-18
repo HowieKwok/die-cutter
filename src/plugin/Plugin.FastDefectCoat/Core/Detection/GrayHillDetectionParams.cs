@@ -16,7 +16,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         }
 
         public static GrayHillDefectOptions BuildOptions(double standardThreshold, double minThreshold,
-            int intervalPx, long minAreaPx2)
+            int intervalPx)
         {
             double tstd = NormalizeThreshold(standardThreshold, 0.5);
             double tmin = NormalizeThreshold(minThreshold, 0.25);
@@ -24,13 +24,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int rPx = intervalPx;
             if (rPx < 0) rPx = 0;
             if (rPx > GrayHillDefectAnalyzer.MaxIntervalPx) rPx = GrayHillDefectAnalyzer.MaxIntervalPx;
-            long minArea = minAreaPx2 < 0 ? 0 : minAreaPx2;
             return new GrayHillDefectOptions
             {
                 StandardThreshold = tstd,
                 MinThreshold = tmin,
                 IntervalPx = rPx,
-                MinAreaPx2 = minArea
+                MinAreaPx2 = 0
             };
         }
 

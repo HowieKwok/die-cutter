@@ -14,6 +14,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
     /// 3) 多尺度通用 DoG 通道 + 局部裁剪 MAD 归一化，覆盖斑点/条痕/漏箔等；
     /// 4) 列剖面垂直异常通道，覆盖贴左右边缘的竖向缺陷；
     /// 三通道取最大 |z|，线性映射到 [-1,1] 判定高度（zRef=17.1 时 0.5 种子门限约对应 z=8.55）。
+    /// 灰度均值按与标定灰度 73 的比值缩放垂直通道固定灰度死区/斜率，暗图调小、亮图调大。
     /// 所有通道只依赖 ROI 原始灰度与屏蔽矩形，与显示开关无关。
     /// </summary>
     public static class GrayAnomalyEnhancer
@@ -22,6 +23,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public const int WorkMaxSide = 384;
         /// <summary>判定高度映射满幅 z 值。</summary>
         public const double ZRef = 17.1;
+        /// <summary>灰度均值默认值（当前测试集 ROI 灰度中位数，等价原系数 1.0）。</summary>
+        public const double DefaultRoiBrightnessGray = 73.0;
+        /// <summary>灰度均值下限（73*0.25≈18.25，取 19 保证系数不低于原下限）。</summary>
+        public const double MinRoiBrightnessGray = 19.0;
+        /// <summary>灰度均值上限。</summary>
+        public const double MaxRoiBrightnessGray = 255.0;
         /// <summary>边界列剖面死区与缩放（灰度级）。</summary>
         private const double VBoundDead = 10.0;
         private const double VBoundScale = 1.0;
@@ -37,8 +44,18 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private static readonly double[] AnisoSy = { 1.5, 3.0, 2.5, 5.0, 3.0, 6.0 };
         private const double AnisoRatio = 2.2;
 
+        /// <summary>将灰度均值归一化到 19~255，非法值回退默认 73。</summary>
+        public static double NormalizeRoiBrightnessGray(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return DefaultRoiBrightnessGray;
+            if (value < MinRoiBrightnessGray) return MinRoiBrightnessGray;
+            if (value > MaxRoiBrightnessGray) return MaxRoiBrightnessGray;
+            return value;
+        }
+
         public static GrayFeatureResult Analyze(GrayRoiSource source, IList<RoiRect> localMasks,
-            CancellationToken cancellationToken = default(CancellationToken), double contrast = GrayFeatureEnhancer.DefaultContrast)
+            CancellationToken cancellationToken = default(CancellationToken), double contrast = GrayFeatureEnhancer.DefaultContrast,
+            double roiBrightnessGray = DefaultRoiBrightnessGray)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
@@ -52,7 +69,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             {
                 try
                 {
-                    GrayFeatureResult nativeResult = AnalyzeNative(source, localMasks, width, height, hasBytes);
+                    GrayFeatureResult nativeResult = AnalyzeNative(source, localMasks, width, height, hasBytes, roiBrightnessGray);
                     if (nativeResult != null)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -63,12 +80,14 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 catch (EntryPointNotFoundException) { }
                 catch (BadImageFormatException) { }
             }
-            return AnalyzeManaged(source, localMasks, cancellationToken, contrast);
+            return AnalyzeManaged(source, localMasks, cancellationToken, contrast, roiBrightnessGray);
         }
 
         private static GrayFeatureResult AnalyzeManaged(GrayRoiSource source, IList<RoiRect> localMasks,
-            CancellationToken cancellationToken = default(CancellationToken), double contrast = GrayFeatureEnhancer.DefaultContrast)
+            CancellationToken cancellationToken = default(CancellationToken), double contrast = GrayFeatureEnhancer.DefaultContrast,
+            double roiBrightnessGray = DefaultRoiBrightnessGray)
         {
+            roiBrightnessGray = NormalizeRoiBrightnessGray(roiBrightnessGray);
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
             int width = source.Width;
@@ -125,7 +144,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
             float[] zBand = ComputeBandChannel(residual, workW, workH, cancellationToken);
             float[] zGen = ComputeGenericChannel(work, workValid, colProfile, workW, workH, cancellationToken);
-            float[] zVert = ComputeVerticalChannel(colProfile, workW);
+            float[] zVert = ComputeVerticalChannel(colProfile, workW, roiBrightnessGray);
 
             // 三通道取最大 |z|，按 ZRef 线性映射到 [-1,1]；屏蔽/无效块置 0 并标记无效
             float[] heights = new float[count];
@@ -201,7 +220,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int fd_gray_analyze(IntPtr gray, int isFloat, int srcW, int srcH,
             IntPtr masks, int maskCount, int workW, int workH,
-            IntPtr outFeature, IntPtr outHeight, IntPtr outValid, IntPtr outEnhanced);
+            IntPtr outFeature, IntPtr outHeight, IntPtr outValid, IntPtr outEnhanced, double roiBrightnessGray);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadLibrary(string path);
@@ -229,8 +248,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         }
 
         private static GrayFeatureResult AnalyzeNative(GrayRoiSource source, IList<RoiRect> localMasks,
-            int width, int height, bool hasBytes)
+            int width, int height, bool hasBytes, double roiBrightnessGray)
         {
+            roiBrightnessGray = NormalizeRoiBrightnessGray(roiBrightnessGray);
             int workW = width;
             int workH = height;
             int maxSide = Math.Max(width, height);
@@ -279,7 +299,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 invalid = fd_gray_analyze(hGray.AddrOfPinnedObject(), hasBytes ? 0 : 1, width, height,
                     maskArr != null ? hMasks.AddrOfPinnedObject() : IntPtr.Zero, maskCount, workW, workH,
                     hFeature.AddrOfPinnedObject(), hHeight.AddrOfPinnedObject(),
-                    hValid.AddrOfPinnedObject(), hEnhanced.AddrOfPinnedObject());
+                    hValid.AddrOfPinnedObject(), hEnhanced.AddrOfPinnedObject(), roiBrightnessGray);
             }
             finally
             {
@@ -577,8 +597,13 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         }
 
         // ---------------- 垂直列剖面通道 ----------------
-        private static float[] ComputeVerticalChannel(float[] colProfile, int w)
+        private static float[] ComputeVerticalChannel(float[] colProfile, int w, double roiBrightnessGray)
         {
+            double b = NormalizeRoiBrightnessGray(roiBrightnessGray) / DefaultRoiBrightnessGray;
+            double boundDead = VBoundDead * b;
+            double boundScale = VBoundScale * b;
+            double intDead = VIntDead * b;
+            double intScale = VIntScale * b;
             float[] dev = new float[w];
             float[] window = new float[21];
             for (int x = 0; x < w; x++)
@@ -599,13 +624,13 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 double val = 0;
                 if (x < 3 || x >= w - 5)
                 {
-                    // 左右边缘列：自然滚降偏差约 ≤10 灰度，去掉死区后按 1 灰度/z 放大
-                    if (abs > VBoundDead) val = Math.Sign(d) * (abs - VBoundDead) / VBoundScale;
+                    // 左右边缘列：自然滚降偏差约 ≤10 灰度基准，去掉死区后按 1 灰度/z 基准放大
+                    if (abs > boundDead) val = Math.Sign(d) * (abs - boundDead) / boundScale;
                 }
                 else
                 {
-                    // 内部列：仅显著竖向缺陷（如全高亮线）超过死区，按 0.25 灰度/z 映射
-                    if (abs > VIntDead) val = Math.Sign(d) * (abs - VIntDead) / VIntScale;
+                    // 内部列：仅显著竖向缺陷（如全高亮线）超过死区，按 0.25 灰度/z 基准映射
+                    if (abs > intDead) val = Math.Sign(d) * (abs - intDead) / intScale;
                 }
                 z[x] = (float)val;
             }

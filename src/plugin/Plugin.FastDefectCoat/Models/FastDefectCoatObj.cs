@@ -120,7 +120,10 @@ namespace Plugin.FastDefectCoat.Models
 
                 bool success = LastRunResult.DetectResult.Success;
                 Params.m_bRunSuccess = success;
-                Params.m_strRunMessage = LastRunResult.DetectResult.Message;
+                string runMessage = LastRunResult.DetectResult.Message;
+                if (success && LastRunResult.Results != null && LastRunResult.Results.Count > 0)
+                    runMessage = BuildDefectStatusMessage(LastRunResult.Results);
+                Params.m_strRunMessage = runMessage;
                 Params.m_fElapsedMs = watch.ElapsedMilliseconds;
                 watch.Stop();
                 ExecuteCompleted?.Invoke(this, new PluginExecuteCompletedEventArgs(Params, success, Params.m_strRunMessage, watch.ElapsedMilliseconds));
@@ -137,6 +140,36 @@ namespace Plugin.FastDefectCoat.Models
                 ExecuteCompleted?.Invoke(this, new PluginExecuteCompletedEventArgs(Params, false, Params.m_strRunMessage, watch.ElapsedMilliseconds));
                 return false;
             }
+        }
+
+        /// <summary>按实际分类生成状态文本：已分类显示类别名，未分类显示“未分类缺陷”。</summary>
+        public static string BuildDefectStatusMessage(IEnumerable<NgDefectResult> results)
+        {
+            List<string> classNames = new List<string>();
+            bool hasUnclassified = false;
+            bool hasAny = false;
+            if (results != null)
+            {
+                foreach (NgDefectResult item in results)
+                {
+                    if (item == null) continue;
+                    hasAny = true;
+                    string className = (item.ClassName ?? string.Empty).Trim();
+                    string source = (item.Source ?? string.Empty).Trim();
+                    bool unclassified = string.IsNullOrEmpty(className)
+                        || string.Equals(className, "未分类", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(source, "未分类", StringComparison.OrdinalIgnoreCase);
+                    if (unclassified)
+                    {
+                        hasUnclassified = true;
+                        continue;
+                    }
+                    if (!classNames.Contains(className)) classNames.Add(className);
+                }
+            }
+            if (!hasAny) return "未检测到缺陷";
+            if (hasUnclassified) classNames.Add("未分类缺陷");
+            return classNames.Count == 0 ? "未分类缺陷" : string.Join("、", classNames);
         }
 
         /// <summary>对最近一次检测候选重新执行特征值规则分类，不重新跑图像检测。</summary>

@@ -20,7 +20,6 @@ namespace Plugin.FastDefectCoat.Models
         public double HillStandardThreshold { get; set; }
         public double HillMinThreshold { get; set; }
         public int HillIntervalPx { get; set; }
-        public long HillMinAreaPx2 { get; set; }
         public bool EnablePositionFollow { get; set; }
         public string DetectModeText { get; set; } = string.Empty;
         public double PixelToMmH { get; set; }

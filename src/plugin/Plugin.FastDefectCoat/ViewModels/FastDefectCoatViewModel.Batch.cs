@@ -943,7 +943,6 @@ namespace Plugin.FastDefectCoat.ViewModels
                 summary.HillStandardThreshold = Params.HillStandardThreshold;
                 summary.HillMinThreshold = Params.HillMinThreshold;
                 summary.HillIntervalPx = Params.HillIntervalPx;
-                summary.HillMinAreaPx2 = Params.HillMinAreaPx2;
                 summary.EnablePositionFollow = Params.EnablePositionFollow;
                 summary.DetectModeText = Params.DetectMode == DetectRangeMode.Global ? "全局检测" : "局部ROI检测";
                 summary.PixelToMmH = Params.PixelToMmH;
@@ -1236,7 +1235,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             if (updateStatus)
             {
                 StatusText = success
-                    ? string.Format("检测完成，候选缺陷数：{0}。分类特征按规则按需计算，全部特征请点按钮获取。", Results.Count)
+                    ? (Results.Count > 0 ? FastDefectCoatObj.BuildDefectStatusMessage(Results) : "未检测到缺陷")
                     : Params.m_strRunMessage;
             }
         }
@@ -1248,9 +1247,9 @@ namespace Plugin.FastDefectCoat.ViewModels
             PrepareDetectionUi(true);
             AddDebug("开始检测。");
             AddDebug(string.Format(
-                "参数：网格={0}, 标准阈值={1:F3}, 最小阈值={2:F3}, 区间R={3}px, 最小面积={4}px²",
+                "参数：网格={0}, 标准阈值={1:F3}, 最小阈值={2:F3}, 区间R={3}px, 灰度均值={4:F1}",
                 Params.HillGridSize, Params.HillStandardThreshold, Params.HillMinThreshold,
-                Params.HillIntervalPx, Params.HillMinAreaPx2));
+                Params.HillIntervalPx, Params.RoiBrightnessGray));
 
             Stopwatch watch = Stopwatch.StartNew();
             bool success = plugin.ExecuteObj();

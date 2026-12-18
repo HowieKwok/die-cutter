@@ -9,7 +9,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
-using Plugin.DefectCoat.Core.Visualization;
+using Plugin.FastDefectCoat.Core.Visualization;
 
 namespace DefectCoatEval
 {
@@ -27,13 +27,16 @@ namespace DefectCoatEval
 
         private sealed class EvalOptions
         {
-            public string Root = @"D:\项目\模切项目\茜恩\极片缺陷图片\测试";
+            public string Root = @"D:\Code\项目代码\模切\极片缺陷图片\测试";
             public string OutDir = "";
             public double TStd = 0.5;
             public double TMin = 0.25;
             public int IntervalPx = 10;
             public long MinAreaPx2 = 0;
             public int MaxGrid = DefaultGridSize;
+            public double Gain = 1.0;
+            public double Offset = 0.0;
+            public double Brightness = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
             public int PreviewWidth = 2048;
             public bool DumpHeight = false;
             public bool EdgeCheck = false;
@@ -116,7 +119,10 @@ namespace DefectCoatEval
                 + " Tmin=" + opt.TMin.ToString("F3", CultureInfo.InvariantCulture)
                 + " R=" + opt.IntervalPx + " MinArea=" + opt.MinAreaPx2
                 + " MaxGrid=" + opt.MaxGrid + " 预览宽=" + opt.PreviewWidth
-                + " 高度图=" + opt.DumpHeight);
+                + " 高度图=" + opt.DumpHeight
+                + " Gain=" + opt.Gain.ToString("F3", CultureInfo.InvariantCulture)
+                + " Offset=" + opt.Offset.ToString("F1", CultureInfo.InvariantCulture)
+                + " 灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture));
 
             Stopwatch total = Stopwatch.StartNew();
             List<EvalRecord> records = new List<EvalRecord>();
@@ -237,7 +243,7 @@ namespace DefectCoatEval
             for (int i = 0; i < 3; i++)
             {
                 GrayFeatureResult fr0 = GrayAnomalyEnhancer.Analyze(source, null, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast);
-                GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast);
+                GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
                 GrayHillDefectResult h0 = GrayHillDefectAnalyzer.Detect(d0, hillOpt, CancellationToken.None);
                 GC.KeepAlive(fr0); GC.KeepAlive(d0); GC.KeepAlive(h0);
             }
@@ -247,7 +253,7 @@ namespace DefectCoatEval
             {
                 Stopwatch total = Stopwatch.StartNew();
                 Stopwatch sw = Stopwatch.StartNew();
-                GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast);
+                GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
                 sw.Stop(); double bMs = sw.Elapsed.TotalMilliseconds;
                 sw.Restart();
                 GrayHillDefectResult res = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
@@ -294,6 +300,15 @@ namespace DefectCoatEval
                     case "--maxgrid":
                         if (i + 1 < args.Length) opt.MaxGrid = int.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
+                    case "--gain":
+                        if (i + 1 < args.Length) opt.Gain = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--offset":
+                        if (i + 1 < args.Length) opt.Offset = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--brightness":
+                        if (i + 1 < args.Length) opt.Brightness = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
                     case "--preview-width":
                         if (i + 1 < args.Length) opt.PreviewWidth = int.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
@@ -327,18 +342,31 @@ namespace DefectCoatEval
             return files;
         }
 
+        private static bool IsImageFile(string file)
+        {
+            string ext = Path.GetExtension(file);
+            return string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".png", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".tif", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".tiff", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static void RunDataset(EvalOptions opt, List<EvalRecord> records)
         {
             string okDir = Path.Combine(opt.Root, "OK");
+            if (!Directory.Exists(okDir)) okDir = Path.Combine(opt.Root, "正常图");
             if (Directory.Exists(okDir))
             {
                 foreach (string file in SortedFiles(okDir))
                 {
+                    if (!IsImageFile(file)) continue;
                     if (opt.MaxImages > 0 && records.Count >= opt.MaxImages) return;
                     ProcessImage(opt, "OK", "OK", file, new List<GtBox>(), records);
                 }
             }
-            string[] defectFolders = { "其他缺陷", "特征较难提取的弱暗斑或弱亮斑", "边缘缺陷" };
+            string[] defectFolders = { "其他缺陷", "特征较难提取的弱暗斑或弱亮斑", "弱暗斑或弱亮斑缺陷", "边缘缺陷" };
             foreach (string folder in defectFolders)
             {
                 string dir = Path.Combine(opt.Root, folder);
@@ -351,22 +379,19 @@ namespace DefectCoatEval
                     if (name.IndexOf("人为", StringComparison.Ordinal) >= 0) annDir = sub;
                     else if (name.IndexOf("原图", StringComparison.Ordinal) >= 0) origDir = sub;
                 }
-                if (origDir == null || annDir == null)
-                {
-                    Console.WriteLine("跳过缺少原图/标注目录: " + folder);
-                    continue;
-                }
+                bool hasAnnotation = origDir != null && annDir != null;
+                if (!hasAnnotation) origDir = dir;
                 foreach (string file in SortedFiles(origDir))
                 {
+                    if (!IsImageFile(file)) continue;
                     if (opt.MaxImages > 0 && records.Count >= opt.MaxImages) return;
                     string name = Path.GetFileName(file);
-                    string annPath = Path.Combine(annDir, name);
-                    List<GtBox> boxes;
-                    if (File.Exists(annPath)) boxes = ExtractRedBoxes(annPath);
-                    else
+                    List<GtBox> boxes = new List<GtBox>();
+                    if (hasAnnotation)
                     {
-                        boxes = new List<GtBox>();
-                        Console.WriteLine("警告: 缺少标注 " + annPath);
+                        string annPath = Path.Combine(annDir, name);
+                        if (File.Exists(annPath)) boxes = ExtractRedBoxes(annPath);
+                        else Console.WriteLine("警告: 缺少标注 " + annPath);
                     }
                     ProcessImage(opt, folder, "缺陷", file, boxes, records);
                 }
@@ -399,6 +424,11 @@ namespace DefectCoatEval
             for (int y = 0; y < h; y++)
                 Buffer.BlockCopy(gray, y * w + roiX0, crop, y * roiW, roiW);
 
+            // 亮度变体：ROI 按原图确定后在 ROI 灰度上做仿射变换，保证 ROI 与标注坐标系完全对齐
+            double clipRate = 0;
+            if (Math.Abs(opt.Gain - 1.0) > 1e-9 || Math.Abs(opt.Offset) > 1e-9)
+                clipRate = ApplyBrightnessVariant(crop, opt.Gain, opt.Offset);
+
             int origW = w, origH = h;
             Stopwatch sw = Stopwatch.StartNew();
             GrayRoiSource source = new GrayRoiSource
@@ -410,7 +440,7 @@ namespace DefectCoatEval
                 GrayBytes = crop
             };
             GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid,
-                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast);
+                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
             GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
             {
                 StandardThreshold = opt.TStd,
@@ -493,7 +523,26 @@ namespace DefectCoatEval
                 + " roi=" + roiX0 + ".." + roiX1
                 + " regions=" + regions.Count + " gt=" + gtHitCount + "/" + gtTotal
                 + " maxH=" + maxAbs.ToString("F3", CultureInfo.InvariantCulture) + " " + sw.ElapsedMilliseconds + "ms"
+                + (clipRate > 0 ? " clip=" + (clipRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%" : "")
                 + (note.Length > 0 ? " " + note : ""));
+        }
+
+        /// <summary>围绕 ROI 均值做增益缩放并叠加偏移，结果限幅到 0~255；返回被限幅像素占比。</summary>
+        private static double ApplyBrightnessVariant(byte[] pixels, double gain, double offset)
+        {
+            if (pixels == null || pixels.Length == 0) return 0;
+            double sum = 0;
+            for (int i = 0; i < pixels.Length; i++) sum += pixels[i];
+            double mean = sum / pixels.Length;
+            int clipped = 0;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                double v = (pixels[i] - mean) * gain + mean + offset;
+                if (v < 0) { v = 0; clipped++; }
+                else if (v > 255) { v = 255; clipped++; }
+                pixels[i] = (byte)Math.Round(v, MidpointRounding.AwayFromZero);
+            }
+            return (double)clipped / pixels.Length;
         }
 
         private static string AppendNote(string note, string add)

@@ -64,12 +64,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(
                     request.HillStandardThreshold,
                     request.HillMinThreshold,
-                    request.HillIntervalPx,
-                    request.HillMinAreaPx2);
+                    request.HillIntervalPx);
                 result.PreprocessInfo = string.Format(
-                    "三维检测：网格={0}，标准阈值={1:F3}，最小阈值={2:F3}，区间R={3}px，最小面积={4}px²",
+                    "三维检测：网格={0}，标准阈值={1:F3}，最小阈值={2:F3}，区间R={3}px",
                     gridSize, hillOptions.StandardThreshold, hillOptions.MinThreshold,
-                    hillOptions.IntervalPx, hillOptions.MinAreaPx2);
+                    hillOptions.IntervalPx);
 
                 if (!HalconRoiGrayExtractor.TryExtract(gray, plan.CropRoi, out GrayRoiSource source, out string extractError))
                 {
@@ -84,7 +83,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     plan.MaskRects,
                     gridSize,
                     System.Threading.CancellationToken.None,
-                    GrayFeatureEnhancer.DefaultContrast);
+                    GrayFeatureEnhancer.DefaultContrast,
+                    request.RoiBrightnessGray);
                 if (data == null || data.IsEmpty)
                 {
                     result.Success = true;

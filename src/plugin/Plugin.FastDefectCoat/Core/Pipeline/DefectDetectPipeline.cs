@@ -1,4 +1,5 @@
 using DefectRuleClassifier.Core.Classifiers;
+using Plugin.FastDefectCoat.Core.Visualization;
 using DefectRuleClassifier.Core.Features;
 using DefectRuleClassifier.Core.Models;
 using HalconDotNet;
@@ -59,7 +60,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 HillStandardThreshold = parameters.HillStandardThreshold,
                 HillMinThreshold = parameters.HillMinThreshold,
                 HillIntervalPx = parameters.HillIntervalPx,
-                HillMinAreaPx2 = parameters.HillMinAreaPx2,
+                RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(parameters.RoiBrightnessGray),
                 EnableCandidateCountLimit = parameters.EnableFeatureRuleClassify && featureConfig.EnableCandidateCountLimit,
                 MaxCandidateCount = featureConfig.MaxCandidateCount,
                 OverflowClassName = featureConfig.GetOverflowClassName()

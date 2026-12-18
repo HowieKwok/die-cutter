@@ -600,9 +600,18 @@ namespace
     // ---------------- 主算法 ----------------
     static int RunAlgorithm(const void* gray, int isFloat, int srcW, int srcH,
         const int* masks, int maskCount, int workW, int workH,
-        float* outFeature, float* outHeight, unsigned char* outValid, unsigned char* outEnhanced)
+        float* outFeature, float* outHeight, unsigned char* outValid, unsigned char* outEnhanced,
+        double roiBrightnessGray)
     {
         std::lock_guard<std::mutex> callLock(g_callMutex);
+        if (std::isnan(roiBrightnessGray) || std::isinf(roiBrightnessGray)) roiBrightnessGray = 73.0;
+        if (roiBrightnessGray < 19.0) roiBrightnessGray = 19.0;
+        if (roiBrightnessGray > 255.0) roiBrightnessGray = 255.0;
+        const double brightnessFactor = roiBrightnessGray / 73.0;
+        const double vBoundDead = kVBoundDead * brightnessFactor;
+        const double vBoundScale = kVBoundScale * brightnessFactor;
+        const double vIntDead = kVIntDead * brightnessFactor;
+        const double vIntScale = kVIntScale * brightnessFactor;
         WorkPool& pool = WorkPool::Instance();
         const int workCount = workW * workH;
         const int kIw = workW;
@@ -980,13 +989,13 @@ namespace
                 double val = 0.0;
                 if (x < 3 || x >= workW - 5)
                 {
-                    if (abs > kVBoundDead)
-                        val = (d < 0 ? -1.0 : 1.0) * (abs - kVBoundDead) / kVBoundScale;
+                    if (abs > vBoundDead)
+                        val = (d < 0 ? -1.0 : 1.0) * (abs - vBoundDead) / vBoundScale;
                 }
                 else
                 {
-                    if (abs > kVIntDead)
-                        val = (d < 0 ? -1.0 : 1.0) * (abs - kVIntDead) / kVIntScale;
+                    if (abs > vIntDead)
+                        val = (d < 0 ? -1.0 : 1.0) * (abs - vIntDead) / vIntScale;
                 }
                 zVert[x] = (float)val;
             }
@@ -1071,8 +1080,9 @@ namespace
 extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze(
     const void* gray, int isFloat, int srcW, int srcH,
     const int* masks, int maskCount, int workW, int workH,
-    float* outFeature, float* outHeight, unsigned char* outValid, unsigned char* outEnhanced)
+    float* outFeature, float* outHeight, unsigned char* outValid, unsigned char* outEnhanced,
+    double roiBrightnessGray)
 {
     return RunAlgorithm(gray, isFloat, srcW, srcH, masks, maskCount, workW, workH,
-        outFeature, outHeight, outValid, outEnhanced);
+        outFeature, outHeight, outValid, outEnhanced, roiBrightnessGray);
 }

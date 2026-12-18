@@ -213,7 +213,7 @@ namespace Plugin.FastDefectCoat.Models
 
         #endregion
 
-        #region 三维统计检测参数
+        #region 判定标准
 
         /// <summary>三维统计网格最大边格数。</summary>
         [Description("三维统计网格最大边格数")]
@@ -231,9 +231,9 @@ namespace Plugin.FastDefectCoat.Models
         [Description("山丘缺陷合并区间R(px)")]
         public int HillIntervalPx { get; set; } = 10;
 
-        /// <summary>山丘缺陷最小面积，单位源像素平方；0 表示不限制。</summary>
-        [Description("山丘缺陷最小面积(px²)")]
-        public long HillMinAreaPx2 { get; set; }
+        /// <summary>灰度均值：代表 ROI 区域典型灰度，控制山丘形成难度；默认 73，范围 19~255。</summary>
+        [Description("灰度均值")]
+        public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
 
         #endregion
 

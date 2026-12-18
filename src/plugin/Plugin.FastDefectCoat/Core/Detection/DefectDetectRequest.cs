@@ -1,4 +1,5 @@
 ﻿using Frame_Core.pluginParams;
+using Plugin.FastDefectCoat.Core.Visualization;
 using FrameCommunity.公共类;
 using HalconDotNet;
 using System.Collections.Generic;
@@ -68,8 +69,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>山丘缺陷合并区间 R，单位源像素。</summary>
         public int HillIntervalPx { get; set; } = 10;
 
-        /// <summary>山丘缺陷最小面积，单位源像素平方；0 表示不限制。</summary>
-        public long HillMinAreaPx2 { get; set; }
+        /// <summary>灰度均值：代表 ROI 典型灰度（19~255，默认 73=标定基准），按比例缩放固定灰度死区/斜率。</summary>
+        public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
 
         /// <summary>是否启用检测阶段候选数量硬上限。</summary>
         public bool EnableCandidateCountLimit { get; set; }

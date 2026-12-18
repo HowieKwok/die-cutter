@@ -284,14 +284,14 @@ namespace Plugin.FastDefectCoat.ViewModels
             graySurface.RequestRefresh(Params);
         }
 
-        /// <summary>通知主界面刷新三维检测参数绑定。</summary>
+        /// <summary>通知主界面刷新判定标准参数绑定。</summary>
         private void NotifyDetectionParamsChanged()
         {
             OnPropertyChanged(nameof(HillGridSize));
             OnPropertyChanged(nameof(HillStandardThreshold));
             OnPropertyChanged(nameof(HillMinThreshold));
             OnPropertyChanged(nameof(HillIntervalPx));
-            OnPropertyChanged(nameof(HillMinAreaPx2));
+            OnPropertyChanged(nameof(RoiBrightnessGray));
         }
 
         /// <summary>通知主界面刷新 ROI 范围与位置跟随参数绑定。</summary>
@@ -528,16 +528,15 @@ namespace Plugin.FastDefectCoat.ViewModels
             }
         }
 
-        /// <summary>山丘缺陷最小面积，单位像素平方。</summary>
-        public double HillMinAreaPx2
+        /// <summary>灰度均值：代表 ROI 区域典型灰度，决定山丘能否立起；默认 73，范围 19~255。</summary>
+        public double RoiBrightnessGray
         {
-            get => Params.HillMinAreaPx2;
+            get => Params.RoiBrightnessGray;
             set
             {
-                double v = double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
-                long normalized = (long)Math.Max(0, Math.Round(v));
-                if (Params.HillMinAreaPx2 == normalized) return;
-                Params.HillMinAreaPx2 = normalized;
+                double normalized = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(value);
+                if (Params.RoiBrightnessGray == normalized) return;
+                Params.RoiBrightnessGray = normalized;
                 OnPropertyChanged();
                 RefreshGraySurface();
             }
@@ -548,7 +547,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// <summary>NG 小图预览标题，随 SelectedResult 改变。</summary>
         public string SmallPreviewTitle => SelectedResult == null ? "NG小图：未选择缺陷" : string.Format("NG小图：#{0} {1}", SelectedResult.Index, SelectedResult.ClassName);
         /// <summary>预处理预览固定标题，说明叠加颜色含义。</summary>
-        public string PreprocessPreviewTitle => "检测叠加图：原图灰度 + 暗区(蓝) + 亮区(黄) + NG(红)";
+        public string PreprocessPreviewTitle => "检测叠加图：原图灰度 + 暗区(蓝) + 亮区(黄) + 未分类(绿) + 未达要求(橙) + 已分类(红)";
         /// <summary>
         /// 当前选中的屏蔽 ROI。
         /// 切换时会刷新参数面板四坐标，并在 Mask 编辑模式下同步主图 ViewROI。
@@ -787,7 +786,9 @@ namespace Plugin.FastDefectCoat.ViewModels
             if (IsUiEditable && Params != null && Params.ho_Image != null)
                 halconView?.SyncRoiFromParams(Params);
             RunElapsedText = string.Format("耗时：{0} ms", elapsedMs);
-            StatusText = success ? "宿主执行完成。" : Params.m_strRunMessage;
+            StatusText = success
+                ? (string.IsNullOrWhiteSpace(Params.m_strRunMessage) ? "宿主执行完成。" : Params.m_strRunMessage)
+                : Params.m_strRunMessage;
         }
 
         /// <summary>宿主保存前通知入口，先回读当前 ViewROI 四坐标到参数。</summary>
@@ -1596,7 +1597,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             if (Params.HillMinThreshold > Params.HillStandardThreshold)
                 Params.HillMinThreshold = Params.HillStandardThreshold;
             Params.HillIntervalPx = Math.Max(0, Math.Min(GrayHillDefectAnalyzer.MaxIntervalPx, loaded.HillIntervalPx));
-            Params.HillMinAreaPx2 = Math.Max(0, loaded.HillMinAreaPx2);
+            Params.RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(loaded.RoiBrightnessGray);
             Params.MaskRois.Clear();
             if (loaded.MaskRois != null)
                 foreach (CoatRoiParam item in loaded.MaskRois) Params.MaskRois.Add(item);

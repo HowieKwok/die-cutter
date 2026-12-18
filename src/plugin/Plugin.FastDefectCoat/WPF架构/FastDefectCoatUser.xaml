@@ -393,13 +393,13 @@
                         </Border>
                     </TabItem>
 
-                    <TabItem Header="三维检测参数" IsEnabled="{Binding IsUiEditable}">
+                    <TabItem Header="判定标准" IsEnabled="{Binding IsUiEditable}">
                         <Border Background="{StaticResource PanelBg2}" Padding="10">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
-                                    <TextBlock Text="三维统计检测参数：同时用于正式缺陷检测与三维统计图显示；执行检测或修改参数后自动刷新三维窗口。"
+                                    <TextBlock Text="判定标准：同时用于正式缺陷检测与三维统计图显示；执行检测或修改参数后自动刷新三维窗口。"
                                                TextWrapping="Wrap" Margin="0,0,0,8"/>
-                                    <GroupBox Header="三维统计检测参数" Style="{StaticResource GroupBoxStyle}">
+                                    <GroupBox Header="判定标准" Style="{StaticResource GroupBoxStyle}">
                                         <UniformGrid Columns="4">
                                             <TextBlock Text="网格最大边格数"/>
                                             <ComboBox ItemsSource="{Binding HillGridSizeOptions}" SelectedItem="{Binding HillGridSize, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
@@ -412,12 +412,11 @@
                                             <TextBlock Text="区间R(px)"/>
                                             <ctrl:NumericBox Value="{Binding HillIntervalPx, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="2000" Increment="1" DecimalPlaces="0"
                                                              ToolTip="从已判缺陷边界向外任意方向扩 R 源像素，合并区域含低谷桥接"/>
-                                            <TextBlock Text="最小面积(px²)"/>
-                                            <ctrl:NumericBox Value="{Binding HillMinAreaPx2, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="1000000000" Increment="1" DecimalPlaces="0"
-                                                             ToolTip="区域总像素面积严格大于该值才判定为缺陷；0=不限制"/>
+                                            <TextBlock Text="灰度均值"/>
+                                            <ctrl:NumericBox Value="{Binding RoiBrightnessGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="19" Maximum="255" Increment="1" DecimalPlaces="0"/>
                                         </UniformGrid>
                                     </GroupBox>
-                                    <TextBlock Text="标准阈值：高度超过直接判缺陷；最小阈值：区间内弱山丘递归并入；区间R：边界外扩像素并合并低谷；最小面积：区域面积大于该值才保留"
+                                    <TextBlock Text="标准阈值：高度超过直接判缺陷；最小阈值：区间内弱山丘递归并入；区间R：边界外扩像素并合并低谷；缺陷面积由分类规则约束"
                                                TextWrapping="Wrap" Margin="0,4,0,0" Opacity="0.82"/>
                                 </StackPanel>
                             </ScrollViewer>
