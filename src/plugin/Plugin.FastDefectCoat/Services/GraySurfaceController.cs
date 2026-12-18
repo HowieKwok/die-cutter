@@ -75,6 +75,9 @@ namespace Plugin.FastDefectCoat.Services
         private GrayImagePlane cachedPlane;
         private HObject cachedPlaneImage;
         private bool parallelConfigLogged;
+        /// <summary>最近一次统计图生成结果（算法已完成计算，供“显示缺陷”开关仅做绘制切换）。</summary>
+        private GraySurfaceData lastSurfaceData;
+        private GrayHillDefectResult lastHillDefects;
 
         /// <summary>
         /// 创建控制器。visibilityChanged 用于窗口被用户关闭（隐藏）时通知 ViewModel 同步图标状态。
@@ -132,6 +135,7 @@ namespace Plugin.FastDefectCoat.Services
                             window.Closing -= OnWindowClosing;
                             window.GridSizeChanged -= OnGridSizeChanged;
             window.ViewSettingsChanged -= OnViewSettingsChanged;
+                window.HillDefectVisibilityChanged -= OnHillDefectVisibilityChanged;
                             window.Close();
                         }
                         catch { }
@@ -178,6 +182,8 @@ namespace Plugin.FastDefectCoat.Services
         {
             if (disposed) return;
             disposed = true;
+            lastSurfaceData = null;
+            lastHillDefects = null;
             NotifyHillOverlay(null);
             isWindowShown = false;
             refreshGeneration++;
@@ -194,6 +200,7 @@ namespace Plugin.FastDefectCoat.Services
                 window.Closing -= OnWindowClosing;
                 window.GridSizeChanged -= OnGridSizeChanged;
             window.ViewSettingsChanged -= OnViewSettingsChanged;
+                window.HillDefectVisibilityChanged -= OnHillDefectVisibilityChanged;
                 try { window.Close(); }
                 catch (Exception ex) { log?.Invoke("关闭三维统计窗失败：" + ex.Message); }
                 window = null;
@@ -213,6 +220,7 @@ namespace Plugin.FastDefectCoat.Services
                     window.Closing -= OnWindowClosing;
                     window.GridSizeChanged -= OnGridSizeChanged;
             window.ViewSettingsChanged -= OnViewSettingsChanged;
+                window.HillDefectVisibilityChanged -= OnHillDefectVisibilityChanged;
                 }
                 catch { }
                 window = null;
@@ -230,6 +238,7 @@ namespace Plugin.FastDefectCoat.Services
                 created.Closing += OnWindowClosing;
                 created.GridSizeChanged += OnGridSizeChanged;
                 created.ViewSettingsChanged += OnViewSettingsChanged;
+                created.HillDefectVisibilityChanged += OnHillDefectVisibilityChanged;
                 window = created;
                 return window;
             }
@@ -271,6 +280,8 @@ namespace Plugin.FastDefectCoat.Services
         private void HideWindow(bool notify)
         {
             isWindowShown = false;
+            lastSurfaceData = null;
+            lastHillDefects = null;
             NotifyHillOverlay(null);
             CancelInFlight();
             refreshGeneration++;
@@ -334,13 +345,27 @@ namespace Plugin.FastDefectCoat.Services
             if (lastParameters != null) RequestRefresh(lastParameters);
         }
 
-        /// <summary>统计图窗口内阈值/区间/山丘开关变化时，沿用同一防抖链路刷新。</summary>
+        /// <summary>统计图窗口内阈值/区间/最小面积变化时，沿用同一防抖链路刷新重算。</summary>
         private void OnViewSettingsChanged()
         {
             if (disposed) return;
             CancelInFlight();
             refreshGeneration++;
             if (lastParameters != null) RequestRefresh(lastParameters);
+        }
+
+        /// <summary>
+        /// “显示缺陷”复选框切换：仅切换统计图覆盖层与主图绿色轮廓绘制，
+        /// 直接复用最近一次已计算的判定结果，不重新执行算法。
+        /// </summary>
+        private void OnHillDefectVisibilityChanged()
+        {
+            if (disposed || window == null) return;
+            bool showHill = window.GetViewSettings().EnableHillDefectJudge;
+            NotifyHillOverlay(showHill && lastSurfaceData != null && lastHillDefects != null
+                && lastHillDefects.RegionCount > 0
+                ? GrayHillDefectOverlay.Build(lastSurfaceData, lastHillDefects)
+                : null);
         }
 
         private static CoatRoiParam CopyRoi(CoatRoiParam roi)
@@ -426,7 +451,8 @@ namespace Plugin.FastDefectCoat.Services
             List<GraySurfaceDefect> defects = CopyDefects(parameters);
             // UI 线程快照统计图窗口本地参数，后台线程不访问共享 Params
             GraySurfaceViewSettings viewSettings = window.GetViewSettings();
-            GrayHillDefectOptions hillOptions = viewSettings.EnableHillDefectJudge ? BuildHillDefectOptions(viewSettings) : null;
+            // 所有算法计算都在生成统计图之前完成，“显示缺陷”只控制后续叠加绘制
+            GrayHillDefectOptions hillOptions = BuildHillDefectOptions(viewSettings);
             ImageSnapshot lease;
             try
             {
@@ -487,7 +513,7 @@ namespace Plugin.FastDefectCoat.Services
                             token.ThrowIfCancellationRequested();
                             data = GraySurfaceNormalizer.Build(source, maskRects, maxGrid, token, GrayFeatureEnhancer.DefaultContrast);
                             token.ThrowIfCancellationRequested();
-                            if (hillOptions != null && data != null && !data.IsEmpty)
+                            if (data != null && !data.IsEmpty)
                             {
                                 hillDefects = GrayHillDefectAnalyzer.Detect(data, hillOptions, token);
                                 token.ThrowIfCancellationRequested();
@@ -564,7 +590,10 @@ namespace Plugin.FastDefectCoat.Services
             try
             {
                 window.SetData(data, plane, terrainTexture, defects, hillDefects);
-                NotifyHillOverlay(hillDefects != null && hillDefects.RegionCount > 0
+                lastSurfaceData = data;
+                lastHillDefects = hillDefects;
+                bool showHill = window.GetViewSettings().EnableHillDefectJudge;
+                NotifyHillOverlay(showHill && hillDefects != null && hillDefects.RegionCount > 0
                     ? GrayHillDefectOverlay.Build(data, hillDefects)
                     : null);
             }
@@ -594,6 +623,8 @@ namespace Plugin.FastDefectCoat.Services
 
         private void SafeShowMessage(string message)
         {
+            lastSurfaceData = null;
+            lastHillDefects = null;
             try
             {
                 if (window != null && window.IsVisible)

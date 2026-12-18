@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -97,6 +97,7 @@
     <Compile Include="Core\Detection\IDefectDetector.cs" />
     <Compile Include="Core\Pipeline\DefectDetectPipeline.cs" />
     <Compile Include="Core\Visualization\GrayFeatureEnhancer.cs" />
+    <Compile Include="Core\Visualization\GrayAnomalyEnhancer.cs" />
     <Compile Include="Core\Visualization\GrayHillDefectAnalyzer.cs" />
     <Compile Include="Core\Visualization\GrayRoiSource.cs" />
     <Compile Include="Core\Visualization\GraySurfaceData.cs" />
@@ -183,6 +184,7 @@
       <ClassifierNative Include="..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\onnxruntime_providers_shared.dll" Condition="Exists('..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\onnxruntime_providers_shared.dll')" />
       <ClassifierNative Include="..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\OpenCvSharpExtern.dll" Condition="Exists('..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\OpenCvSharpExtern.dll')" />
       <ClassifierNative Include="..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\dll\x64\OpenCvSharpExtern.dll" Condition="Exists('..\..\infrastructure\DefectRuleClassifier\bin\x64\$(Configuration)\dll\x64\OpenCvSharpExtern.dll')" />
+      <ClassifierNative Include="Native\bin\x64\FastDefectCoatAlgo.dll" Condition="Exists('Native\bin\x64\FastDefectCoatAlgo.dll')" />
     </ItemGroup>
     <Copy SourceFiles="@(ClassifierNative)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
   </Target>

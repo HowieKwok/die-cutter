@@ -75,6 +75,9 @@ namespace Plugin.FastDefectCoat.Views
         /// <summary>统计图窗口内山丘判定参数变化通知。</summary>
         public event Action ViewSettingsChanged;
 
+        /// <summary>“显示缺陷”复选框切换通知（仅绘制开关，控制器不重新计算）。</summary>
+        public event Action HillDefectVisibilityChanged;
+
         private bool suppressViewSettingsChanged;
 
         private struct DefectMarkerRange
@@ -136,8 +139,8 @@ namespace Plugin.FastDefectCoat.Views
             GridSizeCombo.SelectionChanged += OnGridSizeChanged;
             DefectMarkerCheck.Checked += OnDefectMarkerChanged;
             DefectMarkerCheck.Unchecked += OnDefectMarkerChanged;
-            HillDefectCheck.Checked += OnViewSettingsControlChanged;
-            HillDefectCheck.Unchecked += OnViewSettingsControlChanged;
+            HillDefectCheck.Checked += OnHillDefectVisibilityChanged;
+            HillDefectCheck.Unchecked += OnHillDefectVisibilityChanged;
             SubscribeNumericValueChanged(StandardThresholdBox);
             SubscribeNumericValueChanged(MinThresholdBox);
             SubscribeNumericValueChanged(IntervalBox);
@@ -256,7 +259,7 @@ namespace Plugin.FastDefectCoat.Views
             if (defectMarkers != null)
                 foreach (GraySurfaceDefect item in defectMarkers)
                     if (item != null) count++;
-            int hillCount = hillDefects == null ? 0 : hillDefects.RegionCount;
+            int hillCount = HillDefectVisible && hillDefects != null ? hillDefects.RegionCount : 0;
             bool markersVisible = DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true;
             DefectLegendText.Visibility = Visibility.Visible;
             if (hillCount == 0)
@@ -585,13 +588,30 @@ namespace Plugin.FastDefectCoat.Views
             GridSizeChanged?.Invoke();
         }
 
+        /// <summary>“显示缺陷”复选框是否勾选：仅控制山丘缺陷覆盖绘制，不影响已完成的算法结果。</summary>
+        private bool HillDefectVisible
+        {
+            get { return HillDefectCheck != null && HillDefectCheck.IsChecked == true; }
+        }
+
+        /// <summary>“显示缺陷”复选框切换时仅重建/移除山丘覆盖层与主图轮廓，不重新计算曲面。</summary>
+        private void OnHillDefectVisibilityChanged(object sender, RoutedEventArgs e)
+        {
+            if (data != null && !data.IsEmpty && data.GridWidth >= 2 && data.GridHeight >= 2)
+                BuildHillDefectOverlay();
+            UpdateDefectLegend();
+            Action handler = HillDefectVisibilityChanged;
+            if (handler != null) handler();
+        }
+
         /// <summary>“缺陷标记”复选框切换时仅重建缺陷标记网格，不重新计算曲面。</summary>
         private void OnDefectMarkerChanged(object sender, RoutedEventArgs e)
         {
             if (data == null || data.IsEmpty || data.GridWidth < 2 || data.GridHeight < 2) return;
             if (hillDefectModel != null)
             {
-                bool showHill = DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true;
+                bool showHill = HillDefectVisible
+                    && (DefectMarkerCheck == null || DefectMarkerCheck.IsChecked == true);
                 if (showHill)
                 {
                     if (!sceneGroup.Children.Contains(hillDefectModel))
@@ -614,6 +634,7 @@ namespace Plugin.FastDefectCoat.Views
                 sceneGroup.Children.Remove(hillDefectModel);
                 hillDefectModel = null;
             }
+            if (!HillDefectVisible) return;
             if (hillDefects == null || hillDefects.Regions == null || hillDefects.Regions.Count == 0
                 || data == null || data.IsEmpty || data.GridWidth < 2 || data.GridHeight < 2
                 || hillDefects.Labels == null || data.Masked == null)
@@ -1128,7 +1149,7 @@ namespace Plugin.FastDefectCoat.Views
 
         private string BuildHillDefectTooltip(Point3D hitPoint)
         {
-            if (data == null || hillDefects == null || hillDefects.Labels == null
+            if (data == null || !HillDefectVisible || hillDefects == null || hillDefects.Labels == null
                 || data.GridWidth <= 0 || data.GridHeight <= 0 || imageHeight <= 0)
                 return null;
             double gx = (hitPoint.X - data.SourceCol0 + 0.5) * data.GridWidth / (double)data.SourceWidth - 0.5;

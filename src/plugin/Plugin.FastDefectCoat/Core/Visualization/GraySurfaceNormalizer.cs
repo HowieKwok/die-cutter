@@ -6,7 +6,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 {
     /// <summary>
     /// 把 ROI 原始灰度转换为三维局部特征增强曲面：
-    /// 调用 GrayFeatureEnhancer 生成局部统计特征与高度，再按网格块聚合为 [-1,1] 高度。
+    /// 调用 GrayAnomalyEnhancer 生成局部异常特征与高度，再按网格块聚合为 [-1,1] 高度。
     /// </summary>
     public static class GraySurfaceNormalizer
     {
@@ -120,8 +120,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         }
 
         /// <summary>
-        /// 调用 GrayFeatureEnhancer 在低分辨率工作图上生成局部统计特征与高度，
-        /// 再按网格块聚合局部高度（块内取幅值前 25% 均值，符号取块内最大幅值像素），直接输出 [-1,1] 高度。
+        /// 调用 GrayAnomalyEnhancer 在低分辨率工作图上生成多通道异常特征与高度，
+        /// 再按网格块聚合局部高度（块内取幅值前 10% 均值，符号取块内最大幅值像素），直接输出 [-1,1] 高度。
         /// </summary>
         private static GraySurfaceData BuildFeatureSurface(GrayRoiSource source, byte[] byteGray, float[] floatGray,
             List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
@@ -130,7 +130,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int width = source.Width;
             int height = source.Height;
             int pixelCount = width * height;
-            GrayFeatureResult feature = GrayFeatureEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast);
+            GrayFeatureResult feature = GrayAnomalyEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast);
             if (feature == null || feature.Feature == null || feature.HeightMap == null
                 || feature.Width <= 0 || feature.Height <= 0
                 || feature.Feature.Length < feature.Width * feature.Height
@@ -261,7 +261,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     if (cellRawPos > localMaxPositive) localMaxPositive = cellRawPos;
                     if (cellRawNeg > localMaxNegative) localMaxNegative = cellRawNeg;
                     Array.Sort(cellMagBuffer, 0, nz);
-                    int topCount = Math.Max(1, (nz + 3) / 4);
+                    int topCount = Math.Max(1, (nz + 9) / 10);
                     double sum = 0;
                     for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
                     double magnitude = sum / topCount;
@@ -462,7 +462,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                         continue;
                     }
                     Array.Sort(cellMagBuffer, 0, nz);
-                    int topCount = Math.Max(1, (nz + 3) / 4);
+                    int topCount = Math.Max(1, (nz + 9) / 10);
                     double sum = 0;
                     for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
                     double magnitude = sum / topCount;
