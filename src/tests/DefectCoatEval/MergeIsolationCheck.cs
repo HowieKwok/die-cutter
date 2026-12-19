@@ -84,13 +84,24 @@ namespace DefectCoatEval
 
             CheckAdaptiveCase("merge-opposite-polarity-adjacent", () =>
             {
-                // 相邻亮/暗缺陷：极性不同不得合并
+                // 新策略：紧挨的亮/暗缺陷允许合并
                 int gw = 16, gh = 16;
                 float[,] h = new float[gh, gw];
                 h[8, 5] = 0.8f;
                 h[8, 6] = 0.35f;
                 h[8, 7] = -0.35f;
                 h[8, 8] = -0.8f;
+                GrayHillDefectResult res = DetectMergeCheck(h, gw, gh);
+                return res.RegionCount == 1;
+            }, ref failures);
+
+            CheckAdaptiveCase("merge-opposite-polarity-gap-keep", () =>
+            {
+                // 异极性但中间有背景空档：不得合并
+                int gw = 16, gh = 16;
+                float[,] h = new float[gh, gw];
+                h[8, 5] = 0.8f;
+                h[8, 10] = -0.8f;
                 GrayHillDefectResult res = DetectMergeCheck(h, gw, gh);
                 return res.RegionCount == 2;
             }, ref failures);

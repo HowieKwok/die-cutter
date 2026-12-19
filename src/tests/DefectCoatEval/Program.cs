@@ -51,6 +51,11 @@ namespace DefectCoatEval
             public bool ScoreSweep = false;
             public bool HillRawSweep = false;
             public bool SortingCheck = false;
+            public bool MergeCheck = false;
+            public bool WeakHysteresisCheck = false;
+            public double WeakLowRatio = 0.5;
+            public bool WeakSweep = false;
+            public bool WeakImages = false;
             public string Diag = null;
             public string Only = null;
             public int MaxImages = 0;
@@ -201,6 +206,14 @@ namespace DefectCoatEval
             if (opt.EdgeCheck)
             {
                 return RunEdgeSelfCheck();
+            }
+            if (opt.MergeCheck)
+            {
+                return RunMergeOptimizeCheck(opt);
+            }
+            if (opt.WeakHysteresisCheck)
+            {
+                return RunWeakHysteresisCheck(opt);
             }
             Console.WriteLine("测试根目录: " + opt.Root);
             Console.WriteLine("输出目录: " + opt.OutDir);
@@ -454,6 +467,21 @@ namespace DefectCoatEval
                         break;
                     case "--hill-raw-sweep":
                         opt.HillRawSweep = true;
+                        break;
+                    case "--merge-check":
+                        opt.MergeCheck = true;
+                        break;
+                    case "--weak-hysteresis-check":
+                        opt.WeakHysteresisCheck = true;
+                        break;
+                    case "--weak-low":
+                        if (i + 1 < args.Length) opt.WeakLowRatio = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--weak-sweep":
+                        opt.WeakSweep = true;
+                        break;
+                    case "--weak-images":
+                        opt.WeakImages = true;
                         break;
                     case "--sorting-check":
                         opt.SortingCheck = true;

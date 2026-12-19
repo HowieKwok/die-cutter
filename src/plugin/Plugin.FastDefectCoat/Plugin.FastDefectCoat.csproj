@@ -96,6 +96,7 @@
     <Compile Include="Core\Detection\DefectRoiFollowTransformer.cs" />
     <Compile Include="Core\Detection\GrayDefectRefiner.cs" />
     <Compile Include="Core\Detection\GrayHillDefectDetector.cs" />
+    <Compile Include="Core\Detection\HysteresisRegionExtractor.cs" />
     <Compile Include="Core\Detection\GrayHillDetectionParams.cs" />
     <Compile Include="Core\Detection\GrayHillInputPlanner.cs" />
     <Compile Include="Core\Detection\IDefectDetector.cs" />

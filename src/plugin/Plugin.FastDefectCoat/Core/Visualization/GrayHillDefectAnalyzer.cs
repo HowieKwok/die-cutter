@@ -58,13 +58,25 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         }
     }
 
+    /// <summary>合并诊断计数（离线评测使用）。</summary>
+    internal sealed class GrayHillMergeDiagnostics
+    {
+        public int SeedBlocks;
+        public int FinalBlocks;
+        public int MergedPairs;
+        public int NestedVeto;
+        public int OrientationVeto;
+        public int GrayVeto;
+        public int EdgeVeto;
+    }
+
     /// <summary>
     /// 山丘缺陷判定（自适应滞回 + 极性分离 + 局部极值种子分水岭 + 区域相似性合并）：
     /// 低阈值从当前高度场背景分布自动推导（有效非种子格 |h| 中值 + 3×1.4826×MAD）；
-    /// 亮/暗缺陷按符号分开连通，禁止跨极性合并；
-    /// 同一极性的连通域内以高于标准阈值的局部极大平台为种子做分水岭分块，
-    /// 相邻分块仅当形态走向（PCA 主轴 + 各向异性置信度）与灰度（列背景残差均值）相似时才合并，
-    /// 被单个大分块包围的内部小分块（大吞小）保持独立。
+    /// 亮/暗缺陷按符号提取种子；同一绝对高度连通分量内相邻或隔异极性分块的同类分块按相似规则合并，
+    /// 新策略允许直接相邻的暗亮分块合并（贴左右边界区域除外），合并后形成混合簇；
+    /// 相邻分块仍须满足形态走向（PCA 主轴 + 各向异性置信度）相似，同极性时再比较灰度（列背景残差均值）；
+    /// 被单个大分块包围且峰值更高的内部小分块（大吞小）保持独立。
     /// 屏蔽/无效格不参与判定且阻断连通；不再使用固定最小阈值与区间 R。
     /// </summary>
     public static class GrayHillDefectAnalyzer
@@ -73,9 +85,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private const double MinBackgroundFloor = 1e-4;
         private const double BackgroundCapRatio = 0.85;
         // 形态走向合并置信度与阈值：各向异性不足视为方向不可信，不做方向否决
-        private const double OrientationMinAnisotropy = 0.5;
+        private const double OrientationMinAnisotropy = 0.65;
         private const int OrientationMinCells = 3;
-        private const double OrientationMaxAngleRad = Math.PI / 4.0;
+        private const double OrientationMaxAngleRad = Math.PI / 3.0;
         // 灰度相似阈值（工作尺度灰度级，列背景残差均值差），超过才否决合并
         private const double GrayMergeMaxDiff = 8.0;
 
@@ -84,6 +96,19 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
         public static GrayHillDefectResult Detect(GraySurfaceData data, GrayHillDefectOptions options,
             CancellationToken cancellationToken = default(CancellationToken))
+        {
+            return DetectCore(data, options, cancellationToken, null);
+        }
+
+        internal static GrayHillDefectResult Detect(GraySurfaceData data, GrayHillDefectOptions options,
+            CancellationToken cancellationToken, out GrayHillMergeDiagnostics diagnostics)
+        {
+            diagnostics = new GrayHillMergeDiagnostics();
+            return DetectCore(data, options, cancellationToken, diagnostics);
+        }
+
+        private static GrayHillDefectResult DetectCore(GraySurfaceData data, GrayHillDefectOptions options,
+            CancellationToken cancellationToken, GrayHillMergeDiagnostics diagnostics)
         {
             double tstd = NormalizeThreshold(options == null ? 0.5 : options.StandardThreshold, 0.5);
             double fallbackLow = tstd > 0 ? 0.5 * tstd : 0;
@@ -138,7 +163,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             sbyte[] blockPolarity;
             int[] labelsFlat = BuildSeedBlocks(signedH, blocked, gw, gh, low, tstd, cancellationToken,
                 out blockPolarity);
-            MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken);
+            MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics);
             GrayHillDefectResult result = BuildResult(data, flatH, labelsFlat, gw, gh, minAreaPx2, cancellationToken);
             result.AdaptiveLowThreshold = low;
             return result;
@@ -273,17 +298,23 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
         /// <summary>
         /// 区域邻接图相似性合并（原地重映射 labelsFlat）：
-        /// 同极性相邻分块只在走向（双方各向异性足够且夹角 &lt;= 45°）与灰度（列背景残差均值差 &lt;= 阈值）相似时合并；
-        /// 被单个分块完全包围的内部小分块保持独立，不被大缺陷吞并。
+        /// 相邻分块（含同一绝对高度连通分量内的桥接分块）须走向（双方各向异性足够且夹角 &lt;= 60°）兼容；
+        /// 同极性分块再比较灰度（列背景残差均值差 &lt;= 阈值），异极性/混合簇紧挨时允许合并（贴左右边界区域除外）；
+        /// 被单个分块完全包围且峰值更高的内部小分块保持独立，不被大缺陷吞并。
         /// 返回是否存在多分块（maxLabel &gt; 1）。
         /// </summary>
         private static bool MergeSimilarBlocks(GraySurfaceData data, int[] labelsFlat, sbyte[] blockPolarity,
-            int gw, int gh, CancellationToken cancellationToken)
+            int gw, int gh, CancellationToken cancellationToken, GrayHillMergeDiagnostics diagnostics = null)
         {
             int n = gw * gh;
             int maxLabel = 0;
             for (int i = 0; i < n; i++)
                 if (labelsFlat[i] > maxLabel) maxLabel = labelsFlat[i];
+            if (diagnostics != null)
+            {
+                diagnostics.SeedBlocks = maxLabel;
+                diagnostics.FinalBlocks = maxLabel;
+            }
             if (maxLabel <= 1) return false;
             sbyte[] clusterPolarity = new sbyte[maxLabel + 1];
             for (int i = 1; i <= maxLabel && i < blockPolarity.Length; i++)
@@ -303,6 +334,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int[] grayCount = new int[size];
             int[] firstNbr = new int[size];
             bool[] multiNbr = new bool[size];
+            bool[] gridEdgeRegion = new bool[size];
+            double[] blockPeak = new double[size];
+            float[,] rawHeights = data.DetectHeights ?? data.Heights;
             HashSet<long> edgeSet = new HashSet<long>();
 
             for (int r = 0; r < gh; r++)
@@ -314,6 +348,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     int idx = r * gw + c;
                     int b = labelsFlat[idx];
                     if (b <= 0) continue;
+                    if (c == 0 || c == gw - 1) gridEdgeRegion[b] = true;
                     double x = (c + 0.5) * dx;
                     sumX[b] += x;
                     sumY[b] += y;
@@ -321,6 +356,11 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     sumXY[b] += x * y;
                     sumYY[b] += y * y;
                     cellCount[b]++;
+                    if (rawHeights != null)
+                    {
+                        double ah = Math.Abs((double)rawHeights[r, c]);
+                        if (ah > blockPeak[b]) blockPeak[b] = ah;
+                    }
                     if (cellGray != null)
                     {
                         float gv = cellGray[idx];
@@ -348,13 +388,55 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 }
             }
 
-            // 仅与一个大分块相邻且规模不足其一半的分块视为大块内部/伴生小缺陷，不参与相似合并（防大吞小）
+            // 仅与一个大分块相邻、规模不足其一半且自身峰值明显高于大块的分块视为大块内部/伴生小缺陷（防大吞小）；
+            // 大块边缘的低幅值尾块不在此列，按普通分块参与相似合并。
             bool[] nested = new bool[size];
             for (int id = 1; id <= maxLabel; id++)
             {
                 int neighborId = firstNbr[id];
                 if (multiNbr[id] || neighborId <= 0 || neighborId > maxLabel) continue;
-                if (cellCount[id] * 2 <= cellCount[neighborId]) nested[id] = true;
+                if (cellCount[id] * 2 > cellCount[neighborId]) continue;
+                if (blockPeak[id] >= blockPeak[neighborId] * 1.05) nested[id] = true;
+            }
+
+            // 同极性桥接：同一绝对高度连通分量内被异极性分块隔开的同极性分块补边，
+            // 使亮暗交替的条纹可按极性分别合并，同时保持亮暗候选彼此独立。
+            int[] compParent = new int[size];
+            for (int i = 0; i < size; i++) compParent[i] = i;
+            long[] directEdges = new long[edgeSet.Count];
+            edgeSet.CopyTo(directEdges);
+            for (int ei = 0; ei < directEdges.Length; ei++)
+            {
+                int a = (int)(directEdges[ei] >> 32);
+                int b = (int)(directEdges[ei] & 0xFFFFFFFFL);
+                UnionSimple(compParent, a, b);
+            }
+            Dictionary<long, List<int>> samePolGroups = new Dictionary<long, List<int>>();
+            for (int id = 1; id <= maxLabel; id++)
+            {
+                if (cellCount[id] <= 0) continue;
+                int root = FindSimple(compParent, id);
+                long key = ((long)root << 2) | (long)(blockPolarity[id] + 1);
+                List<int> list;
+                if (!samePolGroups.TryGetValue(key, out list))
+                {
+                    list = new List<int>();
+                    samePolGroups[key] = list;
+                }
+                list.Add(id);
+            }
+            foreach (KeyValuePair<long, List<int>> kv in samePolGroups)
+            {
+                List<int> list = kv.Value;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    for (int j = i + 1; j < list.Count; j++)
+                    {
+                        int lo = list[i] < list[j] ? list[i] : list[j];
+                        int hi = list[i] < list[j] ? list[j] : list[i];
+                        edgeSet.Add(((long)lo << 32) | (uint)hi);
+                    }
+                }
             }
             long[] edges = new long[edgeSet.Count];
             edgeSet.CopyTo(edges);
@@ -363,6 +445,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int[] parent = new int[size];
             for (int i = 0; i < size; i++) parent[i] = i;
             bool changed = true;
+            bool countedFirstPass = false;
             while (changed)
             {
                 changed = false;
@@ -374,9 +457,19 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     int ra = FindRoot(parent, a);
                     int rb = FindRoot(parent, b);
                     if (ra == rb) continue;
-                    if (!CanMergeClusters(ra, rb, clusterPolarity, nested, cellCount, grayCount, graySum,
-                            sumX, sumY, sumXX, sumXY, sumYY))
+                    int veto = GetMergeVeto(ra, rb, clusterPolarity, nested, gridEdgeRegion, cellCount, grayCount, graySum,
+                        sumX, sumY, sumXX, sumXY, sumYY);
+                    if (veto != 0)
+                    {
+                        if (diagnostics != null && !countedFirstPass)
+                        {
+                            if (veto == 1) diagnostics.EdgeVeto++;
+                            else if (veto == 2) diagnostics.NestedVeto++;
+                            else if (veto == 3) diagnostics.OrientationVeto++;
+                            else if (veto == 4) diagnostics.GrayVeto++;
+                        }
                         continue;
+                    }
                     // 合并到下标较小者，聚合统计量
                     if (ra > rb)
                     {
@@ -385,7 +478,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                         rb = tmp;
                     }
                     parent[rb] = ra;
+                    if (clusterPolarity[ra] != clusterPolarity[rb]) clusterPolarity[ra] = 0;
                     nested[ra] = nested[ra] || nested[rb];
+                    gridEdgeRegion[ra] = gridEdgeRegion[ra] || gridEdgeRegion[rb];
                     sumX[ra] += sumX[rb];
                     sumY[ra] += sumY[rb];
                     sumXX[ra] += sumXX[rb];
@@ -394,8 +489,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     cellCount[ra] += cellCount[rb];
                     graySum[ra] += graySum[rb];
                     grayCount[ra] += grayCount[rb];
+                    if (diagnostics != null) diagnostics.MergedPairs++;
                     changed = true;
                 }
+                countedFirstPass = true;
             }
 
             int[] rootToNew = new int[size];
@@ -411,7 +508,57 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 int b = labelsFlat[i];
                 if (b > 0) labelsFlat[i] = rootToNew[FindRoot(parent, b)];
             }
+            if (diagnostics != null) diagnostics.FinalBlocks = newCount;
             return newCount > 1;
+        }
+
+        /// <summary>返回合并否决原因：0=允许，1=异极性/混合簇贴左右边界保护，2=内部小缺陷保护，3=走向冲突，4=灰度差异过大。</summary>
+        private static int GetMergeVeto(int ra, int rb, sbyte[] clusterPolarity, bool[] nested, bool[] gridEdgeRegion,
+            int[] cellCount, int[] grayCount, double[] graySum, double[] sumX, double[] sumY,
+            double[] sumXX, double[] sumXY, double[] sumYY)
+        {
+            sbyte pa = clusterPolarity[ra];
+            sbyte pb = clusterPolarity[rb];
+            bool samePolarity = pa != 0 && pb != 0 && pa == pb;
+            // 异极性或混合簇合并时，贴左右边界的区域继续交给 Refiner 边缘/折边阴影过滤，不参与合并
+            if (!samePolarity && (gridEdgeRegion[ra] || gridEdgeRegion[rb])) return 1;
+            // 被单块包围的内部小分块不参与合并（大吞小保护）
+            if (nested[ra] || nested[rb]) return 2;
+            double angleA, anisoA, angleB, anisoB;
+            ComputeOrientation(sumX[ra], sumY[ra], sumXX[ra], sumXY[ra], sumYY[ra], cellCount[ra],
+                out angleA, out anisoA);
+            ComputeOrientation(sumX[rb], sumY[rb], sumXX[rb], sumXY[rb], sumYY[rb], cellCount[rb],
+                out angleB, out anisoB);
+            if (anisoA >= OrientationMinAnisotropy && anisoB >= OrientationMinAnisotropy)
+            {
+                double diff = Math.Abs(angleA - angleB);
+                if (diff > Math.PI * 0.5) diff = Math.PI - diff;
+                if (diff > OrientationMaxAngleRad) return 3;
+            }
+            if (samePolarity && grayCount[ra] > 0 && grayCount[rb] > 0)
+            {
+                double ga = graySum[ra] / grayCount[ra];
+                double gb = graySum[rb] / grayCount[rb];
+                if (Math.Abs(ga - gb) > GrayMergeMaxDiff) return 4;
+            }
+            return 0;
+        }
+
+        private static int FindSimple(int[] parent, int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
+        private static void UnionSimple(int[] parent, int a, int b)
+        {
+            int ra = FindSimple(parent, a);
+            int rb = FindSimple(parent, b);
+            if (ra != rb) parent[rb] = ra;
         }
 
         private static int FindRoot(int[] parent, int x)
@@ -425,34 +572,6 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 x = next;
             }
             return root;
-        }
-
-        private static bool CanMergeClusters(int ra, int rb, sbyte[] clusterPolarity, bool[] nested, int[] cellCount,
-            int[] grayCount, double[] graySum, double[] sumX, double[] sumY,
-            double[] sumXX, double[] sumXY, double[] sumYY)
-        {
-            // 不同极性（亮/暗）禁止合并
-            if (clusterPolarity[ra] != clusterPolarity[rb]) return false;
-            // 被单块包围的内部小分块不参与合并（大吞小保护）
-            if (nested[ra] || nested[rb]) return false;
-            double angleA, anisoA, angleB, anisoB;
-            ComputeOrientation(sumX[ra], sumY[ra], sumXX[ra], sumXY[ra], sumYY[ra], cellCount[ra],
-                out angleA, out anisoA);
-            ComputeOrientation(sumX[rb], sumY[rb], sumXX[rb], sumXY[rb], sumYY[rb], cellCount[rb],
-                out angleB, out anisoB);
-            if (anisoA >= OrientationMinAnisotropy && anisoB >= OrientationMinAnisotropy)
-            {
-                double diff = Math.Abs(angleA - angleB);
-                if (diff > Math.PI * 0.5) diff = Math.PI - diff;
-                if (diff > OrientationMaxAngleRad) return false;
-            }
-            if (grayCount[ra] > 0 && grayCount[rb] > 0)
-            {
-                double ga = graySum[ra] / grayCount[ra];
-                double gb = graySum[rb] / grayCount[rb];
-                if (Math.Abs(ga - gb) > GrayMergeMaxDiff) return false;
-            }
-            return true;
         }
 
         /// <summary>由源像素坐标二阶矩计算形态主轴方向（相对水平轴，无向）与各向异性置信度。</summary>

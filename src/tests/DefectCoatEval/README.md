@@ -25,6 +25,8 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 # --compare             离线三组判定算法对比（baseline / auto_hyst / max_tree）
 # --compare-images      对比模式下额外输出三组算法的标注结果图到 compare_images/
 # --adaptive-check      自适应原型边界自检（空图/平场/单峰/屏蔽阻断/NaN/平顶/负极性）
+# --merge-check         候选拼接/合并统计（分块合并否决、候选来源、GT 命中与逐图明细）
+# --weak-hysteresis-check 迁移后弱斑滞回/山丘紧挨暗亮合并自检与全量回归（--weak-low 低阈值倍率上限，--weak-sweep 多档扫描，--weak-images 导出标注图）
 # --sorting-check       人工分拣归档服务自检（误判/漏判目录、文件名保留、覆盖、同路径与错误提示）
 ```
 

@@ -43,7 +43,12 @@
     <Compile Include="Program.cs" />
     <Compile Include="AdaptiveHillAnalyzer.cs" />
     <Compile Include="MergeIsolationCheck.cs" />
+    <Compile Include="MergeOptimizeCheck.cs" />
+    <Compile Include="Prototype\WeakHysteresisCheck.cs" />
     <Compile Include="OfflineEdgeOptimizer.cs" />
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\HysteresisRegionExtractor.cs">
+      <Link>Algo\HysteresisRegionExtractor.cs</Link>
+    </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayHillDetectionParams.cs">
       <Link>Algo\GrayHillDetectionParams.cs</Link>
     </Compile>

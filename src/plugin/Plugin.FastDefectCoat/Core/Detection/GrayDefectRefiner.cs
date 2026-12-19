@@ -21,6 +21,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double FlatRoiDynamicRangeThreshold { get; set; } = 6.0;
         /// <summary>暗区 ROI 判定：ROI 工作灰度主体亮度（P75）低于该值视为没有有效灰度带（如纯黑 ROI），不输出候选；0 表示关闭。</summary>
         public double DarkRoiBrightnessThreshold { get; set; } = 15.0;
+        /// <summary>弱斑滞回低阈值相对峰值阈值上限（0.1~0.95，默认 0.5），用于弱斑响应场高阈值种子/低阈值生长。</summary>
+        public double WeakHysteresisLowRatio { get; set; } = 0.5;
         /// <summary>溢出黑区告警：ROI 贴边暗条带宽度占对应 ROI 边长超过该比例时，补充输出暗缺陷提示 ROI 超出灰度带；0 表示关闭。</summary>
         public double OverflowDarkMinRatio { get; set; } = 0.013;
         /// <summary>溢出黑区告警：低于 ROI 主体亮度（P75）该灰度级数的像素视为暗区像素。</summary>
@@ -182,6 +184,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             double weakPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
                 options == null ? GrayHillDetectionParams.DefaultWeakSpotPeakThreshold : options.WeakSpotPeakThreshold,
                 GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
+            double weakLowRatio = options == null ? 0.5 : options.WeakHysteresisLowRatio;
             double hillStandardThreshold = GrayHillDetectionParams.NormalizeThreshold(
                 options == null ? GrayHillDetectionParams.ObviousnessReferenceThreshold : options.HillStandardThreshold,
                 GrayHillDetectionParams.ObviousnessReferenceThreshold);
@@ -287,7 +290,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             {
                 double weakResponseThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeakThreshold, b);
                 AddBlobRegions(result, work, workValid, workW, workH, colProfile, srcW, srcH,
-                    originRow, originCol, b, weakResponseThreshold, scratch);
+                    originRow, originCol, b, weakResponseThreshold, weakLowRatio, scratch);
             }
             FilterByAbsoluteAmplitude(result, work, workValid, workW, workH, srcW, srcH, originRow, originCol, options, scratch);
             return result;
@@ -953,7 +956,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         private static void AddBlobRegions(List<GrayRefinedDefectRegion> kept, float[] work, bool[] workValid,
             int workW, int workH, float[] colProfile, int srcW, int srcH, int originRow, int originCol,
-            double b, double peakThreshold, Scratch scratch)
+            double b, double peakThreshold, double weakLowRatio, Scratch scratch)
         {
             int n = workW * workH;
             float[] residual = scratch.Residual;
@@ -1052,127 +1055,198 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 });
             }
 
-            double componentThreshold = peakThreshold * (BlobComponentThreshold / BlobPeakThreshold);
             int xMin = Math.Min(BlobInteriorLeft, workW);
             int xMax = Math.Max(xMin, workW - BlobInteriorRight);
             int yMin = Math.Min(BlobInteriorTop, workH);
             int yMax = Math.Max(yMin, workH - BlobInteriorBottom);
-            bool[] visited = scratch.Visited;
-            Array.Clear(visited, 0, n);
-            int[] queue = scratch.Queue;
-            List<GrayRefinedDefectRegion> addedBlobs = new List<GrayRefinedDefectRegion>();
-
-            for (int sy = yMin; sy < yMax; sy++)
+            double lowRatio = weakLowRatio;
+            if (double.IsNaN(lowRatio) || double.IsInfinity(lowRatio)) lowRatio = 0.5;
+            if (lowRatio < 0.1) lowRatio = 0.1;
+            if (lowRatio > 0.95) lowRatio = 0.95;
+            double lowThreshold = HysteresisRegionExtractor.EstimateLowThreshold(
+                resp, workValid, workW, workH, xMin, xMax, yMin, yMax, peakThreshold, lowRatio);
+            HysteresisExtractResult extracted = HysteresisRegionExtractor.Extract(
+                resp, peakSign, workValid, workW, workH, xMin, xMax, yMin, yMax,
+                peakThreshold, lowThreshold, true);
+            List<HysteresisRegion> raws = extracted.Regions;
+            int regionTotal = raws.Count;
+            bool[] accepted = new bool[regionTotal];
+            for (int i = 0; i < regionTotal; i++)
             {
-                int rowOff = sy * workW;
-                for (int sx = xMin; sx < xMax; sx++)
+                HysteresisRegion raw = raws[i];
+                int bw = raw.MaxX - raw.MinX + 1;
+                int bh = raw.MaxY - raw.MinY + 1;
+                int longDim = Math.Max(bw, bh);
+                int shortDim = Math.Min(bw, bh);
+                if (raw.Area < 8 || longDim < 4) continue;
+                if (longDim > 10 * Math.Max(1, shortDim)) continue;
+                if (raw.Peak < peakThreshold) continue;
+                int peakIdx = raw.PeakY * workW + raw.PeakX;
+                int sc = peakScale[peakIdx];
+                if (sc < 0 || sc >= BlobScales.Length) sc = 0;
+                double sig = BlobScales[sc];
+                bool shapeOk = false;
+                if (longDim >= BlobBandMinLong && shortDim >= BlobBandMinShort
+                    && longDim <= BlobBandMaxAspect * Math.Max(1, shortDim))
+                    shapeOk = true;
+                else if (shortDim >= BlobMinWidth && longDim <= BlobMaxCompactDim
+                    && longDim <= BlobMaxAspect * Math.Max(1, shortDim)
+                    && raw.Area >= BlobMinAreaRatio * sig * sig)
+                    shapeOk = true;
+                if (!shapeOk) continue;
+                accepted[i] = true;
+            }
+
+            // 紧挨暗亮成对合并：仅标签掩膜直接 8 邻接的异极性区域成对合并，不跨第三个区域
+            int[] parent = new int[regionTotal];
+            for (int i = 0; i < regionTotal; i++) parent[i] = i;
+            bool[] mixed = new bool[regionTotal];
+            int[] mArea = new int[regionTotal];
+            int[] mMinX = new int[regionTotal];
+            int[] mMaxX = new int[regionTotal];
+            int[] mMinY = new int[regionTotal];
+            int[] mMaxY = new int[regionTotal];
+            float[] mPeak = new float[regionTotal];
+            int[] mPeakX = new int[regionTotal];
+            int[] mPeakY = new int[regionTotal];
+            sbyte[] mSign = new sbyte[regionTotal];
+            for (int i = 0; i < regionTotal; i++)
+            {
+                if (!accepted[i]) continue;
+                HysteresisRegion raw = raws[i];
+                mArea[i] = raw.Area;
+                mMinX[i] = raw.MinX;
+                mMaxX[i] = raw.MaxX;
+                mMinY[i] = raw.MinY;
+                mMaxY[i] = raw.MaxY;
+                mPeak[i] = raw.Peak;
+                mPeakX[i] = raw.PeakX;
+                mPeakY[i] = raw.PeakY;
+                mSign[i] = raw.PeakSign;
+            }
+            HashSet<long> adjacentPairs = new HashSet<long>();
+            int[] labels = extracted.Labels;
+            if (labels != null)
+            {
+                int[] nbrDr = { -1, -1, -1, 0, 0, 1, 1, 1 };
+                int[] nbrDc = { -1, 0, 1, -1, 1, -1, 0, 1 };
+                for (int y = yMin; y < yMax; y++)
                 {
-                    int startIdx = rowOff + sx;
-                    if (visited[startIdx] || resp[startIdx] < componentThreshold) continue;
-                    int head = 0, tail = 0;
-                    queue[tail++] = startIdx;
-                    visited[startIdx] = true;
-                    int area = 0, minX = sx, maxX = sx, minY = sy, maxY = sy;
-                    float peak = 0f;
-                    int peakIdx = startIdx;
-                    while (head < tail)
+                    int off = y * workW;
+                    for (int x = xMin; x < xMax; x++)
                     {
-                        int cur = queue[head++];
-                        int cy = cur / workW;
-                        int cx = cur - cy * workW;
-                        area++;
-                        if (cx < minX) minX = cx;
-                        if (cx > maxX) maxX = cx;
-                        if (cy < minY) minY = cy;
-                        if (cy > maxY) maxY = cy;
-                        if (resp[cur] > peak)
+                        int a = labels[off + x];
+                        if (a < 0 || a >= regionTotal || !accepted[a]) continue;
+                        for (int k = 0; k < 8; k++)
                         {
-                            peak = resp[cur];
-                            peakIdx = cur;
-                        }
-                        for (int dy = -1; dy <= 1; dy++)
-                        {
-                            int ny = cy + dy;
-                            if (ny < yMin || ny >= yMax) continue;
-                            int nRow = ny * workW;
-                            for (int dx = -1; dx <= 1; dx++)
-                            {
-                                if (dx == 0 && dy == 0) continue;
-                                int nx = cx + dx;
-                                if (nx < xMin || nx >= xMax) continue;
-                                int nIdx = nRow + nx;
-                                if (visited[nIdx] || resp[nIdx] < componentThreshold) continue;
-                                visited[nIdx] = true;
-                                queue[tail++] = nIdx;
-                            }
+                            int ny = y + nbrDr[k];
+                            int nx = x + nbrDc[k];
+                            if (ny < yMin || ny >= yMax || nx < xMin || nx >= xMax) continue;
+                            int nb = labels[ny * workW + nx];
+                            if (nb < 0 || nb >= regionTotal || nb == a || !accepted[nb]) continue;
+                            if (raws[a].PeakSign == raws[nb].PeakSign) continue;
+                            int lo = a < nb ? a : nb;
+                            int hi = a < nb ? nb : a;
+                            adjacentPairs.Add(((long)lo << 32) | (uint)hi);
                         }
                     }
+                }
+            }
+            long[] edges = new long[adjacentPairs.Count];
+            adjacentPairs.CopyTo(edges);
+            Array.Sort(edges);
+            for (int ei = 0; ei < edges.Length; ei++)
+            {
+                int ea = (int)(edges[ei] >> 32);
+                int eb = (int)(edges[ei] & 0xFFFFFFFFL);
+                int ra = FindWeakRoot(parent, ea);
+                int rb = FindWeakRoot(parent, eb);
+                if (ra == rb || mixed[ra] || mixed[rb]) continue;
+                if (mSign[ra] == mSign[rb]) continue;
+                if (ra > rb)
+                {
+                    int tmp = ra;
+                    ra = rb;
+                    rb = tmp;
+                }
+                parent[rb] = ra;
+                mixed[ra] = true;
+                mArea[ra] += mArea[rb];
+                if (mMinX[rb] < mMinX[ra]) mMinX[ra] = mMinX[rb];
+                if (mMaxX[rb] > mMaxX[ra]) mMaxX[ra] = mMaxX[rb];
+                if (mMinY[rb] < mMinY[ra]) mMinY[ra] = mMinY[rb];
+                if (mMaxY[rb] > mMaxY[ra]) mMaxY[ra] = mMaxY[rb];
+                if (mPeak[rb] > mPeak[ra])
+                {
+                    mPeak[ra] = mPeak[rb];
+                    mPeakX[ra] = mPeakX[rb];
+                    mPeakY[ra] = mPeakY[rb];
+                    mSign[ra] = mSign[rb];
+                }
+            }
 
-                    int bw = maxX - minX + 1;
-                    int bh = maxY - minY + 1;
-                    int longDim = Math.Max(bw, bh);
-                    int shortDim = Math.Min(bw, bh);
-                    if (area < 8 || longDim < 4) continue;
-                    if (longDim > 10 * Math.Max(1, shortDim)) continue;
-                    if (peak < peakThreshold) continue;
-
-                    int sc = peakScale[peakIdx];
-                    double sig = BlobScales[sc];
-                    bool accepted = false;
-                    if (longDim >= BlobBandMinLong && shortDim >= BlobBandMinShort
-                        && longDim <= BlobBandMaxAspect * Math.Max(1, shortDim))
-                        accepted = true;
-                    else if (shortDim >= BlobMinWidth && longDim <= BlobMaxCompactDim
-                        && longDim <= BlobMaxAspect * Math.Max(1, shortDim)
-                        && area >= BlobMinAreaRatio * sig * sig)
-                        accepted = true;
-                    if (!accepted) continue;
-
-                    int sc1 = originCol + (int)((long)minX * srcW / workW);
-                    int sc2 = originCol + (int)((long)(maxX + 1) * srcW / workW) - 1;
-                    int sr1 = originRow + (int)((long)minY * srcH / workH);
-                    int sr2 = originRow + (int)((long)(maxY + 1) * srcH / workH) - 1;
-                    if (sc2 >= originCol + srcW) sc2 = originCol + srcW - 1;
-                    if (sr2 >= originRow + srcH) sr2 = originRow + srcH - 1;
-                    if (sc2 < sc1) sc2 = sc1;
-                    if (sr2 < sr1) sr2 = sr1;
-
-                    int peakX = peakIdx % workW;
-                    int peakY = peakIdx / workW;
-                    int peakCol = originCol + Math.Min(srcW - 1, (int)((peakX + 0.5) * srcW / workW));
-                    int peakRow = originRow + Math.Min(srcH - 1, (int)((peakY + 0.5) * srcH / workH));
-                    double peakH = Math.Min(1.0, peak / (1.5 * b));
-                    double signed = peakSign[peakIdx] >= 0 ? peakH : -peakH;
-                    GrayRefinedDefectRegion nr = new GrayRefinedDefectRegion
-                    {
-                        HillLabel = 0,
-                        Source = GrayRefinedRegionSource.WeakBlob,
-                        HillCells = area,
-                        Row1 = sr1,
-                        Row2 = sr2,
-                        Col1 = sc1,
-                        Col2 = sc2,
-                        PeakRow = peakRow,
-                        PeakCol = peakCol,
-                        PeakHeight = peakH,
-                        SignedPeak = signed,
-                        IsLight = signed >= 0,
-                        Score = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(peak, b)
-                    };
-
-                    if (!OverlapsSameDefect(kept, nr, work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol)
-                        && !OverlapsSameDefect(addedBlobs, nr, work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol))
-                    {
-                        addedBlobs.Add(nr);
-                        kept.Add(nr);
-                    }
+            List<GrayRefinedDefectRegion> addedBlobs = new List<GrayRefinedDefectRegion>();
+            for (int i = 0; i < regionTotal; i++)
+            {
+                if (!accepted[i] || FindWeakRoot(parent, i) != i) continue;
+                int minX = mMinX[i], maxX = mMaxX[i], minY = mMinY[i], maxY = mMaxY[i];
+                float peak = mPeak[i];
+                int peakX = mPeakX[i], peakY = mPeakY[i];
+                int area = mArea[i];
+                sbyte peakSignValue = mSign[i];
+                int sc1 = originCol + (int)((long)minX * srcW / workW);
+                int sc2 = originCol + (int)((long)(maxX + 1) * srcW / workW) - 1;
+                int sr1 = originRow + (int)((long)minY * srcH / workH);
+                int sr2 = originRow + (int)((long)(maxY + 1) * srcH / workH) - 1;
+                if (sc2 >= originCol + srcW) sc2 = originCol + srcW - 1;
+                if (sr2 >= originRow + srcH) sr2 = originRow + srcH - 1;
+                if (sc2 < sc1) sc2 = sc1;
+                if (sr2 < sr1) sr2 = sr1;
+                int peakCol = originCol + Math.Min(srcW - 1, (int)((peakX + 0.5) * srcW / workW));
+                int peakRow = originRow + Math.Min(srcH - 1, (int)((peakY + 0.5) * srcH / workH));
+                double peakH = Math.Min(1.0, peak / (1.5 * b));
+                double signed = peakSignValue >= 0 ? peakH : -peakH;
+                GrayRefinedDefectRegion nr = new GrayRefinedDefectRegion
+                {
+                    HillLabel = 0,
+                    Source = GrayRefinedRegionSource.WeakBlob,
+                    HillCells = area,
+                    Row1 = sr1,
+                    Row2 = sr2,
+                    Col1 = sc1,
+                    Col2 = sc2,
+                    PeakRow = peakRow,
+                    PeakCol = peakCol,
+                    PeakHeight = peakH,
+                    SignedPeak = signed,
+                    IsLight = signed >= 0,
+                    Score = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(peak, b)
+                };
+                if (!OverlapsSameDefect(kept, nr, work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol)
+                    && !OverlapsSameDefect(addedBlobs, nr, work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol))
+                {
+                    addedBlobs.Add(nr);
+                    kept.Add(nr);
                 }
             }
         }
 
+        private static int FindWeakRoot(int[] parent, int x)
+        {
+            int root = x;
+            while (parent[root] != root) root = parent[root];
+            while (parent[x] != x)
+            {
+                int next = parent[x];
+                parent[x] = root;
+                x = next;
+            }
+            return root;
+        }
+
         /// <summary>
-        /// 补充候选与已有区域重叠时，仅当极性一致、形态走向不冲突且灰度相似才视为同一缺陷丢弃；
-        /// 不同性质或大块内部的小候选保留为独立候选，避免大缺陷吞并小缺陷。
+        /// 补充候选与已有区域重叠时，遍历全部重叠区域：仅当存在极性一致、形态走向不冲突且灰度相似的重叠区域
+        /// 才视为同一缺陷丢弃；不同性质或大块内部的小候选保留为独立候选，避免大缺陷吞并小缺陷。
         /// </summary>
         private static bool OverlapsSameDefect(List<GrayRefinedDefectRegion> regions, GrayRefinedDefectRegion nr,
             float[] work, bool[] workValid, int workW, int workH, float[] colProfile,
@@ -1188,12 +1262,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 if (ix2 < ix1 || iy2 < iy1) continue;
                 long inter = (long)(ix2 - ix1 + 1) * (iy2 - iy1 + 1);
                 if (inter * 2 < nrArea) continue;
-                if (r.IsLight != nr.IsLight) return false;
-                if (OrientationConflict(r, nr)) return false;
+                if (r.IsLight != nr.IsLight) continue;
+                if (OrientationConflict(r, nr)) continue;
                 double grayR = BboxMeanResidual(r, work, workValid, colProfile, workW, workH, srcW, srcH, originRow, originCol);
                 double grayN = BboxMeanResidual(nr, work, workValid, colProfile, workW, workH, srcW, srcH, originRow, originCol);
                 if (!double.IsNaN(grayR) && !double.IsNaN(grayN) && Math.Abs(grayR - grayN) > GrayOverlapMaxDiff)
-                    return false;
+                    continue;
                 return true;
             }
             return false;
