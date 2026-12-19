@@ -1,10 +1,12 @@
-﻿using DefectRuleClassifier.Core.Classifiers;
 using DefectRuleClassifier.Core.Models;
 using Frame_Core;
 using Frame_Core.pluginParams;
+using FrameCommunity.公共类;
 using HalconDotNet;
 using Plugin.FastDefectCoat.Core.Detection;
 using Plugin.FastDefectCoat.Core.Pipeline;
+using Plugin.FastDefectCoat.Core.Rules;
+using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Services;
 using System;
 using System.Collections.Generic;
@@ -12,6 +14,7 @@ using System.ComponentModel;
 using System.ComponentModel.Composition;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Xml.Serialization;
 
 namespace Plugin.FastDefectCoat.Models
@@ -27,20 +30,24 @@ namespace Plugin.FastDefectCoat.Models
     [Serializable]
     public sealed class FastDefectCoatObj : IPlugin
     {
-        /// <summary>特征值分类器。按 FeatureRuleClassifierConfig.NgTypes 做规则匹配与二次筛选。</summary>
-        private readonly SpecRuleClassifier featureRuleClassifier = new SpecRuleClassifier();
+        /// <summary>Fast 规则分类器。按 FastRuleConfig.NgTypes 做规则匹配与二次筛选。</summary>
+        private readonly FastRuleClassifier featureRuleClassifier = new FastRuleClassifier();
 
         /// <summary>检测和分类调度主流程对象。</summary>
         private readonly DefectDetectPipeline pipeline;
 
-        /// <summary>特征值分类独立参数。主参数只保存 RuleConfigPath。</summary>
-        private FeatureRuleClassifierConfig featureRuleConfig = new FeatureRuleClassifierConfig();
+        /// <summary>Fast 分类规则独立参数。主参数只保存 RuleConfigPath。</summary>
+        private FastRuleConfig fastRuleConfig = new FastRuleConfig();
 
         /// <summary>运行期实际加载的分类规则路径；配置路径失效时为默认路径，但不回写 Params。</summary>
         private string runtimeRuleConfigPath = "";
 
         /// <summary>InitObj 是否已执行成功。</summary>
         private bool initialized;
+
+        /// <summary>进程内一次性预热是否已完成，避免重复创建窗口时再次耗时。</summary>
+        private static bool warmupCompleted;
+        private static readonly object WarmupSync = new object();
 
         public FastDefectCoatObj()
         {
@@ -65,8 +72,8 @@ namespace Plugin.FastDefectCoat.Models
         /// <summary>最近一次完整运行结果。再次运行或释放时会 Dispose。</summary>
         public DefectDetectRunResult LastRunResult { get; private set; }
 
-        /// <summary>当前已加载的特征规则参数。</summary>
-        public FeatureRuleClassifierConfig FeatureRuleConfig => featureRuleConfig;
+        /// <summary>当前已加载的 Fast 特征分类规则参数。</summary>
+        public FastRuleConfig FastRuleConfig => fastRuleConfig;
 
         /// <summary>最近一次初始化说明，用于界面状态栏或宿主日志。</summary>
         public string InitMessage { get; private set; } = "";
@@ -79,26 +86,142 @@ namespace Plugin.FastDefectCoat.Models
                 EnsureTypedParams();
                 EnsureDefaultConfigPaths();
                 string rulePath = string.IsNullOrWhiteSpace(runtimeRuleConfigPath) ? Params.RuleConfigPath : runtimeRuleConfigPath;
-                FeatureRuleClassifierConfig loaded = FeatureRuleClassifierConfig.LoadOrDefault(rulePath);
-                CopyFeatureRuleConfig(loaded, featureRuleConfig);
-                featureRuleConfig.ConfigPath = rulePath;
-                // 本插件只使用特征规则分类，不携带模型/AI 配置路径。
-                featureRuleConfig.ModelClassifierConfigPath = null;
-                featureRuleConfig.AiClassifierConfigPath = null;
+                FastRuleConfig loaded = FastRuleConfig.LoadOrDefault(rulePath);
+                CopyFastRuleConfig(loaded, fastRuleConfig);
+                fastRuleConfig.ConfigPath = rulePath;
                 initialized = true;
                 string ruleNote = string.IsNullOrWhiteSpace(rulePath) ? "默认内置" : rulePath;
                 if (!string.IsNullOrWhiteSpace(Params.RuleConfigPath) &&
                     !string.Equals(Params.RuleConfigPath, rulePath, StringComparison.OrdinalIgnoreCase))
                     ruleNote += "（原路径失效，已回退默认）";
-                InitMessage = "特征值分类参数=" + ruleNote;
-                return featureRuleConfig != null;
+                InitMessage = "Fast分类规则参数=" + ruleNote;
+                return fastRuleConfig != null;
             }
             catch (Exception ex)
             {
                 initialized = false;
-                featureRuleConfig = new FeatureRuleClassifierConfig();
+                fastRuleConfig = new FastRuleConfig();
                 InitMessage = "InitObj初始化失败，已回退默认分类参数：" + ex.Message;
                 return false;
+            }
+        }
+
+
+        /// <summary>最近一次预热合成图产生的候选数，用于确认预热走到了候选构造与分类路径。</summary>
+        public int WarmupCandidateCount { get; private set; }
+
+        /// <summary>
+        /// 进程内一次性检测预热：用合成缺陷图（灰度 + RGB）跑通检测、候选构造与分类路径，
+        /// 把 JIT、原生线程池/内存缓冲和 HALCON 算子首次开销提前到页面打开阶段。
+        /// 单张检测在 UI 线程执行，预热必须在同一线程调用，否则 [ThreadStatic]/thread_local 缓冲覆盖不到。
+        /// </summary>
+        public long Warmup()
+        {
+            lock (WarmupSync)
+            {
+                if (warmupCompleted) return 0;
+                warmupCompleted = true;
+            }
+            Stopwatch watch = Stopwatch.StartNew();
+            HObject grayImage = null;
+            HObject rgbImage = null;
+            try
+            {
+                const int size = GrayAnomalyEnhancer.WorkMaxSide;
+                byte[] pixels = new byte[size * size];
+                for (int i = 0; i < pixels.Length; i++) pixels[i] = 128;
+                // 两个约 11% 面积的大块，保证 P5/P95 落在块内不被平坦/暗区保护清空，且三维检测能产出候选覆盖 AppendCandidates 与分类路径
+                for (int r = 80; r < 200; r++)
+                    for (int c = 40; c < 180; c++) pixels[r * size + c] = 240;
+                for (int r = 190; r < 310; r++)
+                    for (int c = 200; c < 340; c++) pixels[r * size + c] = 20;
+                GCHandle handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                try
+                {
+                    IntPtr pointer = handle.AddrOfPinnedObject();
+                    HOperatorSet.GenImage1(out grayImage, "byte", size, size, pointer);
+                    HOperatorSet.GenImage3(out rgbImage, "byte", size, size, pointer, pointer, pointer);
+                }
+                finally
+                {
+                    handle.Free();
+                }
+                FastRuleConfig warmConfig = BuildWarmupConfig();
+                WarmupDetect(grayImage, warmConfig);
+                WarmupDetect(rgbImage, warmConfig);
+            }
+            catch
+            {
+                // 预热失败不能影响正常检测流程
+            }
+            finally
+            {
+                grayImage?.Dispose();
+                rgbImage?.Dispose();
+            }
+            watch.Stop();
+            return watch.ElapsedMilliseconds;
+        }
+
+        /// <summary>预热专用规则配置：沿用真实规则（只读），关闭数量限制；无规则时覆盖部分新特征提取路径。</summary>
+        private FastRuleConfig BuildWarmupConfig()
+        {
+            FastRuleConfig config = new FastRuleConfig
+            {
+                EnableCandidateCountLimit = false,
+                EnableMaxEnterClassifyLimit = false
+            };
+            if (fastRuleConfig != null && fastRuleConfig.NgTypes != null && fastRuleConfig.NgTypes.Count > 0)
+            {
+                foreach (FastNgTypeRule rule in fastRuleConfig.NgTypes)
+                    if (rule != null) config.NgTypes.Add(rule);
+                return config;
+            }
+            string[] keys =
+            {
+                FastFeatureCatalog.PeakHeight,
+                FastFeatureCatalog.SignedPeak,
+                FastFeatureCatalog.GrayContrast,
+                FastFeatureCatalog.Convexity,
+                FastFeatureCatalog.Lengthness
+            };
+            foreach (string key in keys)
+            {
+                FastNgTypeRule rule = new FastNgTypeRule { Name = "预热" };
+                rule.Features.Add(new FastFeatureRule { FeatureKey = key, MinValue = double.MinValue, MaxValue = double.MaxValue });
+                config.NgTypes.Add(rule);
+            }
+            return config;
+        }
+
+        private void WarmupDetect(HObject image, FastRuleConfig warmConfig)
+        {
+            if (image == null || !image.IsInitialized()) return;
+            ParamsFastDefectCoat warmParams = new ParamsFastDefectCoat
+            {
+                ho_Image = image,
+                DetectMode = DetectRangeMode.Global,
+                EnableLocalRoi = false,
+                EnableMaskRoi = false,
+                EnablePositionFollow = false,
+                PixelToMmH = 1,
+                PixelToMmV = 1,
+                HillGridSize = GraySurfaceNormalizer.DefaultMaxGridSize,
+                HillStandardThreshold = 0.2,
+                WeakSpotPeakThreshold = 0.1,
+                RoiBrightnessGray = GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
+                EnableFeatureRuleClassify = true
+            };
+            DefectDetectRunResult result = null;
+            try
+            {
+                result = pipeline.Run(warmParams, warmConfig);
+                if (result != null && result.DetectResult != null)
+                    WarmupCandidateCount = result.DetectResult.CandidateCount;
+            }
+            finally
+            {
+                result?.Dispose();
             }
         }
 
@@ -115,7 +238,7 @@ namespace Plugin.FastDefectCoat.Models
                 Params.ReleaseOutputHObjects();
                 LastRunResult?.Dispose();
                 LastRunResult = null;
-                LastRunResult = pipeline.Run(Params, featureRuleConfig);
+                LastRunResult = pipeline.Run(Params, fastRuleConfig);
                 ApplyOutputsToParams(LastRunResult);
 
                 bool success = LastRunResult.DetectResult.Success;
@@ -177,7 +300,7 @@ namespace Plugin.FastDefectCoat.Models
         {
             if (LastRunResult == null || LastRunResult.DetectResult == null)
                 return new List<NgDefectResult>();
-            return pipeline.Classify(Params, LastRunResult.DetectResult, featureRuleConfig, LastRunResult.DetectResult.PreprocessImage);
+            return pipeline.Classify(Params, LastRunResult.DetectResult, fastRuleConfig, LastRunResult.DetectResult.PreprocessImage);
         }
 
         /// <summary>保存主检测参数，默认保存到 Config/Plugin.FastDefectCoat。</summary>
@@ -204,7 +327,7 @@ namespace Plugin.FastDefectCoat.Models
             }
             // 运行期可回退默认规则，但不改写用户指定的 Params.RuleConfigPath，避免把尚未创建的新路径静默改回默认。
             runtimeRuleConfigPath = DefaultConfigPathService.EnsureRuntimeFeatureRulePath(configuredPath);
-            featureRuleConfig.ConfigPath = runtimeRuleConfigPath;
+            fastRuleConfig.ConfigPath = runtimeRuleConfigPath;
         }
 
         /// <summary>释放运行态输出资源，不释放 PluginParams.ho_Image。</summary>
@@ -324,28 +447,10 @@ namespace Plugin.FastDefectCoat.Models
             }
         }
 
-        /// <summary>拷贝特征规则配置到目标对象，不替换 target 引用。</summary>
-        private static void CopyFeatureRuleConfig(FeatureRuleClassifierConfig source, FeatureRuleClassifierConfig target)
+        /// <summary>拷贝 Fast 规则配置到目标对象，不替换 target 引用。</summary>
+        private static void CopyFastRuleConfig(FastRuleConfig source, FastRuleConfig target)
         {
-            if (source == null || target == null) return;
-            target.ConfigPath = source.ConfigPath;
-            target.EnableCandidateCountLimit = source.EnableCandidateCountLimit;
-            target.MaxCandidateCount = source.MaxCandidateCount;
-            target.EnableMaxEnterClassifyLimit = source.EnableMaxEnterClassifyLimit;
-            target.MaxEnterClassifyCount = source.MaxEnterClassifyCount;
-            target.OverflowClassName = source.OverflowClassName;
-
-            target.JudgeConditionTemplates.Clear();
-            if (source.JudgeConditionTemplates != null)
-                foreach (JudgeConditionTemplate item in source.JudgeConditionTemplates) target.JudgeConditionTemplates.Add(item);
-
-            target.NgTypes.Clear();
-            if (source.NgTypes != null)
-                foreach (NgTypeRule item in source.NgTypes) target.NgTypes.Add(item);
-
-            target.DarkNgTypes.Clear();
-            if (source.DarkNgTypes != null)
-                foreach (NgTypeRule item in source.DarkNgTypes) target.DarkNgTypes.Add(item);
+            FastRuleConfig.CopyTo(source, target);
         }
 
         /// <summary>将 Pipeline 输出复制回 ParamsFastDefectCoat。</summary>
@@ -366,7 +471,6 @@ namespace Plugin.FastDefectCoat.Models
                 foreach (NgDefectResult item in runResult.Results)
                     Params.NgResults.Add(CloneResult(item));
             }
-
             BuildClassifiedDisplayRegions(Params.NgResults);
         }
 

@@ -131,6 +131,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public int Height { get; set; }
         /// <summary>工作分辨率有效像素掩膜（false=屏蔽或无效），供网格聚合标记屏蔽块。</summary>
         public bool[] OutputValid { get; set; }
+        /// <summary>工作尺度块均值灰度（行优先，供后处理复用，避免重复降采样）。</summary>
+        public float[] WorkGray { get; set; }
+        /// <summary>工作尺度列中值剖面。</summary>
+        public float[] ColumnProfile { get; set; }
         /// <summary>局部死区暗侧中位值（兼容摘要，像素计算不使用该标量）。</summary>
         public double DeadbandLow { get; set; }
         /// <summary>局部死区亮侧中位值。</summary>

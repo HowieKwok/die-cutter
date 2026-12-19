@@ -90,7 +90,7 @@
                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock Text="批量缺陷检测工具" FontWeight="Bold"/>
                     <TextBlock Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding FolderPath}">
-                        <Run Text="文件夹："/><Run Text="{Binding FolderPath, Mode=OneWay}"/><Run Text="   图像数量："/><Run Text="{Binding FolderImageCount, Mode=OneWay}"/>
+                        <Run Text="文件夹："/><Run Text="{Binding FolderPath, Mode=OneWay}"/><Run Text="   图像数量："/><Run Text="{Binding FolderImageCount, Mode=OneWay}"/><Run Text="   当前索引："/><Run Text="{Binding CurrentImageIndexText, Mode=OneWay}"/>
                     </TextBlock>
                     <TextBlock Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentImagePath}">
                         <Run Text="图像："/><Run Text="{Binding CurrentImageDisplayPath, Mode=OneWay}"/>

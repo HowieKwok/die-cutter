@@ -110,6 +110,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 {
                     OnPropertyChanged(nameof(CurrentImagePath));
                     OnPropertyChanged(nameof(CurrentImageDisplayPath));
+                    OnPropertyChanged(nameof(CurrentImageIndexText));
                 }
             }
         }
@@ -140,7 +141,17 @@ namespace Plugin.BatchDefectCoat.ViewModels
         public int CurrentFolderIndex
         {
             get { return currentFolderIndex; }
-            private set { if (SetProperty(ref currentFolderIndex, value)) OnPropertyChanged(nameof(CurrentFolderIndex)); }
+            private set
+            {
+                if (SetProperty(ref currentFolderIndex, value)) OnPropertyChanged(nameof(CurrentFolderIndex));
+                OnPropertyChanged(nameof(CurrentImageIndexText));
+            }
+        }
+
+        /// <summary>当前图像索引显示文本：来自已加载文件夹的图像显示索引号，未加载或不在文件夹内显示 -- / -。</summary>
+        public string CurrentImageIndexText
+        {
+            get { return folderLoaded && batchImages.Count > 0 ? GetCurrentImageIndexText() : "--"; }
         }
 
         /// <summary>是否已加载文件夹。</summary>

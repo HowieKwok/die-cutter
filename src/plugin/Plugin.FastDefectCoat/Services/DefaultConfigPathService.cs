@@ -1,4 +1,4 @@
-﻿using DefectRuleClassifier.Core.Serialization;
+using DefectRuleClassifier.Core.Serialization;
 using System;
 using System.IO;
 
@@ -14,7 +14,7 @@ namespace Plugin.FastDefectCoat.Services
         private const string ModuleDirectoryName = "Plugin.FastDefectCoat";
 
         /// <summary>特征值分类规则默认文件名。</summary>
-        private const string FeatureRuleFileName = "FeatureRuleClassifierConfig.json";
+        private const string FeatureRuleFileName = "FastFeatureRuleConfig.json";
 
         /// <summary>获取当前宿主软件根目录。</summary>
         public static string GetSoftwareRoot()

@@ -56,7 +56,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int maxGrid = DefaultMaxGridSize,
             CancellationToken cancellationToken = default(CancellationToken),
             double contrast = GrayFeatureEnhancer.DefaultContrast,
-            double roiBrightnessGray = GrayAnomalyEnhancer.DefaultRoiBrightnessGray)
+            double roiBrightnessGray = GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
+            bool reuseBuffers = false, bool computeEnhanced = true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (maxGrid < 1) maxGrid = DefaultMaxGridSize;
@@ -68,7 +69,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int pixelCount = width * height;
             bool hasBytes = source.GrayBytes != null && source.GrayBytes.Length >= pixelCount;
             bool hasFloats = source.Gray != null && source.Gray.Length >= pixelCount;
-            if (!hasBytes && !hasFloats)
+            bool hasPointer = source.HasNativePointer && !source.PixelIsFloat;
+            if (!hasBytes && !hasFloats && !hasPointer)
                 return CreateEmpty(null, null, 0, 0, 0, 0, 0, null);
             byte[] byteGray = hasBytes ? source.GrayBytes : null;
             float[] floatGray = hasBytes ? null : source.Gray;
@@ -117,7 +119,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             }
 
             return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
-                clippedMasks, gridWidth, gridHeight, contrast, roiBrightnessGray, cancellationToken);
+                clippedMasks, gridWidth, gridHeight, contrast, roiBrightnessGray, cancellationToken,
+                reuseBuffers, computeEnhanced);
         }
 
         /// <summary>
@@ -126,12 +129,14 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// </summary>
         private static GraySurfaceData BuildFeatureSurface(GrayRoiSource source, byte[] byteGray, float[] floatGray,
             List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
-            int gridWidth, int gridHeight, double contrast, double roiBrightnessGray, CancellationToken cancellationToken)
+            int gridWidth, int gridHeight, double contrast, double roiBrightnessGray, CancellationToken cancellationToken,
+            bool reuseBuffers, bool computeEnhanced)
         {
             int width = source.Width;
             int height = source.Height;
             int pixelCount = width * height;
-            GrayFeatureResult feature = GrayAnomalyEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast, roiBrightnessGray);
+            GrayFeatureResult feature = GrayAnomalyEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast,
+                roiBrightnessGray, reuseBuffers, computeEnhanced);
             if (feature == null || feature.Feature == null || feature.HeightMap == null
                 || feature.Width <= 0 || feature.Height <= 0
                 || feature.Feature.Length < feature.Width * feature.Height
@@ -261,11 +266,20 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     }
                     if (cellRawPos > localMaxPositive) localMaxPositive = cellRawPos;
                     if (cellRawNeg > localMaxNegative) localMaxNegative = cellRawNeg;
-                    Array.Sort(cellMagBuffer, 0, nz);
                     int topCount = Math.Max(1, (nz + 9) / 10);
-                    double sum = 0;
-                    for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
-                    double magnitude = sum / topCount;
+                    double magnitude;
+                    if (topCount == 1)
+                    {
+                        // 取绝对值最大一个，与排序后取最后一个元素完全等价
+                        magnitude = maxAbs;
+                    }
+                    else
+                    {
+                        Array.Sort(cellMagBuffer, 0, nz);
+                        double sum = 0;
+                        for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
+                        magnitude = sum / topCount;
+                    }
                     double signedValue = maxSigned >= 0 ? magnitude : -magnitude;
                     cellValues[cellIndex] = signedValue;
                 }
@@ -329,6 +343,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 SourceFeature = featureMap,
                 SourceFeatureHeight = heightMap,
                 FeatureValid = feature.OutputValid,
+                SourceWorkGray = feature.WorkGray,
+                SourceColumnProfile = feature.ColumnProfile,
                 FeatureLocalField = localField,
                 FeatureWidth = featureWidth,
                 FeatureHeight = featureHeight,
@@ -462,11 +478,19 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                         result[gy, gx] = 0;
                         continue;
                     }
-                    Array.Sort(cellMagBuffer, 0, nz);
                     int topCount = Math.Max(1, (nz + 9) / 10);
-                    double sum = 0;
-                    for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
-                    double magnitude = sum / topCount;
+                    double magnitude;
+                    if (topCount == 1)
+                    {
+                        magnitude = maxAbs;
+                    }
+                    else
+                    {
+                        Array.Sort(cellMagBuffer, 0, nz);
+                        double sum = 0;
+                        for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
+                        magnitude = sum / topCount;
+                    }
                     double signedValue = maxSigned >= 0 ? magnitude : -magnitude;
                     if (signedValue > 1) signedValue = 1;
                     if (signedValue < -1) signedValue = -1;

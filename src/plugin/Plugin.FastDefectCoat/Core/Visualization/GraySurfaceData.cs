@@ -40,6 +40,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public float[] SourceFeatureHeight { get; set; }
         /// <summary>工作分辨率有效掩膜（false=屏蔽或无效像素块）。</summary>
         public bool[] FeatureValid { get; set; }
+        /// <summary>工作尺度块均值灰度（行优先，由特征增强阶段生成，供后处理复用）。</summary>
+        public float[] SourceWorkGray { get; set; }
+        /// <summary>工作尺度列中值剖面。</summary>
+        public float[] SourceColumnProfile { get; set; }
         /// <summary>局部统计参数场。</summary>
         public GrayLocalField FeatureLocalField { get; set; }
         /// <summary>特征图工作宽度（可能小于 ROI 原始宽度）。</summary>

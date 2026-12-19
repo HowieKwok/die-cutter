@@ -1,4 +1,4 @@
-﻿using Frame_Core.pluginParams;
+using Frame_Core.pluginParams;
 using Plugin.FastDefectCoat.Core.Visualization;
 using FrameCommunity.公共类;
 using HalconDotNet;
@@ -57,11 +57,17 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>纵向像素单量，单位 mm/pixel。</summary>
         public double PixelToMmV { get; set; } = 1;
 
+        /// <summary>最小候选面积，单位 mm²；0 表示不筛选（按网格块/矩形面积近似）。</summary>
+        public double MinCandidateArea { get; set; }
+
         /// <summary>三维统计网格最大边格数。</summary>
         public int HillGridSize { get; set; } = 128;
 
         /// <summary>山丘缺陷标准阈值，范围 [0,1]。</summary>
         public double HillStandardThreshold { get; set; } = 0.5;
+
+        /// <summary>弱斑匹配滤波峰值响应阈值（工作尺度灰度级，默认 0.75）。</summary>
+        public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
 
         /// <summary>灰度均值：代表 ROI 典型灰度（19~255，默认 73=标定基准），按比例缩放固定灰度死区/斜率。</summary>
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;

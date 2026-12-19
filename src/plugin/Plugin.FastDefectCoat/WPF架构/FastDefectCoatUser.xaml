@@ -91,7 +91,7 @@
                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock Text="快速缺陷检测工具" FontWeight="Bold"/>
                     <TextBlock Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding FolderPath}">
-                        <Run Text="文件夹："/><Run Text="{Binding FolderPath, Mode=OneWay}"/><Run Text="   图像数量："/><Run Text="{Binding FolderImageCount, Mode=OneWay}"/>
+                        <Run Text="文件夹："/><Run Text="{Binding FolderPath, Mode=OneWay}"/><Run Text="   图像数量："/><Run Text="{Binding FolderImageCount, Mode=OneWay}"/><Run Text="   当前索引："/><Run Text="{Binding CurrentImageIndexText, Mode=OneWay}"/>
                     </TextBlock>
                     <TextBlock Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentImagePath}">
                         <Run Text="图像："/><Run Text="{Binding CurrentImageDisplayPath, Mode=OneWay}"/>
@@ -408,9 +408,15 @@
                                                              ToolTip="|h| 严格大于该值直接判缺陷"/>
                                             <TextBlock Text="灰度均值"/>
                                             <ctrl:NumericBox Value="{Binding RoiBrightnessGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="19" Maximum="255" Increment="1" DecimalPlaces="0"/>
+                                            <TextBlock Text="弱斑峰值阈值"/>
+                                            <ctrl:NumericBox Value="{Binding WeakSpotPeakThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.05" Maximum="5" Increment="0.05" DecimalPlaces="2"
+                                                             ToolTip="弱斑匹配滤波峰值响应阈值（灰度级，默认0.75）；越低弱斑越易检出"/>
+                                            <TextBlock Text="最小候选面积(mm²)"/>
+                                            <ctrl:NumericBox Value="{Binding Params.MinCandidateArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="2"
+                                                             ToolTip="按网格块/矩形面积近似筛选候选；0=不筛选"/>
                                         </UniformGrid>
                                     </GroupBox>
-                                    <TextBlock Text="标准阈值：高度超过直接判缺陷；缺陷区域低阈值与合并由算法根据当前高度场自动推导；缺陷面积由分类规则约束"
+                                    <TextBlock Text="标准阈值：高度超过直接判缺陷；缺陷区域低阈值与合并由算法根据当前高度场自动推导；弱斑峰值阈值：匹配滤波灰度响应超过该值判弱斑；面积不参与分类特征，仅按最小候选面积筛选"
                                                TextWrapping="Wrap" Margin="0,4,0,0" Opacity="0.82"/>
                                 </StackPanel>
                             </ScrollViewer>
@@ -469,20 +475,24 @@
                                    
 
                                     <DataGrid.Columns>
-                                        <DataGridTextColumn Header="缺陷#" Binding="{Binding DefectIndex}" Width="65"/>
-                                        <DataGridTextColumn Header="极性" Binding="{Binding Polarity}" Width="76"/>
-                                        <DataGridTextColumn Header="面积(mm2)" Binding="{Binding Area, StringFormat=F4}" Width="82"/>
-                                        <DataGridTextColumn Header="长(mm)" Binding="{Binding Length, StringFormat=F4}" Width="76"/>
-                                        <DataGridTextColumn Header="宽(mm)" Binding="{Binding Width, StringFormat=F4}" Width="76"/>
-                                        <DataGridTextColumn Header="高(mm)" Binding="{Binding Height, StringFormat=F4}" Width="76"/>
-                                        <DataGridTextColumn Header="中心Row" Binding="{Binding Row, StringFormat=F2}" Width="78"/>
-                                        <DataGridTextColumn Header="中心Col" Binding="{Binding Column, StringFormat=F2}" Width="78"/>
-                                        <DataGridTextColumn Header="灰度均值" Binding="{Binding MeanGray, StringFormat=F2}" Width="78"/>
-                                        <DataGridTextColumn Header="对比度" Binding="{Binding Contrast, StringFormat=F2}" Width="72"/>
-                                        <DataGridTextColumn Header="圆度" Binding="{Binding Roundness, StringFormat=F4}" Width="66"/>
+                                        <DataGridTextColumn Header="缺陷#" Binding="{Binding DefectIndex}" Width="62"/>
+                                        <DataGridTextColumn Header="极性" Binding="{Binding PolarityId, StringFormat=F0}" Width="58"/>
+                                        <DataGridTextColumn Header="长度(mm)" Binding="{Binding Length, StringFormat=F4}" Width="80"/>
+                                        <DataGridTextColumn Header="宽度(mm)" Binding="{Binding Width, StringFormat=F4}" Width="80"/>
                                         <DataGridTextColumn Header="宽高比" Binding="{Binding WidthHeightRate, StringFormat=F4}" Width="72"/>
-                                        <DataGridTextColumn Header="亮区面积" Binding="{Binding BrightArea, StringFormat=F4}" Width="78"/>
-                                        <DataGridTextColumn Header="暗区面积" Binding="{Binding DarkArea, StringFormat=F4}" Width="78"/>
+                                        <DataGridTextColumn Header="横纵比" Binding="{Binding HorVerRate, StringFormat=F4}" Width="72"/>
+                                        <DataGridTextColumn Header="细长度" Binding="{Binding Lengthness, StringFormat=F4}" Width="72"/>
+                                        <DataGridTextColumn Header="紧实度" Binding="{Binding Convexity, StringFormat=F4}" Width="72"/>
+                                        <DataGridTextColumn Header="外接长边(px)" Binding="{Binding Rect2Len1, StringFormat=F2}" Width="96"/>
+                                        <DataGridTextColumn Header="外接短边(px)" Binding="{Binding Rect2Len2, StringFormat=F2}" Width="96"/>
+                                        <DataGridTextColumn Header="峰值高度" Binding="{Binding PeakHeight, StringFormat=F4}" Width="82"/>
+                                        <DataGridTextColumn Header="带符号峰值" Binding="{Binding SignedPeak, StringFormat=F4}" Width="92"/>
+                                        <DataGridTextColumn Header="格数/块数" Binding="{Binding HillCells, StringFormat=F0}" Width="84"/>
+                                        <DataGridTextColumn Header="弱斑" Binding="{Binding WeakSpot, StringFormat=F0}" Width="56"/>
+                                        <DataGridTextColumn Header="灰度均值" Binding="{Binding GrayMean, StringFormat=F2}" Width="78"/>
+                                        <DataGridTextColumn Header="灰度最小" Binding="{Binding GrayMin, StringFormat=F2}" Width="78"/>
+                                        <DataGridTextColumn Header="灰度最大" Binding="{Binding GrayMax, StringFormat=F2}" Width="78"/>
+                                        <DataGridTextColumn Header="灰度对比度" Binding="{Binding GrayContrast, StringFormat=F2}" Width="92"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <GridSplitter Grid.Row="2" Height="6" HorizontalAlignment="Stretch" Background="{DynamicResource Line.Normal}"/>

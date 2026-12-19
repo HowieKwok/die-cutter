@@ -1,11 +1,10 @@
-using DefectRuleClassifier.Core.Classifiers;
-using DefectRuleClassifier.Core.Features;
 using DefectRuleClassifier.Core.Models;
-using DefectRuleClassifier.ViewModels;
 using Frame_Core;
 using Frame_Core.pluginParams;
 using FrameCommunity.公共类;
 using HalconDotNet;
+using Plugin.FastDefectCoat.Core.Rules;
+using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Models;
 using Plugin.FastDefectCoat.Services;
 using System;
@@ -109,6 +108,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                 {
                     OnPropertyChanged(nameof(CurrentImagePath));
                     OnPropertyChanged(nameof(CurrentImageDisplayPath));
+                    OnPropertyChanged(nameof(CurrentImageIndexText));
                     OnSortingCurrentImageChanged();
                 }
             }
@@ -140,7 +140,17 @@ namespace Plugin.FastDefectCoat.ViewModels
         public int CurrentFolderIndex
         {
             get { return currentFolderIndex; }
-            private set { if (SetProperty(ref currentFolderIndex, value)) OnPropertyChanged(nameof(CurrentFolderIndex)); }
+            private set
+            {
+                if (SetProperty(ref currentFolderIndex, value)) OnPropertyChanged(nameof(CurrentFolderIndex));
+                OnPropertyChanged(nameof(CurrentImageIndexText));
+            }
+        }
+
+        /// <summary>当前图像索引显示文本：来自已加载文件夹的图像显示索引号，未加载或不在文件夹内显示 -- / -。</summary>
+        public string CurrentImageIndexText
+        {
+            get { return folderLoaded && batchImages.Count > 0 ? GetCurrentImageIndexText() : "--"; }
         }
 
         /// <summary>是否已加载文件夹。</summary>
@@ -874,8 +884,9 @@ namespace Plugin.FastDefectCoat.ViewModels
             summary.IsOverflowMerged = IsBatchResultOverflowMerged(success, results);
             if (!success) return data;
 
-            DefectFeatureExtractor extractor = new DefectFeatureExtractor();
+            FastFeatureExtractor extractor = new FastFeatureExtractor();
             HObject featureImage = GetExportFeatureImage();
+            double roiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(Params.RoiBrightnessGray);
             foreach (NgDefectResult result in results)
             {
                 if (result == null) continue;
@@ -883,18 +894,16 @@ namespace Plugin.FastDefectCoat.ViewModels
                 {
                     if (featureImage != null && result.Features != null)
                     {
-                        DefectFeatureContext context = new DefectFeatureContext
+                        FastFeatureContext context = new FastFeatureContext
                         {
                             Image = featureImage,
                             DefectRegion = result.Region,
-                            DarkRegion = result.DarkRegion,
-                            LightRegion = result.LightRegion,
-                            InvalidRegion = result.InvalidRegion,
                             WidthPx = result.WidthPx,
                             HeightPx = result.HeightPx,
                             PixelToMmH = result.PixelToMmH,
                             PixelToMmV = result.PixelToMmV,
-                            ReferenceGray = result.ReferenceGray
+                            RoiBrightnessGray = roiBrightnessGray,
+                            FeatureBag = result.Features
                         };
                         extractor.ExtractAll(context, result.Features);
                     }
@@ -945,6 +954,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             {
                 summary.HillGridSize = Params.HillGridSize;
                 summary.HillStandardThreshold = Params.HillStandardThreshold;
+                summary.WeakSpotPeakThreshold = Params.WeakSpotPeakThreshold;
                 summary.EnablePositionFollow = Params.EnablePositionFollow;
                 summary.DetectModeText = Params.DetectMode == DetectRangeMode.Global ? "全局检测" : "局部ROI检测";
                 summary.PixelToMmH = Params.PixelToMmH;
@@ -1249,8 +1259,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             PrepareDetectionUi(true);
             AddDebug("开始检测。");
             AddDebug(string.Format(
-                "参数：网格={0}, 标准阈值={1:F3}, 灰度均值={2:F1}（低阈值与区域合并由算法自动推导）",
-                Params.HillGridSize, Params.HillStandardThreshold, Params.RoiBrightnessGray));
+                "参数：网格={0}, 标准阈值={1:F3}, 灰度均值={2:F1}, 弱斑峰值阈值={3:F2}（低阈值与区域合并由算法自动推导）",
+                Params.HillGridSize, Params.HillStandardThreshold, Params.RoiBrightnessGray, Params.WeakSpotPeakThreshold));
 
             Stopwatch watch = Stopwatch.StartNew();
             bool success = plugin.ExecuteObj();
@@ -1346,7 +1356,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         }
 
         /// <summary>分类规则窗口保存事件按安全时机应用：繁忙时挂起，不直接打断当前检测。</summary>
-        private void RequestRuleSettingsApply(RuleSettingsViewModel vm)
+        private void RequestRuleSettingsApply(FastRuleSettingsViewModel vm)
         {
             if (vm == null) return;
             if (!CanApplyReloadNow())
@@ -1358,18 +1368,17 @@ namespace Plugin.FastDefectCoat.ViewModels
             ApplyRuleSettingsFromWindow(vm);
         }
 
-        private void ApplyRuleSettingsFromWindow(RuleSettingsViewModel vm)
+        private void ApplyRuleSettingsFromWindow(FastRuleSettingsViewModel vm)
         {
             if (isClosed || vm == null) return;
             Params.RuleConfigPath = vm.RuleConfigPath;
-            CopyFeatureRuleConfig(vm.FeatureRuleConfig, plugin.FeatureRuleConfig);
+            plugin.EnsureDefaultConfigPaths();
+            FastRuleConfig.CopyTo(vm.RuleConfig, plugin.FastRuleConfig);
             plugin.InitObj();
-            SelectedNgType = plugin.FeatureRuleConfig.NgTypes.FirstOrDefault();
-            SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
             StatusText = "分类规则已保存并重新加载。";
             AddDebug("分类规则保存事件触发：已执行 InitObj() 重新加载分类对象。");
             OnPropertyChanged(nameof(Params));
-            OnPropertyChanged(nameof(FeatureRuleConfig));
+            OnPropertyChanged(nameof(FastRuleConfig));
             MarkOwnConfigFilesSaved();
             RefreshWatcherTargets();
         }
@@ -1411,8 +1420,8 @@ namespace Plugin.FastDefectCoat.ViewModels
 
         private string ResolveRuleJsonFile()
         {
-            string rulePath = plugin != null && plugin.FeatureRuleConfig != null
-                ? plugin.FeatureRuleConfig.ConfigPath
+            string rulePath = plugin != null && plugin.FastRuleConfig != null
+                ? plugin.FastRuleConfig.ConfigPath
                 : string.Empty;
             if (string.IsNullOrWhiteSpace(rulePath) && Params != null)
                 rulePath = Params.RuleConfigPath;
@@ -1533,7 +1542,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                 AddDebug(StatusText);
                 return;
             }
-            FeatureRuleClassifierConfig parsedRule;
+            FastRuleConfig parsedRule;
             if (!TryLoadJsonWithRetry(ruleFile, out parsedRule, out error))
             {
                 StatusText = "分类规则热加载失败，保留当前配置：" + error;
@@ -1544,10 +1553,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             try
             {
                 plugin.InitObj();
-                SelectedNgType = FeatureRuleConfig.NgTypes.FirstOrDefault();
-                SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
                 OnPropertyChanged(nameof(Params));
-                OnPropertyChanged(nameof(FeatureRuleConfig));
+                OnPropertyChanged(nameof(FastRuleConfig));
                 StatusText = "分类规则配置已热加载：" + ruleFile;
                 AddDebug(StatusText);
                 RefreshWatcherTargets();
@@ -1566,8 +1573,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             if (updateParamsFilePath)
                 Params.filePath = DefaultConfigPathService.NormalizeParamsBasePath(paramsBasePath);
             plugin.InitObj();
-            SelectedNgType = FeatureRuleConfig.NgTypes.FirstOrDefault();
-            SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
             RebuildUiAdaptersFromParams();
             SelectedMaskRoi = MaskRoiItems.FirstOrDefault();
             if (Params.ho_Image != null)
@@ -1590,7 +1595,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             OnPropertyChanged(nameof(EnableMaskRoi));
             NotifyDetectionParamsChanged();
             NotifyDetectionRoiParamsChanged();
-            OnPropertyChanged(nameof(FeatureRuleConfig));
+            OnPropertyChanged(nameof(FastRuleConfig));
             RefreshGraySurface();
             RefreshWatcherTargets();
         }

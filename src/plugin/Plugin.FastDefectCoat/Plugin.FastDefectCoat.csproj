@@ -30,7 +30,7 @@
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
     <PlatformTarget>x64</PlatformTarget>
     <DebugType>pdbonly</DebugType>
-    <Optimize>false</Optimize>
+    <Optimize>true</Optimize>
     <OutputPath>..\..\frame\Mef_VisionFrame\bin\Release\Plugins\</OutputPath>
     <DefineConstants>TRACE</DefineConstants>
     <ErrorReport>prompt</ErrorReport>
@@ -94,11 +94,16 @@
     <Compile Include="Core\Detection\DefectDetectRequest.cs" />
     <Compile Include="Core\Detection\DefectDetectResult.cs" />
     <Compile Include="Core\Detection\DefectRoiFollowTransformer.cs" />
+    <Compile Include="Core\Detection\GrayDefectRefiner.cs" />
     <Compile Include="Core\Detection\GrayHillDefectDetector.cs" />
     <Compile Include="Core\Detection\GrayHillDetectionParams.cs" />
     <Compile Include="Core\Detection\GrayHillInputPlanner.cs" />
     <Compile Include="Core\Detection\IDefectDetector.cs" />
     <Compile Include="Core\Pipeline\DefectDetectPipeline.cs" />
+    <Compile Include="Core\Rules\FastFeatureCatalog.cs" />
+    <Compile Include="Core\Rules\FastFeatureExtractor.cs" />
+    <Compile Include="Core\Rules\FastRuleClassifier.cs" />
+    <Compile Include="Core\Rules\FastRuleConfig.cs" />
     <Compile Include="Core\Visualization\GrayFeatureEnhancer.cs" />
     <Compile Include="Core\Visualization\GrayAnomalyEnhancer.cs" />
     <Compile Include="Core\Visualization\GrayHillDefectAnalyzer.cs" />
@@ -109,6 +114,7 @@
     <Compile Include="Models\BatchImageItem.cs" />
     <Compile Include="Models\BatchRecordRow.cs" />
     <Compile Include="Models\FastDefectCoatObj.cs" />
+    <Compile Include="Models\FastDefectSummaryRow.cs" />
     <Compile Include="Models\ParamsFastDefectCoat.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Services\BatchExcelExporter.cs" />
@@ -124,14 +130,19 @@
     <Compile Include="Services\HalconPreviewAdapter.cs" />
     <Compile Include="Services\HalconRoiGrayExtractor.cs" />
     <Compile Include="Services\HalconViewRoiAdapter.cs" />
+    <Compile Include="Services\ResultDetailMaterializer.cs" />
     <Compile Include="ViewModels\BindableBase.cs" />
     <Compile Include="ViewModels\CoatRoiParamViewModel.cs" />
     <Compile Include="ViewModels\FastDefectCoatViewModel.cs" />
     <Compile Include="ViewModels\FastDefectCoatViewModel.Batch.cs" />
     <Compile Include="ViewModels\FastDefectCoatViewModel.Sorting.cs" />
+    <Compile Include="ViewModels\FastRuleSettingsViewModel.cs" />
     <Compile Include="ViewModels\RelayCommand.cs" />
     <Compile Include="Views\ClassifyResultWindow.xaml.cs">
       <DependentUpon>ClassifyResultWindow.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\FastRuleSettingsWindow.xaml.cs">
+      <DependentUpon>FastRuleSettingsWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\GraySurfaceWindow.xaml.cs">
       <DependentUpon>GraySurfaceWindow.xaml</DependentUpon>
@@ -142,6 +153,10 @@
   </ItemGroup>
   <ItemGroup>
     <Page Include="Views\ClassifyResultWindow.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="Views\FastRuleSettingsWindow.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>

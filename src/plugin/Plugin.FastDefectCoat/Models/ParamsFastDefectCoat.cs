@@ -3,6 +3,7 @@ using Frame_Core;
 using Frame_Core.pluginParams;
 using FrameCommunity.公共类;
 using HalconDotNet;
+using Plugin.FastDefectCoat.Core.Detection;
 using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Collections.ObjectModel;
@@ -223,9 +224,17 @@ namespace Plugin.FastDefectCoat.Models
         [Description("山丘缺陷标准阈值")]
         public double HillStandardThreshold { get; set; } = 0.5;
 
+        /// <summary>弱斑匹配滤波峰值响应阈值：工作尺度灰度级，默认 0.75（越低弱斑越易检出）。</summary>
+        [Description("弱斑匹配滤波峰值阈值")]
+        public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
+
         /// <summary>灰度均值：代表 ROI 区域典型灰度，控制山丘形成难度；默认 73，范围 19~255。</summary>
         [Description("灰度均值")]
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+
+        /// <summary>最小候选面积(mm²)：按网格块/矩形面积近似筛选，0 表示不筛选。</summary>
+        [Description("最小候选面积(mm²)")]
+        public double MinCandidateArea { get; set; }
 
         #endregion
 

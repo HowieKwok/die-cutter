@@ -53,9 +53,54 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             return value;
         }
 
+        private sealed class WorkBufferSet
+        {
+            public int Capacity;
+            public float[] Feature;
+            public float[] Heights;
+            public bool[] OutputValid;
+            public byte[] Enhanced;
+            public float[] WorkGray;
+            public float[] ColProfile;
+        }
+
+        [ThreadStatic]
+        private static WorkBufferSet tlsWorkBuffers;
+
+        /// <summary>检测热路径租用线程本地工作缓冲，避免每帧分配多个 LOH 大数组；同线程串行调用时复用。</summary>
+        private static void RentWorkBuffers(int count, int workW, bool needEnhanced,
+            out float[] feature, out float[] heights, out bool[] valid, out byte[] enhanced,
+            out float[] workGray, out float[] colProfile)
+        {
+            WorkBufferSet b = tlsWorkBuffers;
+            if (b == null)
+            {
+                b = new WorkBufferSet();
+                tlsWorkBuffers = b;
+            }
+            if (b.Capacity < count)
+            {
+                b.Capacity = count;
+                b.Feature = new float[count];
+                b.Heights = new float[count];
+                b.OutputValid = new bool[count];
+                b.WorkGray = new float[count];
+            }
+            if (needEnhanced && (b.Enhanced == null || b.Enhanced.Length < count))
+                b.Enhanced = new byte[count];
+            if (b.ColProfile == null || b.ColProfile.Length < workW)
+                b.ColProfile = new float[workW];
+            feature = b.Feature;
+            heights = b.Heights;
+            valid = b.OutputValid;
+            enhanced = needEnhanced ? b.Enhanced : null;
+            workGray = b.WorkGray;
+            colProfile = b.ColProfile;
+        }
+
         public static GrayFeatureResult Analyze(GrayRoiSource source, IList<RoiRect> localMasks,
             CancellationToken cancellationToken = default(CancellationToken), double contrast = GrayFeatureEnhancer.DefaultContrast,
-            double roiBrightnessGray = DefaultRoiBrightnessGray)
+            double roiBrightnessGray = DefaultRoiBrightnessGray, bool reuseBuffers = false, bool computeEnhanced = true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
@@ -64,12 +109,14 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int pixelCount = width * height;
             bool hasBytes = source.GrayBytes != null && source.GrayBytes.Length >= pixelCount;
             bool hasFloats = source.Gray != null && source.Gray.Length >= pixelCount;
-            if (!hasBytes && !hasFloats) return null;
+            bool pointerMode = IsPointerOnly(source, pixelCount);
+            if (!hasBytes && !hasFloats && !pointerMode) return null;
             if (EnsureNative())
             {
                 try
                 {
-                    GrayFeatureResult nativeResult = AnalyzeNative(source, localMasks, width, height, hasBytes, roiBrightnessGray);
+                    GrayFeatureResult nativeResult = AnalyzeNative(source, localMasks, width, height, hasBytes, roiBrightnessGray,
+                        reuseBuffers, computeEnhanced);
                     if (nativeResult != null)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -80,7 +127,18 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 catch (EntryPointNotFoundException) { }
                 catch (BadImageFormatException) { }
             }
-            return AnalyzeManaged(source, localMasks, cancellationToken, contrast, roiBrightnessGray);
+            // 原生不可用或入口缺失时，指针模式先落托管缓冲再走旧实现
+            GrayRoiSource managedSource = pointerMode ? source.MaterializeCopy() : source;
+            return AnalyzeManaged(managedSource, localMasks, cancellationToken, contrast, roiBrightnessGray);
+        }
+
+        /// <summary>是否为仅有原生指针、无托管像素数组的 ROI 视图。</summary>
+        private static bool IsPointerOnly(GrayRoiSource source, int pixelCount)
+        {
+            if (source == null || !source.HasNativePointer || source.PixelIsFloat) return false;
+            bool hasBytes = source.GrayBytes != null && source.GrayBytes.Length >= pixelCount;
+            bool hasFloats = source.Gray != null && source.Gray.Length >= pixelCount;
+            return !hasBytes && !hasFloats;
         }
 
         private static GrayFeatureResult AnalyzeManaged(GrayRoiSource source, IList<RoiRect> localMasks,
@@ -202,6 +260,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 DetectHeightMap = heights,
                 EnhancedGray = enhanced,
                 OutputValid = outputValid,
+                WorkGray = work,
+                ColumnProfile = colProfile,
                 LocalField = field,
                 Width = workW,
                 Height = workH,
@@ -220,7 +280,14 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int fd_gray_analyze(IntPtr gray, int isFloat, int srcW, int srcH,
             IntPtr masks, int maskCount, int workW, int workH,
-            IntPtr outFeature, IntPtr outHeight, IntPtr outValid, IntPtr outEnhanced, double roiBrightnessGray);
+            IntPtr outFeature, IntPtr outHeight, IntPtr outValid, IntPtr outEnhanced, double roiBrightnessGray,
+            IntPtr outWork, IntPtr outColProfile);
+
+        [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int fd_gray_analyze_strided(IntPtr gray, int isFloat, int srcW, int srcH, int srcStride,
+            IntPtr masks, int maskCount, int workW, int workH,
+            IntPtr outFeature, IntPtr outHeight, IntPtr outValid, IntPtr outEnhanced, double roiBrightnessGray,
+            IntPtr outWork, IntPtr outColProfile);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadLibrary(string path);
@@ -236,8 +303,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 {
                     string dir = Path.GetDirectoryName(typeof(GrayAnomalyEnhancer).Assembly.Location);
                     string path = Path.Combine(string.IsNullOrEmpty(dir) ? "." : dir, "FastDefectCoatAlgo.dll");
-                    if (File.Exists(path)) LoadLibrary(path);
-                    nativeAvailable = true;
+                    nativeAvailable = File.Exists(path) && LoadLibrary(path) != IntPtr.Zero;
                 }
                 catch
                 {
@@ -248,7 +314,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         }
 
         private static GrayFeatureResult AnalyzeNative(GrayRoiSource source, IList<RoiRect> localMasks,
-            int width, int height, bool hasBytes, double roiBrightnessGray)
+            int width, int height, bool hasBytes, double roiBrightnessGray, bool reuseBuffers, bool computeEnhanced)
         {
             roiBrightnessGray = NormalizeRoiBrightnessGray(roiBrightnessGray);
             int workW = width;
@@ -263,10 +329,26 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 if (workH > height) workH = height;
             }
             int count = workW * workH;
-            float[] feature = new float[count];
-            float[] heights = new float[count];
-            bool[] outputValid = new bool[count];
-            byte[] enhanced = new byte[count];
+            float[] feature;
+            float[] heights;
+            bool[] outputValid;
+            byte[] enhanced;
+            float[] workGray;
+            float[] colProfile;
+            if (reuseBuffers)
+            {
+                RentWorkBuffers(count, workW, computeEnhanced,
+                    out feature, out heights, out outputValid, out enhanced, out workGray, out colProfile);
+            }
+            else
+            {
+                feature = new float[count];
+                heights = new float[count];
+                outputValid = new bool[count];
+                enhanced = computeEnhanced ? new byte[count] : null;
+                workGray = new float[count];
+                colProfile = new float[workW];
+            }
             int maskCount = localMasks == null ? 0 : localMasks.Count;
             int[] maskArr = null;
             if (maskCount > 0)
@@ -287,19 +369,51 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             GCHandle hHeight = default(GCHandle);
             GCHandle hValid = default(GCHandle);
             GCHandle hEnhanced = default(GCHandle);
+            GCHandle hWork = default(GCHandle);
+            GCHandle hCol = default(GCHandle);
             int invalid = 0;
             try
             {
-                hGray = GCHandle.Alloc(hasBytes ? (object)source.GrayBytes : source.Gray, GCHandleType.Pinned);
+                bool pointerMode = IsPointerOnly(source, width * height);
+                IntPtr grayPointer;
+                int isFloatFlag;
+                if (pointerMode)
+                {
+                    // 零拷贝：直接传 HALCON 图像内存指针与整图行步长，不分配/拷贝托管像素数组
+                    grayPointer = source.PixelPointer;
+                    isFloatFlag = 0;
+                }
+                else
+                {
+                    hGray = GCHandle.Alloc(hasBytes ? (object)source.GrayBytes : source.Gray, GCHandleType.Pinned);
+                    grayPointer = hGray.AddrOfPinnedObject();
+                    isFloatFlag = hasBytes ? 0 : 1;
+                }
                 if (maskArr != null) hMasks = GCHandle.Alloc(maskArr, GCHandleType.Pinned);
                 hFeature = GCHandle.Alloc(feature, GCHandleType.Pinned);
                 hHeight = GCHandle.Alloc(heights, GCHandleType.Pinned);
                 hValid = GCHandle.Alloc(outputValid, GCHandleType.Pinned);
-                hEnhanced = GCHandle.Alloc(enhanced, GCHandleType.Pinned);
-                invalid = fd_gray_analyze(hGray.AddrOfPinnedObject(), hasBytes ? 0 : 1, width, height,
-                    maskArr != null ? hMasks.AddrOfPinnedObject() : IntPtr.Zero, maskCount, workW, workH,
-                    hFeature.AddrOfPinnedObject(), hHeight.AddrOfPinnedObject(),
-                    hValid.AddrOfPinnedObject(), hEnhanced.AddrOfPinnedObject(), roiBrightnessGray);
+                hWork = GCHandle.Alloc(workGray, GCHandleType.Pinned);
+                hCol = GCHandle.Alloc(colProfile, GCHandleType.Pinned);
+                if (enhanced != null) hEnhanced = GCHandle.Alloc(enhanced, GCHandleType.Pinned);
+                IntPtr masksPointer = maskArr != null ? hMasks.AddrOfPinnedObject() : IntPtr.Zero;
+                IntPtr enhancedPointer = enhanced != null ? hEnhanced.AddrOfPinnedObject() : IntPtr.Zero;
+                if (pointerMode)
+                {
+                    invalid = fd_gray_analyze_strided(grayPointer, 0, width, height, source.Stride,
+                        masksPointer, maskCount, workW, workH,
+                        hFeature.AddrOfPinnedObject(), hHeight.AddrOfPinnedObject(),
+                        hValid.AddrOfPinnedObject(), enhancedPointer, roiBrightnessGray,
+                        hWork.AddrOfPinnedObject(), hCol.AddrOfPinnedObject());
+                }
+                else
+                {
+                    invalid = fd_gray_analyze(grayPointer, isFloatFlag, width, height,
+                        masksPointer, maskCount, workW, workH,
+                        hFeature.AddrOfPinnedObject(), hHeight.AddrOfPinnedObject(),
+                        hValid.AddrOfPinnedObject(), enhancedPointer, roiBrightnessGray,
+                        hWork.AddrOfPinnedObject(), hCol.AddrOfPinnedObject());
+                }
             }
             finally
             {
@@ -309,6 +423,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 if (hHeight.IsAllocated) hHeight.Free();
                 if (hValid.IsAllocated) hValid.Free();
                 if (hEnhanced.IsAllocated) hEnhanced.Free();
+                if (hWork.IsAllocated) hWork.Free();
+                if (hCol.IsAllocated) hCol.Free();
             }
             return new GrayFeatureResult
             {
@@ -317,6 +433,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 DetectHeightMap = heights,
                 EnhancedGray = enhanced,
                 OutputValid = outputValid,
+                WorkGray = workGray,
+                ColumnProfile = colProfile,
                 LocalField = BuildPlaceholderField(workW, workH),
                 Width = workW,
                 Height = workH,

@@ -1,4 +1,4 @@
-using DefectRuleClassifier.Core.Models;
+using Plugin.FastDefectCoat.Core.Rules;
 using Plugin.FastDefectCoat.Models;
 using System;
 using System.Collections.Generic;
@@ -23,7 +23,7 @@ namespace Plugin.FastDefectCoat.Services
         private static readonly string[] SummaryHeaders =
         {
             "图像相对路径", "文件夹标签", "文件名", "文件夹索引", "结果", "候选缺陷数", "分类摘要", "耗时(ms)", "消息",
-            "是否超限合并", "网格最大边格数", "标准阈值",
+            "是否超限合并", "网格最大边格数", "标准阈值", "弱斑峰值阈值",
             "位置跟随", "检测模式", "横向单量(mm/px)", "纵向单量(mm/px)", "检测ROI", "预处理信息", "执行时间"
         };
 
@@ -167,7 +167,7 @@ namespace Plugin.FastDefectCoat.Services
                 summary.RelativeImagePath, summary.FolderLabel, summary.FileName, summary.FolderIndexText,
                 summary.Result, summary.CandidateCount, summary.ClassSummary, summary.ElapsedMs, summary.Message,
                 summary.IsOverflowMerged ? "是" : "否",
-                summary.HillGridSize, summary.HillStandardThreshold,
+                summary.HillGridSize, summary.HillStandardThreshold, summary.WeakSpotPeakThreshold,
                 summary.EnablePositionFollow ? "是" : "否",
                 summary.DetectModeText, summary.PixelToMmH, summary.PixelToMmV,
                 summary.RoiText, summary.PreprocessInfo, summary.ExecuteTime
@@ -189,8 +189,8 @@ namespace Plugin.FastDefectCoat.Services
                 GetFeature(features, "width_px"), GetFeature(features, "height_px"),
                 GetFeature(features, "mean_gray"), GetFeature(features, "polarity_id"), GetFeature(features, "bbox_width")
             };
-            foreach (FeatureTypeOption option in FeatureCatalog.All)
-                row.Add(GetFeature(features, option.FeatureKey));
+            foreach (FastFeatureOption option in FastFeatureCatalog.All)
+                row.Add(GetFeature(features, option.Key));
             return row.ToArray();
         }
 
@@ -366,8 +366,8 @@ namespace Plugin.FastDefectCoat.Services
 
         private static string[] BuildFeatureHeaders()
         {
-            return FeatureCatalog.All
-                .Select(item => string.Format("{0}[{1}]", item.DisplayName, item.FeatureKey))
+            return FastFeatureCatalog.All
+                .Select(item => string.Format("{0}[{1}]", item.DisplayName, item.Key))
                 .ToArray();
         }
 

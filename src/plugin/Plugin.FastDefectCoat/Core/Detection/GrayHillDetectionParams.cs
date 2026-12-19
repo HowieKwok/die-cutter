@@ -15,6 +15,19 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return value;
         }
 
+        public const double DefaultWeakSpotPeakThreshold = 0.75;
+        public const double MinWeakSpotPeakThreshold = 0.05;
+        public const double MaxWeakSpotPeakThreshold = 5.0;
+
+        /// <summary>弱斑匹配滤波峰值响应阈值归一化：非法值回退，范围 0.05~5.0（灰度级）。</summary>
+        public static double NormalizeWeakSpotPeakThreshold(double value, double fallback)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;
+            if (value < MinWeakSpotPeakThreshold) return MinWeakSpotPeakThreshold;
+            if (value > MaxWeakSpotPeakThreshold) return MaxWeakSpotPeakThreshold;
+            return value;
+        }
+
         public static GrayHillDefectOptions BuildOptions(double standardThreshold)
         {
             double tstd = NormalizeThreshold(standardThreshold, 0.5);

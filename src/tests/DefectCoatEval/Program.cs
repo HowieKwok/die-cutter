@@ -9,6 +9,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Plugin.FastDefectCoat.Core.Detection;
 using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Services;
 
@@ -21,7 +22,7 @@ namespace DefectCoatEval
     /// 分类口径：OK 图检出缺陷 → 待检；缺陷图检出缺陷 → NG；无检出 → OK（缺陷图为漏判）。
     /// 良率 = OK / (OK + NG)，待检不纳入统计。
     /// </summary>
-    internal static class Program
+    internal static partial class Program
     {
         private const int MatchTolerancePx = 8;
         private const int DefaultGridSize = 128;
@@ -37,6 +38,7 @@ namespace DefectCoatEval
             public double Gain = 1.0;
             public double Offset = 0.0;
             public double Brightness = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+            public double WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
             public int PreviewWidth = 2048;
             public bool DumpHeight = false;
             public bool EdgeCheck = false;
@@ -180,7 +182,8 @@ namespace DefectCoatEval
                 + " 高度图=" + opt.DumpHeight
                 + " Gain=" + opt.Gain.ToString("F3", CultureInfo.InvariantCulture)
                 + " Offset=" + opt.Offset.ToString("F1", CultureInfo.InvariantCulture)
-                + " 灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture));
+                + " 灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture)
+                + " 弱斑峰值阈值=" + opt.WeakSpotPeakThreshold.ToString("F2", CultureInfo.InvariantCulture));
 
             Stopwatch total = Stopwatch.StartNew();
             List<EvalRecord> records = new List<EvalRecord>();
@@ -378,6 +381,9 @@ namespace DefectCoatEval
                         break;
                     case "--brightness":
                         if (i + 1 < args.Length) opt.Brightness = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--weakpeak":
+                        if (i + 1 < args.Length) opt.WeakSpotPeakThreshold = double.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
                     case "--preview-width":
                         if (i + 1 < args.Length) opt.PreviewWidth = int.Parse(args[++i], CultureInfo.InvariantCulture);
@@ -1594,6 +1600,7 @@ namespace DefectCoatEval
             };
             GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
             List<RegionInfo> regions = BuildRegions(data, hill);
+            regions = OfflineRefineRegions(data, hill, source, opt);
             double maxAbs = MaxAbsDetectHeight(data);
             sw.Stop();
 

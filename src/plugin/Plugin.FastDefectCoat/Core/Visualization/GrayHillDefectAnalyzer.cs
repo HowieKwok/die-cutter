@@ -215,9 +215,38 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int count = values.Count;
             if (count == 0) return 0;
             float[] arr = values.ToArray();
-            Array.Sort(arr);
-            if ((count & 1) == 1) return arr[count / 2];
-            return ((double)arr[count / 2 - 1] + arr[count / 2]) * 0.5;
+            int mid = count / 2;
+            float hi = SelectKth(arr, 0, count - 1, mid);
+            if ((count & 1) == 1) return hi;
+            float lo = SelectKth(arr, 0, count - 1, mid - 1);
+            return ((double)lo + (double)hi) * 0.5;
+        }
+
+        /// <summary>Hoare 快速选择：返回区间第 k 小元素，值与原排序后取 arr[k] 完全一致。</summary>
+        private static float SelectKth(float[] data, int left, int right, int k)
+        {
+            while (left < right)
+            {
+                float pivot = data[(left + right) >> 1];
+                int i = left, j = right;
+                while (i <= j)
+                {
+                    while (data[i] < pivot) i++;
+                    while (data[j] > pivot) j--;
+                    if (i <= j)
+                    {
+                        float tmp = data[i];
+                        data[i] = data[j];
+                        data[j] = tmp;
+                        i++;
+                        j--;
+                    }
+                }
+                if (k <= j) right = j;
+                else if (k >= i) left = i;
+                else break;
+            }
+            return data[k];
         }
 
         private static bool IsDiagonalBlocked(bool[] blocked, int gw, int r, int c, int nr, int nc)

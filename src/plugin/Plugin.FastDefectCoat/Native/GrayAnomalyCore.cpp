@@ -182,6 +182,7 @@ namespace
     static std::mutex g_callMutex;
     static std::vector<float> g_arena;
     static std::vector<unsigned char> g_validArena;
+    static std::vector<float> g_blobArena;
 
     // ---------------- 基础工具 ----------------
     static inline float fast_median_select(std::vector<float>& v)
@@ -597,13 +598,48 @@ namespace
         }
     }
 
+    // AVX2 精确字节块求和：32 字节一批，sad_epu8 累加到 4 个 64 位通道，结果与逐字节 double 累加精确相等
+    static inline unsigned long long SumBytesAvx2(const unsigned char* p, int n)
+    {
+        unsigned long long tailSum = 0;
+        int i = 0;
+        __m256i acc = _mm256_setzero_si256();
+        const __m256i zero = _mm256_setzero_si256();
+        for (; i + 32 <= n; i += 32)
+        {
+            __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+            acc = _mm256_add_epi64(acc, _mm256_sad_epu8(v, zero));
+        }
+        if (i + 16 <= n)
+        {
+            __m128i v16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+            __m128i s = _mm_sad_epu8(v16, _mm_setzero_si128());
+            uint64_t parts[2];
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(parts), s);
+            tailSum += parts[0] + parts[1];
+            i += 16;
+        }
+        if (i + 8 <= n)
+        {
+            __m128i v8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p + i));
+            __m128i s = _mm_sad_epu8(v8, _mm_setzero_si128());
+            tailSum += (unsigned long long)_mm_cvtsi128_si64(s);
+            i += 8;
+        }
+        for (; i < n; ++i) tailSum += p[i];
+        unsigned long long lanes[4];
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(lanes), acc);
+        return lanes[0] + lanes[1] + lanes[2] + lanes[3] + tailSum;
+    }
+
     // ---------------- 主算法 ----------------
-    static int RunAlgorithm(const void* gray, int isFloat, int srcW, int srcH,
+    static int RunAlgorithm(const void* gray, int isFloat, int srcW, int srcH, int srcStride,
         const int* masks, int maskCount, int workW, int workH,
         float* outFeature, float* outHeight, unsigned char* outValid, unsigned char* outEnhanced,
-        double roiBrightnessGray)
+        double roiBrightnessGray, float* outWork, float* outColProfile)
     {
         std::lock_guard<std::mutex> callLock(g_callMutex);
+        if (srcStride < srcW) srcStride = srcW;
         if (std::isnan(roiBrightnessGray) || std::isinf(roiBrightnessGray)) roiBrightnessGray = 73.0;
         if (roiBrightnessGray < 19.0) roiBrightnessGray = 19.0;
         if (roiBrightnessGray > 255.0) roiBrightnessGray = 255.0;
@@ -643,60 +679,99 @@ namespace
 
         // 1) 工作尺度块均值降采样（整数块边界，与 C# 一致）
         {
+            // 列边界与块宽度只依赖 workW/srcW，预计算避免每行重复除法
+            std::vector<int> colBegin(workW), colEndBound(workW);
+            for (int wx = 0; wx < workW; ++wx)
+            {
+                int c0 = (int)((long long)wx * srcW / workW);
+                int c1 = (int)((long long)(wx + 1) * srcW / workW);
+                if (c1 <= c0) c1 = std::min(srcW, c0 + 1);
+                colBegin[wx] = c0;
+                colEndBound[wx] = c1;
+            }
             std::atomic<int> invalidAtomic(0);
             int grain = std::max(1, workH / (pool.Threads() * 3));
             if (grain > 8) grain = 8;
             pool.ParallelFor(0, workH, grain, [&](int wys, int wye)
             {
                 int localInvalid = 0;
+                std::vector<unsigned long long> byteSums(workW);
                 for (int wy = wys; wy < wye; ++wy)
                 {
                     int r0 = (int)((long long)wy * srcH / workH);
                     int r1 = (int)((long long)(wy + 1) * srcH / workH);
                     if (r1 <= r0) r1 = std::min(srcH, r0 + 1);
-                    for (int wx = 0; wx < workW; ++wx)
+                    if (!isFloat)
                     {
-                        int c0 = (int)((long long)wx * srcW / workW);
-                        int c1 = (int)((long long)(wx + 1) * srcW / workW);
-                        if (c1 <= c0) c1 = std::min(srcW, c0 + 1);
-                        bool masked = false;
-                        if (maskCount > 0)
+                        // 字节路径：按源行顺序读内存（顺序流水）累加到各列块，再用 AVX2 精确整数求和
+                        std::fill(byteSums.begin(), byteSums.end(), 0ULL);
+                        const unsigned char* bytes = static_cast<const unsigned char*>(gray);
+                        for (int r = r0; r < r1; ++r)
                         {
-                            int rEnd = r1 - 1;
-                            int cEnd = c1 - 1;
-                            for (int m = 0; m < maskCount; ++m)
+                            const unsigned char* row = bytes + (size_t)r * srcStride;
+                            for (int wx = 0; wx < workW; ++wx)
                             {
-                                const int* rect = masks + m * 4;
-                                int x1 = rect[0], y1 = rect[1], x2 = rect[2], y2 = rect[3];
-                                if (y1 <= rEnd && y2 >= r0 && x1 <= cEnd && x2 >= c0)
-                                {
-                                    masked = true;
-                                    break;
-                                }
+                                int c0 = colBegin[wx];
+                                int c1 = colEndBound[wx];
+                                byteSums[wx] += SumBytesAvx2(row + c0, c1 - c0);
                             }
                         }
-                        double sum = 0.0;
-                        int n = 0;
-                        bool badFloat = false;
-                        if (!isFloat)
+                        int rowSpan = r1 - r0;
+                        for (int wx = 0; wx < workW; ++wx)
                         {
-                            const unsigned char* bytes = static_cast<const unsigned char*>(gray);
-                            for (int r = r0; r < r1; ++r)
+                            int c0 = colBegin[wx];
+                            int c1 = colEndBound[wx];
+                            bool masked = false;
+                            if (maskCount > 0)
                             {
-                                const unsigned char* row = bytes + (size_t)r * srcW;
-                                for (int c = c0; c < c1; ++c)
+                                int rEnd = r1 - 1;
+                                int cEnd = c1 - 1;
+                                for (int m = 0; m < maskCount; ++m)
                                 {
-                                    sum += row[c];
-                                    ++n;
+                                    const int* rect = masks + m * 4;
+                                    int x1 = rect[0], y1 = rect[1], x2 = rect[2], y2 = rect[3];
+                                    if (y1 <= rEnd && y2 >= r0 && x1 <= cEnd && x2 >= c0)
+                                    {
+                                        masked = true;
+                                        break;
+                                    }
                                 }
                             }
+                            int n = rowSpan * (c1 - c0);
+                            int idx = wy * workW + wx;
+                            work[idx] = n > 0 ? (float)((double)byteSums[wx] / n) : 0.0f;
+                            workValid[idx] = masked ? 0 : 1;
                         }
-                        else
+                    }
+                    else
+                    {
+                        const float* floats = static_cast<const float*>(gray);
+                        for (int wx = 0; wx < workW; ++wx)
                         {
-                            const float* floats = static_cast<const float*>(gray);
+                            int c0 = colBegin[wx];
+                            int c1 = colEndBound[wx];
+                            bool masked = false;
+                            if (maskCount > 0)
+                            {
+                                int rEnd = r1 - 1;
+                                int cEnd = c1 - 1;
+                                for (int m = 0; m < maskCount; ++m)
+                                {
+                                    const int* rect = masks + m * 4;
+                                    int x1 = rect[0], y1 = rect[1], x2 = rect[2], y2 = rect[3];
+                                    if (y1 <= rEnd && y2 >= r0 && x1 <= cEnd && x2 >= c0)
+                                    {
+                                        masked = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            double sum = 0.0;
+                            int n = 0;
+                            bool badFloat = false;
                             for (int r = r0; r < r1; ++r)
                             {
-                                const float* row = floats + (size_t)r * srcW;
+                                const float* row = floats + (size_t)r * srcStride;
                                 for (int c = c0; c < c1; ++c)
                                 {
                                     float v = row[c];
@@ -710,10 +785,10 @@ namespace
                                     ++n;
                                 }
                             }
+                            int idx = wy * workW + wx;
+                            work[idx] = n > 0 ? (float)(sum / n) : 0.0f;
+                            workValid[idx] = (!masked && !badFloat) ? 1 : 0;
                         }
-                        int idx = wy * workW + wx;
-                        work[idx] = n > 0 ? (float)(sum / n) : 0.0f;
-                        workValid[idx] = (!masked && !badFloat) ? 1 : 0;
                     }
                 }
                 if (localInvalid > 0) invalidAtomic.fetch_add(localInvalid);
@@ -753,6 +828,7 @@ namespace
             }
         }
 
+
         // 3) 水平带通道（并行分块）
         {
             Kernel kx = make_kernel(96.0);
@@ -776,6 +852,7 @@ namespace
                     zBand[off + x] = (float)(((double)resp[off + x] - (double)med) / scale);
             }
         }
+
 
         // 4) 通用多尺度 DoG 通道
         std::memset(zGen, 0, sizeof(float) * (size_t)workCount);
@@ -964,6 +1041,7 @@ namespace
             }
         }
 
+
         // 5) 垂直列剖面通道
         std::vector<float> zVert(workW, 0.0f);
         {
@@ -1001,6 +1079,7 @@ namespace
             }
         }
 
+
         // 6) 合并三通道并映射高度
         for (int y = 0; y < workH; ++y)
         {
@@ -1029,7 +1108,9 @@ namespace
             }
         }
 
-        // 7) 显示底图拉伸（2%~98%，仅有效块）
+
+        // 7) 显示底图拉伸（2%~98%，仅有效块）；检测热路径不传 outEnhanced 时跳过
+        if (outEnhanced != nullptr)
         {
             int hist[256] = { 0 };
             int validCount = 0;
@@ -1073,16 +1154,251 @@ namespace
                 }
             }
         }
+        if (outWork != nullptr)
+            std::memcpy(outWork, work, sizeof(float) * (size_t)workCount);
+        if (outColProfile != nullptr)
+            std::memcpy(outColProfile, colProfile.data(), sizeof(float) * (size_t)workW);
         return invalidFloatCount;
     }
+
+    // ---------------- 弱斑匹配滤波（箱式高斯差分，与 C# GrayDefectRefiner 一致） ----------------
+    static int BoxSizeForSigma(double sigma)
+    {
+        double w = std::sqrt(12.0 * sigma * sigma / 3.0 + 1.0);
+        int size = (int)std::nearbyint(w);
+        if (size < 1) size = 1;
+        return size;
+    }
+
+    static void BoxHorizontalN(const float* src, float* dst, int w, int h, int size)
+    {
+        int half = size / 2;
+        int addOffset = size - half;
+        float inv = 1.0f / (float)size;
+        for (int y = 0; y < h; ++y)
+        {
+            const float* srow = src + (size_t)y * w;
+            float* drow = dst + (size_t)y * w;
+            float sum = 0.0f;
+            for (int k = 0; k < size; ++k)
+            {
+                int idx = k - half;
+                if (idx < 0) idx = 0;
+                else if (idx >= w) idx = w - 1;
+                sum += srow[idx];
+            }
+            int x = 0;
+            int leftEnd = half < w ? half : w;
+            for (; x < leftEnd; ++x)
+            {
+                drow[x] = sum * inv;
+                int addIdx = x + addOffset;
+                if (addIdx >= w) addIdx = w - 1;
+                sum += srow[addIdx] - srow[0];
+            }
+            int upper = w - 1 - addOffset;
+            for (; x <= upper; ++x)
+            {
+                drow[x] = sum * inv;
+                sum += srow[x + addOffset] - srow[x - half];
+            }
+            for (; x < w; ++x)
+            {
+                drow[x] = sum * inv;
+                sum += srow[w - 1] - srow[x - half];
+            }
+        }
+    }
+
+    static void BoxVerticalN(const float* src, float* dst, int w, int h, int size)
+    {
+        int half = size / 2;
+        int addOffset = size - half;
+        float inv = 1.0f / (float)size;
+        int x = 0;
+        const __m256 invV = _mm256_set1_ps(inv);
+        for (; x + 8 <= w; x += 8)
+        {
+            __m256 sum = _mm256_setzero_ps();
+            for (int k = 0; k < size; ++k)
+            {
+                int idx = k - half;
+                if (idx < 0) idx = 0;
+                else if (idx >= h) idx = h - 1;
+                sum = _mm256_add_ps(sum, _mm256_loadu_ps(src + (size_t)idx * w + x));
+            }
+            int y = 0;
+            int topEnd = half < h ? half : h;
+            for (; y < topEnd; ++y)
+            {
+                _mm256_storeu_ps(dst + (size_t)y * w + x, _mm256_mul_ps(sum, invV));
+                int addIdx = y + addOffset;
+                if (addIdx >= h) addIdx = h - 1;
+                __m256 add = _mm256_loadu_ps(src + (size_t)addIdx * w + x);
+                __m256 rem = _mm256_loadu_ps(src + x);
+                sum = _mm256_add_ps(sum, _mm256_sub_ps(add, rem));
+            }
+            int upper = h - 1 - addOffset;
+            for (; y <= upper; ++y)
+            {
+                _mm256_storeu_ps(dst + (size_t)y * w + x, _mm256_mul_ps(sum, invV));
+                __m256 add = _mm256_loadu_ps(src + (size_t)(y + addOffset) * w + x);
+                __m256 rem = _mm256_loadu_ps(src + (size_t)(y - half) * w + x);
+                sum = _mm256_add_ps(sum, _mm256_sub_ps(add, rem));
+            }
+            for (; y < h; ++y)
+            {
+                _mm256_storeu_ps(dst + (size_t)y * w + x, _mm256_mul_ps(sum, invV));
+                __m256 add = _mm256_loadu_ps(src + (size_t)(h - 1) * w + x);
+                __m256 rem = _mm256_loadu_ps(src + (size_t)(y - half) * w + x);
+                sum = _mm256_add_ps(sum, _mm256_sub_ps(add, rem));
+            }
+        }
+        for (; x < w; ++x)
+        {
+            float sum = 0.0f;
+            for (int k = 0; k < size; ++k)
+            {
+                int idx = k - half;
+                if (idx < 0) idx = 0;
+                else if (idx >= h) idx = h - 1;
+                sum += src[(size_t)idx * w + x];
+            }
+            int y = 0;
+            int topEnd = half < h ? half : h;
+            for (; y < topEnd; ++y)
+            {
+                dst[(size_t)y * w + x] = sum * inv;
+                int addIdx = y + addOffset;
+                if (addIdx >= h) addIdx = h - 1;
+                sum += src[(size_t)addIdx * w + x] - src[x];
+            }
+            int upper = h - 1 - addOffset;
+            for (; y <= upper; ++y)
+            {
+                dst[(size_t)y * w + x] = sum * inv;
+                sum += src[(size_t)(y + addOffset) * w + x] - src[(size_t)(y - half) * w + x];
+            }
+            for (; y < h; ++y)
+            {
+                dst[(size_t)y * w + x] = sum * inv;
+                sum += src[(size_t)(h - 1) * w + x] - src[(size_t)(y - half) * w + x];
+            }
+        }
+    }
+
+    static void BoxBlur3N(const float* src, float* dst, float* bufA, float* bufB, int w, int h, int size)
+    {
+        if (size <= 1)
+        {
+            std::memcpy(dst, src, sizeof(float) * (size_t)w * h);
+            return;
+        }
+        BoxHorizontalN(src, bufA, w, h, size);
+        BoxVerticalN(bufA, bufB, w, h, size);
+        BoxHorizontalN(bufB, bufA, w, h, size);
+        BoxVerticalN(bufA, bufB, w, h, size);
+        BoxHorizontalN(bufB, bufA, w, h, size);
+        BoxVerticalN(bufA, dst, w, h, size);
+    }
+
+    static int RunBlobResponse(const float* residual, const unsigned char* valid, int w, int h,
+        float* outResp, signed char* outSign, unsigned char* outScale)
+    {
+        if (residual == nullptr || valid == nullptr || outResp == nullptr
+            || outSign == nullptr || outScale == nullptr || w <= 0 || h <= 0)
+            return 1;
+        std::lock_guard<std::mutex> callLock(g_callMutex);
+        WorkPool& pool = WorkPool::Instance();
+        const int n = w * h;
+        const int scaleCount = 4;
+        const double scales[scaleCount] = { 3.0, 6.5, 9.0, 12.0 };
+        const int blurCount = scaleCount * 2;
+        size_t need = (size_t)n * (size_t)(blurCount * 3);
+        if (g_blobArena.size() < need) g_blobArena.resize(need);
+        float* base = g_blobArena.data();
+
+        pool.ParallelFor(0, blurCount, 1, [&](int ts, int te)
+        {
+            for (int task = ts; task < te; ++task)
+            {
+                int si = task >> 1;
+                double sigma = scales[si] * ((task & 1) == 0 ? 1.0 : 1.6);
+                int box = BoxSizeForSigma(sigma);
+                float* out = base + (size_t)task * n;
+                float* bufA = base + (size_t)(blurCount + task) * n;
+                float* bufB = base + (size_t)(blurCount * 2 + task) * n;
+                BoxBlur3N(residual, out, bufA, bufB, w, h, box);
+            }
+        });
+
+        int grain = std::max(1, h / (pool.Threads() * 3));
+        if (grain > 8) grain = 8;
+        pool.ParallelFor(0, h, grain, [&](int ys, int ye)
+        {
+            for (int y = ys; y < ye; ++y)
+            {
+                int off = y * w;
+                for (int x = 0; x < w; ++x)
+                {
+                    int i = off + x;
+                    if (!valid[i])
+                    {
+                        outResp[i] = 0.0f;
+                        outSign[i] = 0;
+                        outScale[i] = 0;
+                        continue;
+                    }
+                    float best = 0.0f;
+                    signed char sign = 0;
+                    unsigned char scale = 0;
+                    for (int si = 0; si < scaleCount; ++si)
+                    {
+                        const float* g1 = base + (size_t)(si * 2) * n;
+                        const float* g2 = base + (size_t)(si * 2 + 1) * n;
+                        float d = g1[i] - g2[i];
+                        float ad = d >= 0.0f ? d : -d;
+                        if (ad > best)
+                        {
+                            best = ad;
+                            sign = d >= 0.0f ? (signed char)1 : (signed char)-1;
+                            scale = (unsigned char)si;
+                        }
+                    }
+                    outResp[i] = best;
+                    outSign[i] = sign;
+                    outScale[i] = scale;
+                }
+            }
+        });
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int __cdecl fd_blob_response(
+    const float* residual, const unsigned char* valid, int w, int h,
+    float* outResp, signed char* outSign, unsigned char* outScale)
+{
+    return RunBlobResponse(residual, valid, w, h, outResp, outSign, outScale);
 }
 
 extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze(
     const void* gray, int isFloat, int srcW, int srcH,
     const int* masks, int maskCount, int workW, int workH,
     float* outFeature, float* outHeight, unsigned char* outValid, unsigned char* outEnhanced,
-    double roiBrightnessGray)
+    double roiBrightnessGray, float* outWork, float* outColProfile)
 {
-    return RunAlgorithm(gray, isFloat, srcW, srcH, masks, maskCount, workW, workH,
-        outFeature, outHeight, outValid, outEnhanced, roiBrightnessGray);
+    return RunAlgorithm(gray, isFloat, srcW, srcH, srcW, masks, maskCount, workW, workH,
+        outFeature, outHeight, outValid, outEnhanced, roiBrightnessGray, outWork, outColProfile);
+}
+
+// 零拷贝入口：gray 指向整图 ROI 左上角像素，srcW/srcH 为 ROI 宽高，srcStride 为整图行宽
+extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze_strided(
+    const void* gray, int isFloat, int srcW, int srcH, int srcStride,
+    const int* masks, int maskCount, int workW, int workH,
+    float* outFeature, float* outHeight, unsigned char* outValid, unsigned char* outEnhanced,
+    double roiBrightnessGray, float* outWork, float* outColProfile)
+{
+    return RunAlgorithm(gray, isFloat, srcW, srcH, srcStride, masks, maskCount, workW, workH,
+        outFeature, outHeight, outValid, outEnhanced, roiBrightnessGray, outWork, outColProfile);
 }

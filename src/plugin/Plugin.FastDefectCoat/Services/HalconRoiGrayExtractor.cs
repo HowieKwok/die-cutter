@@ -133,6 +133,78 @@ namespace Plugin.FastDefectCoat.Services
         }
 
         /// <summary>
+        /// 检测热路径专用：不拷贝像素，返回指向 HALCON 原图 ROI 左上角的只读指针视图（仅单通道 byte 图）。
+        /// 返回的 source 依赖 image 存活，调用方必须保证 image 在整个读取期间不被释放。
+        /// 非单通道或非 byte 图返回 false，由调用方回退 TryExtract 拷贝路径。
+        /// </summary>
+        public static bool TryExtractView(HObject image, CoatRoiParam localRoi,
+            out GrayRoiSource source, out string error)
+        {
+            source = null;
+            error = string.Empty;
+            try
+            {
+                if (!HasObject(image)) { error = "当前无图像"; return false; }
+                if (localRoi == null) { error = "检测ROI为空"; return false; }
+
+                HOperatorSet.GetImageSize(image, out HTuple widthTuple, out HTuple heightTuple);
+                int imageWidth = widthTuple.I;
+                int imageHeight = heightTuple.I;
+                if (imageWidth <= 0 || imageHeight <= 0) { error = "图像尺寸无效"; return false; }
+
+                RoiRect rect = new RoiRect(localRoi.Row1, localRoi.Col1, localRoi.Row2, localRoi.Col2);
+                if (!GraySurfaceNormalizer.TryClipRect(imageWidth, imageHeight, rect,
+                    out int row1, out int col1, out int row2, out int col2))
+                {
+                    error = "检测ROI超出图像范围";
+                    return false;
+                }
+
+                HOperatorSet.CountChannels(image, out HTuple channels);
+                if (channels.I != 1) { error = "非单通道图像"; return false; }
+                HOperatorSet.GetImageType(image, out HTuple typeTuple);
+                if (!string.Equals(typeTuple.S, "byte", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "非byte图像";
+                    return false;
+                }
+
+                HOperatorSet.GetImagePointer1(image, out HTuple pointerTuple, out HTuple _, out HTuple ptrWidth, out HTuple ptrHeight);
+                int pointerWidth = ptrWidth.I;
+                int pointerHeight = ptrHeight.I;
+                if (pointerWidth != imageWidth || pointerHeight != imageHeight || pointerWidth <= 0 || pointerHeight <= 0)
+                {
+                    error = "图像指针尺寸不一致";
+                    return false;
+                }
+                IntPtr basePointer = pointerTuple[0].IP;
+                if (basePointer == IntPtr.Zero) { error = "图像指针为空"; return false; }
+
+                int roiWidth = col2 - col1 + 1;
+                int roiHeight = row2 - row1 + 1;
+                long offset = (long)row1 * pointerWidth + col1;
+                if (offset < 0 || offset > int.MaxValue) { error = "图像指针偏移越界"; return false; }
+                source = new GrayRoiSource
+                {
+                    Row0 = row1,
+                    Col0 = col1,
+                    Width = roiWidth,
+                    Height = roiHeight,
+                    PixelPointer = IntPtr.Add(basePointer, (int)offset),
+                    Stride = pointerWidth,
+                    PixelIsFloat = false
+                };
+                return true;
+            }
+            catch (Exception ex)
+            {
+                source = null;
+                error = "读取ROI指针失败：" + ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>
         /// 生成整幅原图的平面贴图与显示灰度缓冲；多通道图像优先保留彩色贴图，灰度用于悬停提示，
         /// 非 byte 图像按显示需要转为 byte。只读外部 image，不接管所有权。
         /// </summary>

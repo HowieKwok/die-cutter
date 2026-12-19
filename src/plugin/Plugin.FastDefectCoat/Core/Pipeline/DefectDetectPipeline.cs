@@ -1,9 +1,9 @@
 using DefectRuleClassifier.Core.Classifiers;
-using Plugin.FastDefectCoat.Core.Visualization;
-using DefectRuleClassifier.Core.Features;
 using DefectRuleClassifier.Core.Models;
 using HalconDotNet;
 using Plugin.FastDefectCoat.Core.Detection;
+using Plugin.FastDefectCoat.Core.Rules;
+using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Models;
 using System;
 using System.Collections.Generic;
@@ -20,12 +20,12 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
     {
         /// <summary>检测器接口实现，当前为 GrayHillDefectDetector。</summary>
         private readonly IDefectDetector detector;
-        /// <summary>特征值规则分类器，按 FeatureRuleConfig.NgTypes 顺序对候选缺陷做分类。</summary>
-        private readonly IDefectClassifier featureRuleClassifier;
-        /// <summary>特征提取器实例。规则分类只按规则需要提取特征，避免检测阶段一次性计算全部特征。</summary>
-        private readonly DefectFeatureExtractor featureExtractor = new DefectFeatureExtractor();
+        /// <summary>FastDefectCoat 规则分类器，按 FastRuleConfig.NgTypes 顺序对候选缺陷做分类。</summary>
+        private readonly FastRuleClassifier featureRuleClassifier;
+        /// <summary>Fast 特征提取器实例。规则分类只按规则需要提取特征。</summary>
+        private readonly FastFeatureExtractor featureExtractor = new FastFeatureExtractor();
 
-        public DefectDetectPipeline(IDefectDetector detector, IDefectClassifier featureRuleClassifier)
+        public DefectDetectPipeline(IDefectDetector detector, FastRuleClassifier featureRuleClassifier)
         {
             this.detector = detector;
             this.featureRuleClassifier = featureRuleClassifier;
@@ -35,10 +35,10 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
         /// 将主参数转换为检测请求。检测执行与三维显示控制器共用，保证 ROI/参数口径一致。
         /// </summary>
         public static DefectDetectRequest CreateDetectRequest(ParamsFastDefectCoat parameters,
-            FeatureRuleClassifierConfig featureConfig)
+            FastRuleConfig featureConfig)
         {
             parameters = parameters ?? new ParamsFastDefectCoat();
-            featureConfig = featureConfig ?? new FeatureRuleClassifierConfig();
+            featureConfig = featureConfig ?? new FastRuleConfig();
             return new DefectDetectRequest
             {
                 Image = parameters.ho_Image,
@@ -56,8 +56,11 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 CurrentAngle = parameters.CurrentAngle,
                 PixelToMmH = parameters.PixelToMmH,
                 PixelToMmV = parameters.PixelToMmV,
+                MinCandidateArea = parameters.MinCandidateArea,
                 HillGridSize = parameters.HillGridSize,
                 HillStandardThreshold = parameters.HillStandardThreshold,
+                WeakSpotPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                    parameters.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold),
                 RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(parameters.RoiBrightnessGray),
                 EnableCandidateCountLimit = parameters.EnableFeatureRuleClassify && featureConfig.EnableCandidateCountLimit,
                 MaxCandidateCount = featureConfig.MaxCandidateCount,
@@ -68,9 +71,9 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
         /// <summary>
         /// 执行完整检测流程。返回对象拥有本次检测和分类输出的释放责任。
         /// </summary>
-        public DefectDetectRunResult Run(ParamsFastDefectCoat parameters, FeatureRuleClassifierConfig featureConfig)
+        public DefectDetectRunResult Run(ParamsFastDefectCoat parameters, FastRuleConfig featureConfig)
         {
-            featureConfig = featureConfig ?? new FeatureRuleClassifierConfig();
+            featureConfig = featureConfig ?? new FastRuleConfig();
             DefectDetectRequest detectRequest = CreateDetectRequest(parameters, featureConfig);
 
             DefectDetectResult detectResult = null;
@@ -88,11 +91,10 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 // 候选总数硬上限已经在检测阶段处理：直接输出合并结果并结束流程。
                 if (detectResult.IsCandidateCountOverflow)
                 {
-                    NgTypeRule overflowRule = featureConfig.CreateOverflowRuleForRuntime(detectResult.OverflowClassName);
                     output.Results.Add(BuildUnionOverflowResult(
                         parameters.ho_Image,
                         detectResult,
-                        overflowRule,
+                        featureConfig.GetOverflowClassName(detectResult.OverflowClassName),
                         "检测候选数量超限",
                         detectResult.OverflowCandidateCount,
                         detectResult.OverflowCandidateLimit));
@@ -121,21 +123,20 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
         public IList<NgDefectResult> Classify(
             ParamsFastDefectCoat parameters,
             DefectDetectResult detectResult,
-            FeatureRuleClassifierConfig featureConfig = null,
+            FastRuleConfig featureConfig = null,
             HObject featureImage = null)
         {
-            featureConfig = featureConfig ?? new FeatureRuleClassifierConfig();
+            featureConfig = featureConfig ?? new FastRuleConfig();
             List<NgDefectResult> output = new List<NgDefectResult>();
             List<DefectCandidate> unresolved = (detectResult.Candidates ?? new List<DefectCandidate>()).ToList();
             if (unresolved.Count == 0)
             {
                 if (detectResult.IsCandidateCountOverflow)
                 {
-                    NgTypeRule overflowRule = featureConfig.CreateOverflowRuleForRuntime(detectResult.OverflowClassName);
                     output.Add(BuildUnionOverflowResult(
                         parameters == null ? null : parameters.ho_Image,
                         detectResult,
-                        overflowRule,
+                        featureConfig.GetOverflowClassName(detectResult.OverflowClassName),
                         "检测候选数量超限",
                         detectResult.OverflowCandidateCount,
                         detectResult.OverflowCandidateLimit));
@@ -158,17 +159,21 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
             return output.OrderBy(item => item.Index).ToList();
         }
 
-        /// <summary>调用特征值规则分类器判断单个候选。</summary>
-        private DefectClassifyDecision ClassifyByFeatureRule(FeatureRuleClassifierConfig featureConfig, DefectCandidate candidate, HObject featureImage)
+        /// <summary>调用 Fast 规则分类器判断单个候选。</summary>
+        private DefectClassifyDecision ClassifyByFeatureRule(FastRuleConfig featureConfig, DefectCandidate candidate,
+            HObject featureImage, double roiBrightnessGray)
         {
-            return featureRuleClassifier.Classify(new DefectClassifyContext
+            return featureRuleClassifier.Classify(featureConfig, candidate, new FastFeatureContext
             {
-                Candidate = candidate,
-                NgTypes = featureConfig.NgTypes,
-                ClassifierEnabled = true,
-                FeatureExtractor = featureExtractor,
-                FeatureContext = BuildFeatureContext(candidate, featureImage)
-            });
+                Image = featureImage,
+                DefectRegion = candidate.Region,
+                WidthPx = candidate.WidthPx,
+                HeightPx = candidate.HeightPx,
+                PixelToMmH = candidate.PixelToMmH,
+                PixelToMmV = candidate.PixelToMmV,
+                RoiBrightnessGray = roiBrightnessGray,
+                FeatureBag = candidate.Features
+            }, featureExtractor);
         }
 
         /// <summary>
@@ -176,7 +181,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
         /// </summary>
         private List<DefectCandidate> RunFeatureRuleClassify(
             ParamsFastDefectCoat parameters,
-            FeatureRuleClassifierConfig featureConfig,
+            FastRuleConfig featureConfig,
             List<DefectCandidate> candidatesToClassify,
             List<NgDefectResult> output,
             HObject featureImage)
@@ -189,16 +194,20 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 out List<DefectCandidate> enterFeatureClassify,
                 out List<DefectCandidate> skipFeatureClassify);
 
-            NgTypeRule enterLimitRule = featureConfig.CreateOverflowRuleForRuntime();
+            string overflowClassName = featureConfig.GetOverflowClassName();
             foreach (DefectCandidate candidate in skipFeatureClassify)
             {
                 output.Add(BuildOverflowCandidateResult(
                     candidate,
-                    enterLimitRule,
+                    overflowClassName,
                     "特征值分类进入数量限制",
                     candidatesToClassify.Count,
                     featureConfig.MaxEnterClassifyCount));
             }
+
+            // 未配置任何规则时结果恒为未分类，直接交给外层统一输出，省掉并行派发与分类器遍历
+            if (featureConfig.NgTypes == null || featureConfig.NgTypes.Count == 0)
+                return enterFeatureClassify;
 
             // 第二步：逐个候选按规则优先级匹配。并行只负责算分类结果，单线程按原顺序回收。
             DefectClassifyDecision[] decisions = new DefectClassifyDecision[enterFeatureClassify.Count];
@@ -212,7 +221,8 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 i =>
                 {
                     DefectCandidate candidate = enterFeatureClassify[i];
-                    decisions[i] = ClassifyByFeatureRule(featureConfig, candidate, featureImage);
+                    double roiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(parameters.RoiBrightnessGray);
+                    decisions[i] = ClassifyByFeatureRule(featureConfig, candidate, featureImage, roiBrightnessGray);
                 });
 
             List<DefectCandidate> unresolved = new List<DefectCandidate>();
@@ -259,27 +269,17 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
         }
 
         /// <summary>为一个被分类进入数量限制跳过的候选构造输出结果。</summary>
-        private static NgDefectResult BuildOverflowCandidateResult(DefectCandidate candidate, NgTypeRule rule, string source, int count, int limit)
+        private static NgDefectResult BuildOverflowCandidateResult(DefectCandidate candidate, string className, string source, int count, int limit)
         {
-            string judgeMessage = "判定条件未启用";
-            if (rule.EnableJudgeCondition && !SpecRuleClassifier.MatchJudgeConditionForExternal(rule, candidate, out judgeMessage))
-            {
-                return BuildResult(
-                    candidate,
-                    rule.Name,
-                    "未达到设定要求",
-                    string.Format("{0}：候选数量 {1}，限制 {2}；输出 {3}，但尺寸判定未通过：{4}", source, count, limit, rule.Name, judgeMessage));
-            }
-
             return BuildResult(
                 candidate,
-                rule.Name,
+                className,
                 source,
-                string.Format("{0}：候选数量 {1}，限制 {2}；未进入当前分类对象，直接按 {3} 输出。{4}", source, count, limit, rule.Name, judgeMessage));
+                string.Format("{0}：候选数量 {1}，限制 {2}；未进入当前分类对象，直接按 {3} 输出。", source, count, limit, className));
         }
 
         /// <summary>候选总数硬上限触发时构造合并区域结果。</summary>
-        private static NgDefectResult BuildUnionOverflowResult(HObject sourceImage, DefectDetectResult detectResult, NgTypeRule rule, string source, int count, int limit)
+        private static NgDefectResult BuildUnionOverflowResult(HObject sourceImage, DefectDetectResult detectResult, string className, string source, int count, int limit)
         {
             HObject unionRegion = CopyHObject(detectResult == null ? null : detectResult.OverflowRegion)
                 ?? CopyHObject(detectResult == null ? null : detectResult.ResultRegion);
@@ -290,34 +290,15 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
             {
                 NgDefectResult result = BuildAggregateResult(sourceImage, detectResult, unionRegion);
                 unionRegion = null;
-                string judgeMessage = "判定条件未启用";
-                if (rule.EnableJudgeCondition && !MatchJudgeCondition(rule, result, out judgeMessage))
-                {
-                    result.ClassName = rule.Name;
-                    result.Source = "未达到设定要求";
-                    result.HitRule = string.Format("{0}：候选数量 {1} > 限制 {2}，合并输出 {3}，但尺寸判定未通过：{4}", source, count, limit, rule.Name, judgeMessage);
-                    return result;
-                }
-
-                result.ClassName = rule.Name;
+                result.ClassName = className;
                 result.Source = source;
-                result.HitRule = string.Format("{0}：候选数量 {1} > 限制 {2}，直接使用检测阶段合并区域并按 {3} 输出。{4}", source, count, limit, rule.Name, judgeMessage);
+                result.HitRule = string.Format("{0}：候选数量 {1} > 限制 {2}，直接使用检测阶段合并区域并按 {3} 输出。", source, count, limit, className);
                 return result;
             }
             finally
             {
                 unionRegion?.Dispose();
             }
-        }
-
-        /// <summary>用合并结果临时包装成 DefectCandidate，复用规则分类器的长宽面积判定逻辑。</summary>
-        private static bool MatchJudgeCondition(NgTypeRule rule, NgDefectResult result, out string message)
-        {
-            DefectCandidate candidate = new DefectCandidate
-            {
-                Features = result.Features
-            };
-            return SpecRuleClassifier.MatchJudgeConditionForExternal(rule, candidate, out message);
         }
 
         /// <summary>从合并 Region 构造一个聚合缺陷结果。</summary>
@@ -449,24 +430,6 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 DarkRegion = CopyHObject(candidate.DarkRegion),
                 LightRegion = CopyHObject(candidate.LightRegion),
                 InvalidRegion = CopyHObject(candidate.InvalidRegion),
-                WidthPx = candidate.WidthPx,
-                HeightPx = candidate.HeightPx,
-                PixelToMmH = candidate.PixelToMmH,
-                PixelToMmV = candidate.PixelToMmV,
-                ReferenceGray = candidate.ReferenceGray
-            };
-        }
-
-        /// <summary>为特征提取器构造上下文。所有 HObject 都是只读引用。</summary>
-        private static DefectFeatureContext BuildFeatureContext(DefectCandidate candidate, HObject featureImage)
-        {
-            return new DefectFeatureContext
-            {
-                Image = featureImage,
-                DefectRegion = candidate.Region,
-                DarkRegion = candidate.DarkRegion,
-                LightRegion = candidate.LightRegion,
-                InvalidRegion = candidate.InvalidRegion,
                 WidthPx = candidate.WidthPx,
                 HeightPx = candidate.HeightPx,
                 PixelToMmH = candidate.PixelToMmH,

@@ -35,5 +35,39 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public int Height { get; set; }
         public float[] Gray { get; set; }
         public byte[] GrayBytes { get; set; }
+        /// <summary>零拷贝模式：指向整图 ROI 左上角像素的首地址；仅当 Gray/GrayBytes 均缺失时使用。</summary>
+        public IntPtr PixelPointer { get; set; }
+        /// <summary>整图行步长（像素），指针模式按行读取用。</summary>
+        public int Stride { get; set; }
+        /// <summary>指针模式像素类型：false=byte，true=float。</summary>
+        public bool PixelIsFloat { get; set; }
+
+        /// <summary>是否存在可用的原生内存指针视图。</summary>
+        public bool HasNativePointer => PixelPointer != IntPtr.Zero && Stride > 0 && Width > 0 && Height > 0;
+
+        /// <summary>
+        /// 把指针视图按行拷贝为托管 byte 缓冲；非指针或 float 指针模式原样返回。
+        /// 只用于原生不可用或位置跟随旋转等兜底路径，检测热路径不要调用。
+        /// </summary>
+        public GrayRoiSource MaterializeCopy()
+        {
+            if (!HasNativePointer || PixelIsFloat) return this;
+            int count = Width * Height;
+            byte[] bytes = new byte[count];
+            IntPtr rowPtr = PixelPointer;
+            for (int r = 0; r < Height; r++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(rowPtr, bytes, r * Width, Width);
+                rowPtr = IntPtr.Add(rowPtr, Stride);
+            }
+            return new GrayRoiSource
+            {
+                Row0 = Row0,
+                Col0 = Col0,
+                Width = Width,
+                Height = Height,
+                GrayBytes = bytes
+            };
+        }
     }
 }

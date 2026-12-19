@@ -18,6 +18,7 @@ namespace Plugin.FastDefectCoat.Models
         public bool IsOverflowMerged { get; set; }
         public int HillGridSize { get; set; }
         public double HillStandardThreshold { get; set; }
+        public double WeakSpotPeakThreshold { get; set; }
         public bool EnablePositionFollow { get; set; }
         public string DetectModeText { get; set; } = string.Empty;
         public double PixelToMmH { get; set; }

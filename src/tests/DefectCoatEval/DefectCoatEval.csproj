@@ -42,6 +42,13 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="AdaptiveHillAnalyzer.cs" />
+    <Compile Include="OfflineEdgeOptimizer.cs" />
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayHillDetectionParams.cs">
+      <Link>Algo\GrayHillDetectionParams.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayDefectRefiner.cs">
+      <Link>Algo\GrayDefectRefiner.cs</Link>
+    </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayRoiSource.cs">
       <Link>Algo\GrayRoiSource.cs</Link>
     </Compile>

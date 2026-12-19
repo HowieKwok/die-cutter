@@ -321,17 +321,13 @@ ViewROI 拖动
 
 ## 8. 分类开发 SOP
 
-分类接入顺序：
-
-1. 特征值分类。
-2. 传统分类器。
-3. AI 分类。
+当前只保留 Fast 特征值规则分类（无模型/AI 分类、无尺寸判定表达式）。
 
 规则：
 
-- 特征值分类只按需计算当前规则使用的特征。
-- 传统分类器使用候选小图。
-- AI 分类使用整图和候选列表。
+- Fast 特征按需计算当前规则使用的 `FastFeatureCatalog` 17 项特征（`Core/Rules`）。
+- 规则为 `FastRuleConfig`（`FastFeatureRuleConfig.json`），按 FeatureKey 字符串匹配范围；NaN 视为不命中。
+- 面积不进入规则特征，仅用于检测参数 `ParamsFastDefectCoat.MinCandidateArea` 最小面积筛选与进入分类数量限制排序。
 - 分类规则明细独立保存，主参数只保存 `RuleConfigPath`。
 - 修改规则后必须重新 `InitObj()`。
 
@@ -482,3 +478,13 @@ CloseFromHost / BeforeClose
 - `Frame_Core` 中与本插件无关的框架服务。
 - `ViewROI` 中鼠标拖动、缩放、ROI 控制行为。
 
+
+
+## 检测热路径性能优化约定（2026-12-18）
+
+- 像素提取：检测器优先调用 `HalconRoiGrayExtractor.TryExtractView` 获得零拷贝 ROI 指针视图（仅单通道 byte 图），直接以指针+步长调用原生 `fd_gray_analyze_strided`；非 byte/多通道或无原生 DLL 时回退旧的 `TryExtract` 拷贝路径。指针只在 `GrayHillDefectDetector.Detect` 持有 `gray` HObject 期间有效，禁止缓存到检测结束后使用。
+- 结果详情按需补算：检测阶段（`ExecuteObj`/`pipeline.Run`）不再生成 `NgDefectResult.CropImage`（返回时为空）和灰度均值 `mean_gray`/`MeanGray`（未填）。读取前必须调用 `Plugin.FastDefectCoat.Services.ResultDetailMaterializer.Materialize` / `MaterializeAll`（插件界面刷新/小图预览、分类结果窗、宿主接入均需遵守；批量导出已通过 `ExtractAll` 补齐）。补算的裁剪参数与 `Intensity` 均值口径与旧版完全一致。
+- 规则分类：规则用到 `mean_gray` 且特征袋未缓存时，`FastRuleClassifier` 用 `FastFeatureExtractor.IntensityMean`（HALCON `intensity`）延迟补算并缓存，结果与旧版一致。
+- 工作缓冲复用：检测路径调用 `GraySurfaceNormalizer.Build(..., reuseBuffers: true, computeEnhanced: false)`，复用线程本地工作数组并跳过着色底图；同一线程串行检测期间不得对外保留 `GraySurfaceData` 内部数组引用。
+- 构建：`Plugin.FastDefectCoat.csproj` 的 Release|AnyCPU 已开启 `Optimize=true`；原生 `FastDefectCoatAlgo.dll` 随插件构建产出，须与 `Plugin.FastDefectCoat.dll` 同目录部署。
+- 位置跟随带旋转的 `ApplyPixelValidityMask` 仍会整幅拷贝并转 float（性能敏感场景不要开启），后续单独优化。

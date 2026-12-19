@@ -220,6 +220,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int width = source.Width;
             int height = source.Height;
             if (width <= 0 || height <= 0) return source;
+            // 零拷贝指针视图无法原地写 NaN，先拷成托管数组再走原掩码逻辑
+            if (source.GrayBytes == null && source.Gray == null && source.HasNativePointer)
+                source = source.MaterializeCopy();
             int pixelCount = width * height;
             bool hasBytes = source.GrayBytes != null && source.GrayBytes.Length >= pixelCount;
             bool hasFloats = source.Gray != null && source.Gray.Length >= pixelCount;

@@ -1,13 +1,10 @@
 using DefectRuleClassifier.Core.Models;
-using DefectRuleClassifier.Core.Classifiers;
-using DefectRuleClassifier.Core.Features;
+using Plugin.FastDefectCoat.Core.Rules;
 using Plugin.FastDefectCoat.Models;
 using Plugin.FastDefectCoat.Core.Detection;
 using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Services;
 using Plugin.FastDefectCoat.Views;
-using DefectRuleClassifier.Views;
-using DefectRuleClassifier.ViewModels;
 using Frame_Core;
 using HalconDotNet;
 using Microsoft.Win32;
@@ -70,20 +67,14 @@ namespace Plugin.FastDefectCoat.ViewModels
         private string imageName = "--";
         /// <summary>当前正在编辑的局部 ROI 或屏蔽 ROI 的 Rectangle1 四坐标摘要。</summary>
         private string roiInfo = "ROI: --";
-        /// <summary>分类规则页当前选中的 NG 类别，影响特征条件编辑和命令可用性。</summary>
-        private NgTypeRule selectedNgType;
-        /// <summary>分类规则页当前选中的特征规则，切换时同步特征类型下拉框。</summary>
-        private FeatureRule selectedFeature;
         /// <summary>检测结果表当前选中的缺陷结果，驱动 Region/小图/特征明细预览。</summary>
         private NgDefectResult selectedResult;
         /// <summary>特征摘要表当前选中的行，与 SelectedResult 按缺陷 Index 双向联动。</summary>
-        private DefectFeatureSummaryRow selectedFeatureRow;
-        /// <summary>特征规则编辑区当前选中的特征类型选项，用于把 UI 选择写回 SelectedFeature.FeatureType。</summary>
-        private FeatureTypeOption selectedFeatureOption;
+        private FastDefectSummaryRow selectedFeatureRow;
         /// <summary>屏蔽 ROI 列表当前选中项；EditRole 为 Mask 时它就是参数面板和 ViewROI 的编辑目标。</summary>
         private CoatRoiParamViewModel selectedMaskRoi;
-        /// <summary>分类规则设置窗口实例缓存，避免重复打开多个规则窗口。</summary>
-        private RuleSettingsWindow ruleSettingsWindow;
+        /// <summary>Fast 分类规则设置窗口实例缓存，避免重复打开多个规则窗口。</summary>
+        private FastRuleSettingsWindow ruleSettingsWindow;
         /// <summary>分类结果窗口实例缓存，重复点击时复用窗口并刷新 DataContext。</summary>
         private ClassifyResultWindow classifyResultWindow;
         /// <summary>界面调试用的最近一次手动加载图像路径，不写入 ParamsDefectCoat，正式插件运行只依赖 Params.ho_Image。</summary>
@@ -103,17 +94,9 @@ namespace Plugin.FastDefectCoat.ViewModels
             Results = new ObservableCollection<NgDefectResult>();
             ClassifyResults = new ObservableCollection<NgDefectResult>();
             MaskRoiItems = new ObservableCollection<CoatRoiParamViewModel>();
-            FeatureRows = new ObservableCollection<DefectFeatureSummaryRow>();
+            FeatureRows = new ObservableCollection<FastDefectSummaryRow>();
             FeatureDetailRows = new ObservableCollection<FeatureValueRow>();
             DebugLogs = new ObservableCollection<string>();
-            FeatureTypes = new ObservableCollection<FeatureTypeOption>(FeatureCatalog.All);
-            JudgeConditionModes = new ObservableCollection<JudgeConditionModeOption>
-            {
-                new JudgeConditionModeOption { Value = JudgeConditionMode.AllConditionAnd, DisplayName = "所有条件且", Remark = "长度、宽度、面积全部通过" },
-                new JudgeConditionModeOption { Value = JudgeConditionMode.AllConditionOr, DisplayName = "所有条件或", Remark = "长度、宽度、面积任意一项通过" },
-                new JudgeConditionModeOption { Value = JudgeConditionMode.LengthAndWidthOrArea, DisplayName = "(长&&宽)||面积", Remark = "长宽同时通过，或者面积通过" },
-                new JudgeConditionModeOption { Value = JudgeConditionMode.LengthOrWidthAndArea, DisplayName = "(长||宽)&&面积", Remark = "长度或宽度任意一项通过，并且面积通过" }
-            };
       
             LoadImageCommand = new RelayCommand(LoadImage, () => IsUiEditable);
             DrawRoiCommand = new RelayCommand(DrawRoi);
@@ -121,14 +104,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             DetectCommand = new RelayCommand(Detect, () => IsUiEditable);
             ShowClassifyCommand = new RelayCommand(ShowClassifyResult);
             ShowRuleSettingsCommand = new RelayCommand(ShowRuleSettings, () => IsUiEditable);
-            AddNgTypeCommand = new RelayCommand(AddNgType);
-            DeleteNgTypeCommand = new RelayCommand(DeleteNgType, () => SelectedNgType != null);
-            MoveNgUpCommand = new RelayCommand(() => MoveNgType(-1), () => SelectedNgType != null);
-            MoveNgDownCommand = new RelayCommand(() => MoveNgType(1), () => SelectedNgType != null);
-            AddFeatureCommand = new RelayCommand(AddFeature, () => SelectedNgType != null);
-            DeleteFeatureCommand = new RelayCommand(DeleteFeature, () => SelectedFeature != null);
-            AddJudgeConditionCommand = new RelayCommand(AddJudgeCondition, () => SelectedNgType != null);
-            DeleteJudgeConditionCommand = new RelayCommand(DeleteJudgeCondition, () => SelectedNgType != null);
             SortFeatureRowsCommand = new RelayCommand(SortFeatureRows);
             GetAllFeaturesCommand = new RelayCommand(GetAllFeaturesForSelected, () => SelectedResult != null);
             ClearResultsCommand = new RelayCommand(ClearResults);
@@ -140,14 +115,15 @@ namespace Plugin.FastDefectCoat.ViewModels
 
             plugin.InitObj();
             OnPropertyChanged(nameof(Params));
-            selectedNgType = FeatureRuleConfig.NgTypes.FirstOrDefault();
-            selectedFeature = selectedNgType == null ? null : selectedNgType.Features.FirstOrDefault();
-            selectedFeatureOption = selectedFeature == null ? FeatureTypes.FirstOrDefault() : FeatureCatalog.Get(selectedFeature.FeatureType);
             UpdateRoiInfo();
             graySurface = new GraySurfaceController(OnGraySurfaceVisibilityChanged, AddDebug);
             InitializeBatchFeature();
             InitializeSortingFeature();
             AddDebug("模块初始化完成。");
+            // 页面打开即预热检测链路，避免首次点击检测承担 JIT、原生和算子初始化开销
+            long warmupMs = plugin.Warmup();
+            if (warmupMs > 0)
+                AddDebug("检测预热完成：" + warmupMs + " ms，候选=" + plugin.WarmupCandidateCount);
         }
 
         /// <summary>当前界面绑定的强类型参数。BindPlugin 或读取参数后会保持与 plugin.PluginParams 同步。</summary>
@@ -292,6 +268,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         {
             OnPropertyChanged(nameof(HillGridSize));
             OnPropertyChanged(nameof(HillStandardThreshold));
+            OnPropertyChanged(nameof(WeakSpotPeakThreshold));
             OnPropertyChanged(nameof(RoiBrightnessGray));
         }
 
@@ -328,18 +305,14 @@ namespace Plugin.FastDefectCoat.ViewModels
         public ObservableCollection<CoatRoiParamViewModel> MaskRoiItems { get; }
         /// <summary>局部检测 ROI 的界面适配对象，包装 Params.LocalRoi。</summary>
         public CoatRoiParamViewModel LocalRoiItem { get; private set; }
-        /// <summary>结果表的常用特征摘要集合，优先展示面积、长宽、灰度等常查字段。</summary>
-        public ObservableCollection<DefectFeatureSummaryRow> FeatureRows { get; }
+        /// <summary>结果表的 Fast 特征摘要集合，展示 17 项规则特征对应的常用字段。</summary>
+        public ObservableCollection<FastDefectSummaryRow> FeatureRows { get; }
         /// <summary>当前选中缺陷的完整特征明细集合，点击“获取全部特征”后会补齐更多特征。</summary>
         public ObservableCollection<FeatureValueRow> FeatureDetailRows { get; }
         /// <summary>界面调试日志集合，只用于排查流程，不写入参数文件。</summary>
         public ObservableCollection<string> DebugLogs { get; }
-        /// <summary>可选特征类型目录，由分类规则模块 FeatureCatalog 提供。</summary>
-        public ObservableCollection<FeatureTypeOption> FeatureTypes { get; }
-        /// <summary>长宽面积判定条件模式候选项，用于规则分类的二次判定。</summary>
-        public ObservableCollection<JudgeConditionModeOption> JudgeConditionModes { get; }
-        /// <summary>特征值规则分类配置对象，由插件对象持有并负责保存。</summary>
-        public FeatureRuleClassifierConfig FeatureRuleConfig => plugin.FeatureRuleConfig;
+        /// <summary>Fast 特征分类规则配置对象，由插件对象持有并负责保存。</summary>
+        public FastRuleConfig FastRuleConfig => plugin.FastRuleConfig;
         /// <summary>手动导入测试图像命令；正式宿主流程通常直接写入 Params.ho_Image。</summary>
         public ICommand LoadImageCommand { set; get; }
         /// <summary>刷新/创建当前编辑 ROI 的命令，不做检测，只同步 ViewROI 显示。</summary>
@@ -352,22 +325,6 @@ namespace Plugin.FastDefectCoat.ViewModels
         public ICommand ShowClassifyCommand { set; get; }
         /// <summary>打开规则配置窗口命令，规则保存后会重新初始化分类对象。</summary>
         public ICommand ShowRuleSettingsCommand { set; get; }
-        /// <summary>新增 NG 类型命令，操作的是 FeatureRuleConfig.NgTypes。</summary>
-        public ICommand AddNgTypeCommand { set; get; }
-        /// <summary>删除当前 NG 类型命令，仅在 SelectedNgType 非空时可用。</summary>
-        public ICommand DeleteNgTypeCommand { set; get; }
-        /// <summary>上移当前 NG 类型优先级命令，列表越靠前匹配优先级越高。</summary>
-        public ICommand MoveNgUpCommand { set; get; }
-        /// <summary>下移当前 NG 类型优先级命令，列表越靠后匹配优先级越低。</summary>
-        public ICommand MoveNgDownCommand { set; get; }
-        /// <summary>给当前 NG 类型新增特征条件命令。</summary>
-        public ICommand AddFeatureCommand { set; get; }
-        /// <summary>删除当前特征条件命令，仅在 SelectedFeature 非空时可用。</summary>
-        public ICommand DeleteFeatureCommand { set; get; }
-        /// <summary>启用当前 NG 类型长宽面积判定条件命令。</summary>
-        public ICommand AddJudgeConditionCommand { set; get; }
-        /// <summary>关闭当前 NG 类型长宽面积判定条件命令。</summary>
-        public ICommand DeleteJudgeConditionCommand { set; get; }
         /// <summary>按面积降序重排特征摘要显示命令，不改变 Params.NgResults 原始顺序。</summary>
         public ICommand SortFeatureRowsCommand { set; get; }
         /// <summary>为当前选中缺陷补算完整特征命令，用于规则选型调试。</summary>
@@ -497,6 +454,19 @@ namespace Plugin.FastDefectCoat.ViewModels
             }
         }
 
+        /// <summary>弱斑匹配滤波峰值响应阈值（灰度级，默认 0.75）。</summary>
+        public double WeakSpotPeakThreshold
+        {
+            get => Params.WeakSpotPeakThreshold;
+            set
+            {
+                double normalized = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(value, Params.WeakSpotPeakThreshold);
+                if (Params.WeakSpotPeakThreshold == normalized) return;
+                Params.WeakSpotPeakThreshold = normalized;
+                OnPropertyChanged();
+            }
+        }
+
         /// <summary>灰度均值：代表 ROI 区域典型灰度，决定山丘能否立起；默认 73，范围 19~255。</summary>
         public double RoiBrightnessGray
         {
@@ -540,45 +510,6 @@ namespace Plugin.FastDefectCoat.ViewModels
                 }
             }
         }
-        /// <summary>当前选中的 NG 类型。改变后会刷新特征规则选中项和命令可用状态。</summary>
-        public NgTypeRule SelectedNgType
-        {
-            get => selectedNgType;
-            set
-            {
-                if (SetProperty(ref selectedNgType, value))
-                {
-                    SelectedFeature = selectedNgType == null ? null : selectedNgType.Features.FirstOrDefault();
-                    RaiseRuleCommands();
-                }
-            }
-        }
-
-        /// <summary>当前选中的特征规则。改变后同步特征类型下拉选项。</summary>
-        public FeatureRule SelectedFeature
-        {
-            get => selectedFeature;
-            set
-            {
-                if (SetProperty(ref selectedFeature, value))
-                {
-                    SelectedFeatureOption = selectedFeature == null ? FeatureTypes.FirstOrDefault() : FeatureCatalog.Get(selectedFeature.FeatureType);
-                    RaiseRuleCommands();
-                }
-            }
-        }
-
-        /// <summary>当前特征类型选项。界面选择变化会写回 SelectedFeature.FeatureType。</summary>
-        public FeatureTypeOption SelectedFeatureOption
-        {
-            get => selectedFeatureOption;
-            set
-            {
-                if (SetProperty(ref selectedFeatureOption, value) && value != null && SelectedFeature != null)
-                    SelectedFeature.FeatureType = value.Value;
-            }
-        }
-
         /// <summary>当前选中的缺陷结果。改变后刷新预览图、特征明细和“获取全部特征”命令状态。</summary>
         public NgDefectResult SelectedResult
         {
@@ -599,7 +530,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         }
 
         /// <summary>当前选中的特征摘要行。表格选行时按 DefectIndex 反向定位 SelectedResult。</summary>
-        public DefectFeatureSummaryRow SelectedFeatureRow
+        public FastDefectSummaryRow SelectedFeatureRow
         {
             get => selectedFeatureRow;
             set
@@ -650,7 +581,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                 InvalidateImagePathForExternalExecution();
             OnPropertyChanged(nameof(Params));
             OnPropertyChanged(nameof(PluginParams));
-            OnPropertyChanged(nameof(FeatureRuleConfig));
+            OnPropertyChanged(nameof(FastRuleConfig));
             NotifyDetectionParamsChanged();
             NotifyDetectionRoiParamsChanged();
             OnPropertyChanged(nameof(ShowViewRoi));
@@ -864,14 +795,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             DetectCommand = null;
             ShowClassifyCommand = null;
             ShowRuleSettingsCommand = null;
-            AddNgTypeCommand = null;
-            DeleteNgTypeCommand = null;
-            MoveNgUpCommand = null;
-            MoveNgDownCommand = null;
-            AddFeatureCommand = null;
-            DeleteFeatureCommand = null;
-            AddJudgeConditionCommand = null;
-            DeleteJudgeConditionCommand = null;
             SortFeatureRowsCommand = null;
             GetAllFeaturesCommand = null;
             ClearResultsCommand = null;
@@ -905,8 +828,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             FeatureRows.Clear();
             FeatureDetailRows.Clear();
             DebugLogs.Clear();
-            FeatureTypes.Clear();
-            JudgeConditionModes.Clear();
            
 
 
@@ -1056,15 +977,12 @@ namespace Plugin.FastDefectCoat.ViewModels
             }
 
             ClearRuleCollectionEditState();
-            var ruleVm = new RuleSettingsViewModel(
-                plugin.FeatureRuleConfig,
+            var ruleVm = new FastRuleSettingsViewModel(
+                plugin.FastRuleConfig,
                 Params.RuleConfigPath,
-                null,
-                null,
-                false,
                 DefaultConfigPathService.GetDefaultFeatureRulePath());
             ruleVm.Saved += OnRuleSettingsSaved;
-            ruleSettingsWindow = new RuleSettingsWindow
+            ruleSettingsWindow = new FastRuleSettingsWindow
             {
                 DataContext = ruleVm
             };
@@ -1101,7 +1019,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         private void OnRuleSettingsSaved(object sender, EventArgs e)
         {
-            RuleSettingsViewModel vm = sender as RuleSettingsViewModel;
+            FastRuleSettingsViewModel vm = sender as FastRuleSettingsViewModel;
             if (vm == null) return;
             RequestRuleSettingsApply(vm);
         }
@@ -1112,12 +1030,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// </summary>
         private void ClearRuleCollectionEditState()
         {
-            ClearEditableView(FeatureRuleConfig.NgTypes);
-            ClearEditableView(FeatureRuleConfig.DarkNgTypes);
+            ClearEditableView(FastRuleConfig.NgTypes);
             ClearEditableView(ClassifyResults);
-            ClearEditableView(JudgeConditionModes);
-            if (SelectedNgType != null)
-                ClearEditableView(SelectedNgType.Features);
         }
 
         /// <summary>
@@ -1177,27 +1091,14 @@ namespace Plugin.FastDefectCoat.ViewModels
             foreach (NgDefectResult item in refreshed)
                 Params.NgResults.Add(item);
 
+            HObject classifyDetailImage = Params.ho_PreprocessImage ?? Params.ho_Image;
             foreach (NgDefectResult item in Params.NgResults)
             {
+                // 分类结果窗口需要小图与灰度均值，显示前统一补算
+                ResultDetailMaterializer.Materialize(item, classifyDetailImage, true, true);
                 ClassifyResults.Add(item);
                 Results.Add(item);
-                FeatureRows.Add(new DefectFeatureSummaryRow
-                {
-                    DefectIndex = item.Index,
-                    Area = item.Features.Get("area"),
-                    Length = item.Features.Get("length"),
-                    Width = item.Features.Get("width"),
-                    Height = item.Features.Get("height"),
-                    Row = item.Features.Get("row"),
-                    Column = item.Features.Get("column"),
-                    MeanGray = item.Features.Get("mean_gray"),
-                    Contrast = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.BrightDarkDiff), double.NaN),
-                    Roundness = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.DefectRoundness), double.NaN),
-                    WidthHeightRate = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.WidthHeightRate), double.NaN),
-                    BrightArea = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.BrightArea), double.NaN),
-                    DarkArea = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.DarkArea), double.NaN),
-                    Polarity = item.Polarity
-                });
+                FeatureRows.Add(CreateSummaryRow(item));
             }
 
             SelectedResult = Results.FirstOrDefault();
@@ -1226,85 +1127,13 @@ namespace Plugin.FastDefectCoat.ViewModels
             StatusText = "分类结果窗口已显示。NG列表顺序即优先级，靠前优先。";
         }
 
-        /// <summary>新增一个 NG 类型规则，并立即选中，便于继续编辑特征条件。</summary>
-        private void AddNgType()
-        {
-            NgTypeRule rule = new NgTypeRule { Name = "新类别" };
-            FeatureRuleConfig.NgTypes.Add(rule);
-            SelectedNgType = rule;
-            AddDebug("新增NG类型：" + rule.Name);
-        }
-
-        /// <summary>删除当前选中的 NG 类型规则，并把选中项切到列表第一个。</summary>
-        private void DeleteNgType()
-        {
-            if (SelectedNgType == null) return;
-            AddDebug("删除NG类型：" + SelectedNgType.Name);
-            FeatureRuleConfig.NgTypes.Remove(SelectedNgType);
-            SelectedNgType = FeatureRuleConfig.NgTypes.FirstOrDefault();
-        }
-
-        /// <summary>
-        /// 调整 NG 类型规则优先级。
-        /// 列表顺序就是特征值分类匹配顺序，越靠前越先命中。
-        /// </summary>
-        private void MoveNgType(int direction)
-        {
-            if (SelectedNgType == null) return;
-            int oldIndex = FeatureRuleConfig.NgTypes.IndexOf(SelectedNgType);
-            int newIndex = oldIndex + direction;
-            if (oldIndex < 0 || newIndex < 0 || newIndex >= FeatureRuleConfig.NgTypes.Count) return;
-            FeatureRuleConfig.NgTypes.Move(oldIndex, newIndex);
-            AddDebug(string.Format("调整NG优先级：{0} 从{1}到{2}", SelectedNgType.Name, oldIndex + 1, newIndex + 1));
-        }
-
-        /// <summary>给当前 NG 类型增加一个默认特征范围条件，后续由用户调整类型和阈值。</summary>
-        private void AddFeature()
-        {
-            if (SelectedNgType == null) return;
-            FeatureRule rule = new FeatureRule { FeatureType = PicFeatureType.DefectGray, MinValue = 0, MaxValue = 999999999 };
-            SelectedNgType.Features.Add(rule);
-            SelectedFeature = rule;
-            AddDebug("新增特征条件：" + FeatureCatalog.Get(rule.FeatureType).DisplayName);
-        }
-
-        /// <summary>删除当前选中的特征条件，并将选中项切回当前类别第一条条件。</summary>
-        private void DeleteFeature()
-        {
-            if (SelectedNgType == null || SelectedFeature == null) return;
-            AddDebug("删除特征条件：" + FeatureCatalog.Get(SelectedFeature.FeatureType).DisplayName);
-            SelectedNgType.Features.Remove(SelectedFeature);
-            SelectedFeature = SelectedNgType.Features.FirstOrDefault();
-        }
-
-        /// <summary>启用当前类别的长宽面积组合判定条件，默认使用全部条件与逻辑。</summary>
-        private void AddJudgeCondition()
-        {
-            if (SelectedNgType != null)
-            {
-                SelectedNgType.EnableJudgeCondition = true;
-                SelectedNgType.JudgeCondition = JudgeConditionMode.AllConditionAnd;
-            }
-            AddDebug("已启用当前类别判定条件：所有条件且。");
-            RaiseRuleCommands();
-        }
-
-        /// <summary>关闭当前类别的长宽面积组合判定条件，只保留特征范围判断。</summary>
-        private void DeleteJudgeCondition()
-        {
-            if (SelectedNgType == null) return;
-            SelectedNgType.EnableJudgeCondition = false;
-            AddDebug("已关闭当前类别判定条件：" + SelectedNgType.Name);
-            RaiseRuleCommands();
-        }
-
         /// <summary>仅重排界面摘要表显示顺序，不修改检测结果集合和分类结果集合。</summary>
         private void SortFeatureRows()
         {
-            var sorted = FeatureRows.OrderByDescending(item => item.Area).ToList();
+            var sorted = FeatureRows.OrderByDescending(item => item.Length).ToList();
             FeatureRows.Clear();
             foreach (var item in sorted) FeatureRows.Add(item);
-            AddDebug("特征输出已按面积降序排序。");
+            AddDebug("特征输出已按长度降序排序。");
         }
 
         /// <summary>
@@ -1426,9 +1255,7 @@ namespace Plugin.FastDefectCoat.ViewModels
 
             try
             {
-                plugin.FeatureRuleConfig.ModelClassifierConfigPath = null;
-                plugin.FeatureRuleConfig.AiClassifierConfigPath = null;
-                plugin.FeatureRuleConfig.Save(Params.RuleConfigPath);
+                plugin.FastRuleConfig.Save(Params.RuleConfigPath);
                 string ruleFile = DefaultConfigPathService.ResolvePath(Params.RuleConfigPath ?? string.Empty);
                 if (!string.IsNullOrWhiteSpace(ruleFile) && !ruleFile.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                     ruleFile += ".json";
@@ -1470,14 +1297,13 @@ namespace Plugin.FastDefectCoat.ViewModels
             {
                 Params.RuleConfigPath = dialog.FileName;
                 OnPropertyChanged(nameof(Params));
-                plugin.FeatureRuleConfig.ModelClassifierConfigPath = null;
-                plugin.FeatureRuleConfig.AiClassifierConfigPath = null;
-                plugin.FeatureRuleConfig.Save(Params.RuleConfigPath);
+                plugin.FastRuleConfig.Save(Params.RuleConfigPath);
+                plugin.EnsureDefaultConfigPaths();
                 StatusText = "分类规则保存路径已设置。";
                 AddDebug("已设置分类规则保存路径：" + dialog.FileName);
                 plugin.InitObj();
                 OnPropertyChanged(nameof(Params));
-                OnPropertyChanged(nameof(FeatureRuleConfig));
+                OnPropertyChanged(nameof(FastRuleConfig));
                 MarkOwnConfigFilesSaved();
                 RefreshWatcherTargets();
             }
@@ -1519,33 +1345,6 @@ namespace Plugin.FastDefectCoat.ViewModels
         }
 
         /// <summary>
-        /// 把规则窗口中的特征分类配置复制回插件持有对象。
-        /// 这里不直接替换 target 引用，避免已有绑定对象失效。
-        /// </summary>
-        private static void CopyFeatureRuleConfig(FeatureRuleClassifierConfig source, FeatureRuleClassifierConfig target)
-        {
-            if (source == null || target == null) return;
-            target.ConfigPath = source.ConfigPath;
-            target.EnableCandidateCountLimit = source.EnableCandidateCountLimit;
-            target.MaxCandidateCount = source.MaxCandidateCount;
-            target.EnableMaxEnterClassifyLimit = source.EnableMaxEnterClassifyLimit;
-            target.MaxEnterClassifyCount = source.MaxEnterClassifyCount;
-            target.OverflowClassName = source.OverflowClassName;
-
-            target.JudgeConditionTemplates.Clear();
-            if (source.JudgeConditionTemplates != null)
-                foreach (JudgeConditionTemplate item in source.JudgeConditionTemplates) target.JudgeConditionTemplates.Add(item);
-
-            target.NgTypes.Clear();
-            if (source.NgTypes != null)
-                foreach (NgTypeRule item in source.NgTypes) target.NgTypes.Add(item);
-
-            target.DarkNgTypes.Clear();
-            if (source.DarkNgTypes != null)
-                foreach (NgTypeRule item in source.DarkNgTypes) target.DarkNgTypes.Add(item);
-        }
-
-        /// <summary>
         /// 把从 XML 加载的参数复制到当前 Params。
         /// 复制范围只限检测、ROI、分类路径等配置项；运行态图像和窗口引用不从文件导入。
         /// </summary>
@@ -1572,13 +1371,15 @@ namespace Plugin.FastDefectCoat.ViewModels
             Params.CurrentAngle = loaded.CurrentAngle;
             Params.HillGridSize = GrayHillDetectionParams.NormalizeGridSize(loaded.HillGridSize);
             Params.HillStandardThreshold = GrayHillDetectionParams.NormalizeThreshold(loaded.HillStandardThreshold, 0.5);
+            Params.WeakSpotPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                loaded.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
             Params.RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(loaded.RoiBrightnessGray);
+            Params.MinCandidateArea = loaded.MinCandidateArea > 0 ? loaded.MinCandidateArea : 0;
             Params.MaskRois.Clear();
             if (loaded.MaskRois != null)
                 foreach (CoatRoiParam item in loaded.MaskRois) Params.MaskRois.Add(item);
             RebuildMaskRoiItemsFromParams();
             SelectedMaskRoi = MaskRoiItems.FirstOrDefault();
-            SelectedNgType = plugin.FeatureRuleConfig.NgTypes.FirstOrDefault();
         }
 
         /// <summary>创建屏蔽 ROI 的 ViewModel 适配项，并挂接统一的 ROI 参数变化回调。</summary>
@@ -1878,17 +1679,6 @@ namespace Plugin.FastDefectCoat.ViewModels
                 roiReleaseTimer.Stop();
         }
 
-        /// <summary>刷新规则编辑相关命令的 CanExecute 状态。</summary>
-        private void RaiseRuleCommands()
-        {
-            (DeleteNgTypeCommand as RelayCommand)?.RaiseCanExecuteChanged();
-            (MoveNgUpCommand as RelayCommand)?.RaiseCanExecuteChanged();
-            (MoveNgDownCommand as RelayCommand)?.RaiseCanExecuteChanged();
-            (AddFeatureCommand as RelayCommand)?.RaiseCanExecuteChanged();
-            (DeleteFeatureCommand as RelayCommand)?.RaiseCanExecuteChanged();
-            (DeleteJudgeConditionCommand as RelayCommand)?.RaiseCanExecuteChanged();
-        }
-
         /// <summary>更新当前编辑 ROI 的四坐标摘要文本。</summary>
         private void UpdateRoiInfo()
         {
@@ -1911,6 +1701,13 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// 从 Params.NgResults 刷新主结果表、分类结果表和默认特征摘要表。
         /// 注意：这里只读取插件输出，不重新计算检测或分类，保证界面层不承载算法逻辑。
         /// </summary>
+        private static FastDefectSummaryRow CreateSummaryRow(NgDefectResult item)
+        {
+            FastDefectSummaryRow row = new FastDefectSummaryRow { DefectIndex = item == null ? 0 : item.Index };
+            if (item != null) row.LoadFromFeatures(item.Features);
+            return row;
+        }
+
         private void RefreshResultCollectionsFromParams()
         {
             ClearUiResultReferences();
@@ -1921,27 +1718,14 @@ namespace Plugin.FastDefectCoat.ViewModels
 
             if (Params.NgResults != null)
             {
+                HObject detailImage = Params.ho_PreprocessImage ?? Params.ho_Image;
                 foreach (NgDefectResult item in Params.NgResults)
                 {
+                    // 检测阶段只输出几何与基础特征，灰度均值在结果刷新时按需补算
+                    ResultDetailMaterializer.Materialize(item, detailImage, false, true);
                     Results.Add(item);
                     ClassifyResults.Add(item);
-                    FeatureRows.Add(new DefectFeatureSummaryRow
-                    {
-                        DefectIndex = item.Index,
-                        Area = item.Features.Get("area"),
-                        Length = item.Features.Get("length"),
-                        Width = item.Features.Get("width"),
-                        Height = item.Features.Get("height"),
-                        Row = item.Features.Get("row"),
-                        Column = item.Features.Get("column"),
-                        MeanGray = item.Features.Get("mean_gray"),
-                        Contrast = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.BrightDarkDiff), double.NaN),
-                        Roundness = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.DefectRoundness), double.NaN),
-                        WidthHeightRate = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.WidthHeightRate), double.NaN),
-                        BrightArea = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.BrightArea), double.NaN),
-                        DarkArea = item.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.DarkArea), double.NaN),
-                        Polarity = item.Polarity
-                    });
+                    FeatureRows.Add(CreateSummaryRow(item));
                 }
             }
 
@@ -1983,57 +1767,50 @@ namespace Plugin.FastDefectCoat.ViewModels
                 return;
             }
 
-            DefectFeatureExtractor extractor = new DefectFeatureExtractor();
-            extractor.ExtractAll(new DefectFeatureContext
+            FastFeatureExtractor extractor = new FastFeatureExtractor();
+            extractor.ExtractAll(new FastFeatureContext
             {
                 Image = Params.ho_PreprocessImage ?? Params.ho_Image,
                 DefectRegion = SelectedResult.Region,
-                DarkRegion = SelectedResult.DarkRegion,
-                LightRegion = SelectedResult.LightRegion,
-                InvalidRegion = SelectedResult.InvalidRegion,
                 WidthPx = SelectedResult.WidthPx,
                 HeightPx = SelectedResult.HeightPx,
                 PixelToMmH = SelectedResult.PixelToMmH,
                 PixelToMmV = SelectedResult.PixelToMmV,
-                ReferenceGray = SelectedResult.ReferenceGray
+                RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(Params.RoiBrightnessGray),
+                FeatureBag = SelectedResult.Features
             }, SelectedResult.Features);
 
             RefreshFeatureDetailRows();
             RefreshSelectedFeatureSummary();
-            AddDebug(string.Format("已获取缺陷#{0}全部分类特征={1}项，可用于选择分类特征和设定规则范围。", SelectedResult.Index, FeatureCatalog.All.Count));
-            StatusText = string.Format("已获取缺陷#{0}的全部分类特征，可用于分类规则选型和范围设定。", SelectedResult.Index);
+            AddDebug(string.Format("已获取缺陷#{0}全部Fast特征={1}项，可用于选择分类特征和设定规则范围。", SelectedResult.Index, FastFeatureCatalog.All.Count));
+            StatusText = string.Format("已获取缺陷#{0}的全部Fast特征，可用于分类规则选型和范围设定。", SelectedResult.Index);
         }
 
         /// <summary>把当前选中缺陷中新补算的特征同步回摘要表对应行。</summary>
         private void RefreshSelectedFeatureSummary()
         {
             if (SelectedResult == null) return;
-            DefectFeatureSummaryRow row = FeatureRows.FirstOrDefault(item => item.DefectIndex == SelectedResult.Index);
+            FastDefectSummaryRow row = FeatureRows.FirstOrDefault(item => item.DefectIndex == SelectedResult.Index);
             if (row == null) return;
-
-            row.Contrast = SelectedResult.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.BrightDarkDiff), double.NaN);
-            row.Roundness = SelectedResult.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.DefectRoundness), double.NaN);
-            row.WidthHeightRate = SelectedResult.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.WidthHeightRate), double.NaN);
-            row.BrightArea = SelectedResult.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.BrightArea), double.NaN);
-            row.DarkArea = SelectedResult.Features.Get(FeatureCatalog.KeyOf(PicFeatureType.DarkArea), double.NaN);
+            row.LoadFromFeatures(SelectedResult.Features);
         }
 
-        /// <summary>刷新当前选中缺陷的特征明细表，先按 FeatureCatalog 顺序显示，再补充未登记的扩展特征。</summary>
+        /// <summary>刷新当前选中缺陷的特征明细表，先按 FastFeatureCatalog 顺序显示，再补充未登记的扩展特征。</summary>
         private void RefreshFeatureDetailRows()
         {
             FeatureDetailRows.Clear();
             if (SelectedResult == null || SelectedResult.Features == null) return;
 
-            var featureOptions = FeatureCatalog.All.ToList();
-            var catalogKeys = featureOptions.Select(item => item.FeatureKey).ToList();
-            foreach (FeatureTypeOption option in featureOptions)
+            var featureOptions = FastFeatureCatalog.All;
+            var catalogKeys = featureOptions.Select(item => item.Key).ToList();
+            foreach (FastFeatureOption option in featureOptions)
             {
                 double value;
-                if (!SelectedResult.Features.TryGet(option.FeatureKey, out value)) continue;
+                if (!SelectedResult.Features.TryGet(option.Key, out value)) continue;
                 FeatureDetailRows.Add(new FeatureValueRow
                 {
                     DefectIndex = SelectedResult.Index,
-                    FeatureName = option.FeatureKey,
+                    FeatureName = option.Key,
                     DisplayName = option.DisplayName,
                     Value = value
                 });
@@ -2047,7 +1824,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                 {
                     DefectIndex = SelectedResult.Index,
                     FeatureName = item.Key,
-                    DisplayName = FeatureCatalog.GetDisplayNameByKey(item.Key),
+                    DisplayName = FastFeatureCatalog.GetDisplayNameByKey(item.Key),
                     Value = item.Value
                 });
             }
@@ -2157,7 +1934,10 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// <summary>复制当前选中缺陷的小图，调用方负责 Dispose 返回值。</summary>
         private HObject GetSelectedCropImage()
         {
-            if (SelectedResult == null || SelectedResult.CropImage == null || !SelectedResult.CropImage.IsInitialized()) return null;
+            if (SelectedResult == null) return null;
+            // 小图改为按需补算：检测阶段不再做全分辨率 CropRectangle2
+            ResultDetailMaterializer.Materialize(SelectedResult, Params.ho_PreprocessImage ?? Params.ho_Image, true, false);
+            if (SelectedResult.CropImage == null || !SelectedResult.CropImage.IsInitialized()) return null;
             return SelectedResult.CropImage.CopyObj(1, -1);
         }
 
