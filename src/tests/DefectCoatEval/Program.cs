@@ -45,6 +45,11 @@ namespace DefectCoatEval
             public bool Compare = false;
             public bool CompareImages = false;
             public bool AdaptiveCheck = false;
+            public bool WeakSpotSweep = false;
+            public bool UnifySweep = false;
+            public bool UnifiedSweep = false;
+            public bool ScoreSweep = false;
+            public bool HillRawSweep = false;
             public bool SortingCheck = false;
             public string Diag = null;
             public string Only = null;
@@ -152,6 +157,26 @@ namespace DefectCoatEval
             Directory.CreateDirectory(Path.Combine(opt.OutDir, "NG"));
             Directory.CreateDirectory(Path.Combine(opt.OutDir, "待检"));
 
+            if (opt.HillRawSweep)
+            {
+                return RunHillRawSweep(opt);
+            }
+            if (opt.ScoreSweep)
+            {
+                return RunScoreSweep(opt);
+            }
+            if (opt.UnifiedSweep)
+            {
+                return RunUnifiedSweep(opt);
+            }
+            if (opt.UnifySweep)
+            {
+                return RunUnifySweep(opt);
+            }
+            if (opt.WeakSpotSweep)
+            {
+                return RunWeakSpotSweep(opt);
+            }
             if (opt.Bench > 0)
             {
                 RunBench(opt);
@@ -164,7 +189,10 @@ namespace DefectCoatEval
             }
             if (opt.AdaptiveCheck)
             {
-                return RunAdaptiveSelfCheck();
+                int adaptiveFailures = RunAdaptiveSelfCheck();
+                int mergeFailures = RunMergeIsolationCheck();
+                int weakSpotFailures = RunWeakSpotThresholdCheck();
+                return (adaptiveFailures | mergeFailures | weakSpotFailures) == 0 ? 0 : 1;
             }
             if (opt.SortingCheck)
             {
@@ -411,6 +439,21 @@ namespace DefectCoatEval
                         break;
                     case "--adaptive-check":
                         opt.AdaptiveCheck = true;
+                        break;
+                    case "--weakspot-sweep":
+                        opt.WeakSpotSweep = true;
+                        break;
+                    case "--unify-sweep":
+                        opt.UnifySweep = true;
+                        break;
+                    case "--unified-sweep":
+                        opt.UnifiedSweep = true;
+                        break;
+                    case "--score-sweep":
+                        opt.ScoreSweep = true;
+                        break;
+                    case "--hill-raw-sweep":
+                        opt.HillRawSweep = true;
                         break;
                     case "--sorting-check":
                         opt.SortingCheck = true;

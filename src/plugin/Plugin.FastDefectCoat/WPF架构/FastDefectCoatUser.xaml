@@ -403,20 +403,17 @@
                                         <UniformGrid Columns="4">
                                             <TextBlock Text="网格最大边格数"/>
                                             <ComboBox ItemsSource="{Binding HillGridSizeOptions}" SelectedItem="{Binding HillGridSize, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-                                            <TextBlock Text="标准阈值"/>
-                                            <ctrl:NumericBox Value="{Binding HillStandardThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="1" Increment="0.05" DecimalPlaces="3"
-                                                             ToolTip="|h| 严格大于该值直接判缺陷"/>
                                             <TextBlock Text="灰度均值"/>
                                             <ctrl:NumericBox Value="{Binding RoiBrightnessGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="19" Maximum="255" Increment="1" DecimalPlaces="0"/>
-                                            <TextBlock Text="弱斑峰值阈值"/>
-                                            <ctrl:NumericBox Value="{Binding WeakSpotPeakThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.05" Maximum="5" Increment="0.05" DecimalPlaces="2"
-                                                             ToolTip="弱斑匹配滤波峰值响应阈值（灰度级，默认0.75）；越低弱斑越易检出"/>
+                                            <TextBlock Text="检测分数"/>
+                                            <ctrl:NumericBox Value="{Binding ObviousnessThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.01" Maximum="1" Increment="0.01" DecimalPlaces="2"
+                                                             ToolTip="检测分数（0.01~1，默认0.15，越大越严格）：≤0.5 时山丘标准固定0.5并按设定放宽弱斑补充（0.5=关闭弱斑，仅留0.5~1明显缺陷）；>0.5 关闭弱斑并上调山丘标准，1=只保留分数≥0.99的极明显缺陷"/>
                                             <TextBlock Text="最小候选面积(mm²)"/>
                                             <ctrl:NumericBox Value="{Binding Params.MinCandidateArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="2"
                                                              ToolTip="按网格块/矩形面积近似筛选候选；0=不筛选"/>
                                         </UniformGrid>
                                     </GroupBox>
-                                    <TextBlock Text="标准阈值：高度超过直接判缺陷；缺陷区域低阈值与合并由算法根据当前高度场自动推导；弱斑峰值阈值：匹配滤波灰度响应超过该值判弱斑；面积不参与分类特征，仅按最小候选面积筛选"
+                                    <TextBlock Text="检测分数：统一原标准阈值与弱斑峰值阈值，范围0.01~1，默认0.15；≤0.5 山丘标准固定0.5、弱斑补充随设定放宽，0.5=关闭弱斑仅留0.5~1明显缺陷；>0.5 关闭弱斑并将山丘标准上调，1=只保留分数≥0.99的极明显缺陷；分数为原始响应渐近映射（0~0.999，不出现1），与面积/长宽无关；面积不参与分类特征，仅按最小候选面积筛选"
                                                TextWrapping="Wrap" Margin="0,4,0,0" Opacity="0.82"/>
                                 </StackPanel>
                             </ScrollViewer>
@@ -431,6 +428,7 @@
                                     <DataGridTextColumn Header="分类类别" Binding="{Binding ClassName}" Width="150"/>
                                     <DataGridTextColumn Header="分类结果" Binding="{Binding Source}" Width="96"/>
                                     <DataGridTextColumn Header="极性" Binding="{Binding Polarity}" Width="68"/>
+                                    <DataGridTextColumn Header="分数" Binding="{Binding Score, StringFormat=F3}" Width="64"/>
                                     <DataGridTextColumn Header="长(mm)" Binding="{Binding Length, StringFormat=F2}" Width="72"/>
                                     <DataGridTextColumn Header="宽(mm)" Binding="{Binding Width, StringFormat=F2}" Width="72"/>
                                     <DataGridTextColumn Header="面积(mm²)" Binding="{Binding Area, StringFormat=F2}" Width="82"/>
@@ -477,6 +475,7 @@
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="缺陷#" Binding="{Binding DefectIndex}" Width="62"/>
                                         <DataGridTextColumn Header="极性" Binding="{Binding PolarityId, StringFormat=F0}" Width="58"/>
+                                        <DataGridTextColumn Header="分数" Binding="{Binding Score, StringFormat=F3}" Width="64"/>
                                         <DataGridTextColumn Header="长度(mm)" Binding="{Binding Length, StringFormat=F4}" Width="80"/>
                                         <DataGridTextColumn Header="宽度(mm)" Binding="{Binding Width, StringFormat=F4}" Width="80"/>
                                         <DataGridTextColumn Header="宽高比" Binding="{Binding WidthHeightRate, StringFormat=F4}" Width="72"/>
@@ -489,6 +488,7 @@
                                         <DataGridTextColumn Header="带符号峰值" Binding="{Binding SignedPeak, StringFormat=F4}" Width="92"/>
                                         <DataGridTextColumn Header="格数/块数" Binding="{Binding HillCells, StringFormat=F0}" Width="84"/>
                                         <DataGridTextColumn Header="弱斑" Binding="{Binding WeakSpot, StringFormat=F0}" Width="56"/>
+                                        <DataGridTextColumn Header="来源" Binding="{Binding RegionSourceText}" Width="72"/>
                                         <DataGridTextColumn Header="灰度均值" Binding="{Binding GrayMean, StringFormat=F2}" Width="78"/>
                                         <DataGridTextColumn Header="灰度最小" Binding="{Binding GrayMin, StringFormat=F2}" Width="78"/>
                                         <DataGridTextColumn Header="灰度最大" Binding="{Binding GrayMax, StringFormat=F2}" Width="78"/>
@@ -593,6 +593,7 @@
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
                                         <DataGridTextColumn Header="结果" Binding="{Binding Result}" Width="56"/>
+                                        <DataGridTextColumn Header="分数" Binding="{Binding ScoreSummary}" Width="150"/>
                                         <DataGridTextColumn Header="候选数" Binding="{Binding CandidateCount}" Width="66"/>
                                         <DataGridTextColumn Header="分类摘要" Binding="{Binding ClassSummary}" Width="180"/>
                                         <DataGridTextColumn Header="耗时(ms)" Binding="{Binding ElapsedMs}" Width="82"/>

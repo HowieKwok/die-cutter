@@ -23,7 +23,7 @@ namespace Plugin.FastDefectCoat.Services
         private static readonly string[] SummaryHeaders =
         {
             "图像相对路径", "文件夹标签", "文件名", "文件夹索引", "结果", "候选缺陷数", "分类摘要", "耗时(ms)", "消息",
-            "是否超限合并", "网格最大边格数", "标准阈值", "弱斑峰值阈值",
+            "是否超限合并", "网格最大边格数", "检测分数", "候选分数",
             "位置跟随", "检测模式", "横向单量(mm/px)", "纵向单量(mm/px)", "检测ROI", "预处理信息", "执行时间"
         };
 
@@ -167,7 +167,7 @@ namespace Plugin.FastDefectCoat.Services
                 summary.RelativeImagePath, summary.FolderLabel, summary.FileName, summary.FolderIndexText,
                 summary.Result, summary.CandidateCount, summary.ClassSummary, summary.ElapsedMs, summary.Message,
                 summary.IsOverflowMerged ? "是" : "否",
-                summary.HillGridSize, summary.HillStandardThreshold, summary.WeakSpotPeakThreshold,
+                summary.HillGridSize, summary.ObviousnessThreshold, summary.ScoreSummary,
                 summary.EnablePositionFollow ? "是" : "否",
                 summary.DetectModeText, summary.PixelToMmH, summary.PixelToMmV,
                 summary.RoiText, summary.PreprocessInfo, summary.ExecuteTime

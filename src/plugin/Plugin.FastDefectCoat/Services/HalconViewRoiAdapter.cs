@@ -1,6 +1,9 @@
-﻿using Plugin.FastDefectCoat.Models;
+using Plugin.FastDefectCoat.Models;
+using DefectRuleClassifier.Core.Models;
 using HalconDotNet;
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Reflection;
 using ViewROI;
 using Frame_Core.pluginParams;
@@ -42,6 +45,21 @@ namespace Plugin.FastDefectCoat.Services
 
         /// <summary>候选结果 Region 引用，用于红色叠加显示；释放权属于 Params/检测结果。</summary>
         private HObject resultRegion;
+
+        private sealed class CandidateScoreLabel
+        {
+            public string Text;
+            public string ColorName;
+            public double Row1;
+            public double Col1;
+            public double Row2;
+            public double Col2;
+            public double CenterRow;
+            public double CenterCol;
+        }
+
+        /// <summary>候选分数标注快照：在结果刷新时生成，绘制时只读，避免线程间访问结果集合。</summary>
+        private List<CandidateScoreLabel> scoreLabels;
 
         /// <summary>当前检测 ROI 扣除屏蔽区后的灰度均值，仅用于鼠标状态栏显示。</summary>
         private HTuple grayMean=0;
@@ -158,6 +176,7 @@ namespace Plugin.FastDefectCoat.Services
             roiRegion = null;
             maskRegion = null;
             resultRegion = null;
+            scoreLabels = null;
             viewCtrl.ho_Image = null;
             viewCtrl.ho_Image_Changed = null;
             try
@@ -178,9 +197,16 @@ namespace Plugin.FastDefectCoat.Services
         /// <summary>设置运行后叠加显示的检测 ROI、屏蔽 ROI 和结果 Region。只保存显示引用。</summary>
         public void ShowRunResult(HObject roi, HObject mask, HObject result)
         {
+            ShowRunResult(roi, mask, result, null);
+        }
+
+        /// <summary>设置运行后叠加显示区域，并刷新每个候选的分数标注。</summary>
+        public void ShowRunResult(HObject roi, HObject mask, HObject result, IEnumerable<NgDefectResult> results)
+        {
             roiRegion = roi;
             maskRegion = mask;
             resultRegion = result;
+            scoreLabels = BuildScoreLabels(results);
             Repaint();
         }
 
@@ -190,7 +216,39 @@ namespace Plugin.FastDefectCoat.Services
             roiRegion = null;
             maskRegion = null;
             resultRegion = null;
+            scoreLabels = null;
             Repaint();
+        }
+
+        private static List<CandidateScoreLabel> BuildScoreLabels(IEnumerable<NgDefectResult> results)
+        {
+            List<CandidateScoreLabel> labels = new List<CandidateScoreLabel>();
+            if (results == null) return labels;
+            foreach (NgDefectResult item in results)
+            {
+                if (item == null || double.IsNaN(item.Score) || double.IsInfinity(item.Score)) continue;
+                double width = item.WidthPx > 0 ? item.WidthPx : 0;
+                double height = item.HeightPx > 0 ? item.HeightPx : 0;
+                double row1 = Math.Max(0, item.Row - height / 2.0);
+                double col1 = Math.Max(0, item.Column - width / 2.0);
+                double row2 = Math.Max(row1 + 1, item.Row + height / 2.0);
+                double col2 = Math.Max(col1 + 1, item.Column + width / 2.0);
+                bool light = !string.IsNullOrEmpty(item.Polarity)
+                    && item.Polarity.IndexOf("亮", StringComparison.Ordinal) >= 0;
+                labels.Add(new CandidateScoreLabel
+                {
+                    Text = string.Format(CultureInfo.InvariantCulture, "{0} {1:F2}",
+                        light ? "亮" : "暗", item.Score),
+                    ColorName = light ? "red" : "cyan",
+                    Row1 = row1,
+                    Col1 = col1,
+                    Row2 = row2,
+                    Col2 = col2,
+                    CenterRow = item.Row,
+                    CenterCol = item.Column
+                });
+            }
+            return labels;
         }
 
         /// <summary>
@@ -342,7 +400,7 @@ namespace Plugin.FastDefectCoat.Services
             {
                 if (HasObject(roiRegion))
                 {
-                    window.HalconWindow.SetColor("blue");
+                    window.HalconWindow.SetColor("green");
                     window.HalconWindow.SetDraw("margin");
                     window.HalconWindow.DispObj(roiRegion);
                 }
@@ -352,7 +410,31 @@ namespace Plugin.FastDefectCoat.Services
                     window.HalconWindow.SetDraw("margin");
                     window.HalconWindow.DispObj(maskRegion);
                 }
-                if (HasObject(resultRegion))
+                if (scoreLabels != null && scoreLabels.Count > 0)
+                {
+                    window.HalconWindow.SetDraw("margin");
+                    window.HalconWindow.SetLineWidth(2);
+                    foreach (CandidateScoreLabel label in scoreLabels)
+                    {
+                        try
+                        {
+                            window.HalconWindow.SetColor(label.ColorName);
+                            HOperatorSet.GenRectangle1(out HObject rect, label.Row1, label.Col1, label.Row2, label.Col2);
+                            try { window.HalconWindow.DispObj(rect); }
+                            finally { rect?.Dispose(); }
+                            HOperatorSet.GenCircle(out HObject circle, label.CenterRow, label.CenterCol, 8.0);
+                            try { window.HalconWindow.DispObj(circle); }
+                            finally { circle?.Dispose(); }
+                            HOperatorSet.DispText(window.HalconWindow, label.Text, "image",
+                                label.Row1, label.Col1, label.ColorName, "box", "true");
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    window.HalconWindow.SetLineWidth(1);
+                }
+                else if (HasObject(resultRegion))
                 {
                     window.HalconWindow.SetColor("red");
                     window.HalconWindow.SetDraw("margin");

@@ -9,8 +9,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
     /// <summary>三维山丘检测后的离线式补充判定参数（边缘抑制、竖向条带与弱斑匹配滤波）。</summary>
     public sealed class GrayDefectRefineOptions
     {
-        /// <summary>弱斑匹配滤波峰值响应阈值（工作尺度灰度级，默认 0.75，按 ROI 灰度/73 缩放）。</summary>
+        /// <summary>弱斑匹配滤波峰值阈值（归一化 0.01~1，默认 0.15，1=关闭；内部映射为工作尺度响应阈值并按 ROI 灰度/73 缩放）。</summary>
         public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
+        /// <summary>当前山丘标准阈值（用于候选评分时筛选主丘高度，默认 0.5）。</summary>
+        public double HillStandardThreshold { get; set; } = GrayHillDetectionParams.ObviousnessReferenceThreshold;
         /// <summary>ROI 典型灰度，用于缩放灰度阈值。</summary>
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
         /// <summary>绝对幅值保护：候选相对 ROI 主体亮度（P75）的最小绝对灰度差（工作尺度灰度级），低于该值视为暗区噪声剔除；0 表示关闭。</summary>
@@ -25,10 +27,20 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double OverflowDarkGrayDrop { get; set; } = 30.0;
     }
 
-    /// <summary>山丘判定修正后的候选缺陷区域（源图坐标）。HillLabel&gt;0 来自原山丘区域，0 为优化器新增区域。</summary>
+    /// <summary>优化后候选来源，用于区分山丘与各类补充候选。</summary>
+    public enum GrayRefinedRegionSource
+    {
+        Hill = 0,
+        WeakBlob = 1,
+        VerticalSliver = 2,
+        OverflowDark = 3
+    }
+
+    /// <summary>山丘判定修正后的候选缺陷区域（源图坐标）。HillLabel&gt;0 来自原山丘区域，0 为优化器新增区域；Source 标识具体来源。</summary>
     public sealed class GrayRefinedDefectRegion
     {
         public int HillLabel { get; set; }
+        public GrayRefinedRegionSource Source { get; set; }
         public int HillCells { get; set; }
         public int Row1 { get; set; }
         public int Col1 { get; set; }
@@ -39,13 +51,15 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double PeakHeight { get; set; }
         public double SignedPeak { get; set; }
         public bool IsLight { get; set; }
+        /// <summary>候选缺陷明显度分数（0~1，越大越明显，与面积/长宽无关）。</summary>
+        public double Score { get; set; }
     }
 
     /// <summary>
     /// 山丘检测后处理（纯算法，不依赖 HALCON）：
     /// 1) 左右最外列网格候选按边缘残差筛选，抑制自然边缘起伏与贴边大面积低对比折边阴影；
     /// 2) 列中值剖面偏差恢复贴左右边缘/近边竖向漏箔条带；
-    /// 3) 箱式高斯差分匹配滤波补充面内低对比弱暗斑/弱亮斑，峰值阈值由 WeakSpotPeakThreshold 独立控制。
+    /// 3) 箱式高斯差分匹配滤波补充面内低对比弱暗斑/弱亮斑，峰值阈值由 WeakSpotPeakThreshold 独立控制（归一化 1=关闭）。
     /// </summary>
     public static class GrayDefectRefiner
     {
@@ -53,6 +67,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
         private const double EdgeOuterMinResidual = 19.5;
         private const double EdgeOuterMaxResidual = 30.0;
         private const double EdgeShadowMaxResidual = 22.0;
+        // 重叠补充候选与已有区域灰度残差均值差阈值（工作尺度灰度级），超过才视为不同缺陷保留
+        private const double GrayOverlapMaxDiff = 8.0;
 
         private static readonly double[] BlobScales = { 3.0, 6.5, 9.0, 12.0 };
         private const double BlobComponentThreshold = 0.5;
@@ -166,6 +182,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
             double weakPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
                 options == null ? GrayHillDetectionParams.DefaultWeakSpotPeakThreshold : options.WeakSpotPeakThreshold,
                 GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
+            double hillStandardThreshold = GrayHillDetectionParams.NormalizeThreshold(
+                options == null ? GrayHillDetectionParams.ObviousnessReferenceThreshold : options.HillStandardThreshold,
+                GrayHillDetectionParams.ObviousnessReferenceThreshold);
 
             int workW = srcW;
             int workH = srcH;
@@ -254,11 +273,22 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 }
             }
 
+            // 山丘候选评分：提取主丘（prominence 过滤）后按 top-k 均值映射
+            for (int i = 0; i < result.Count; i++)
+            {
+                GrayRefinedDefectRegion hr = result[i];
+                if (hr != null && hr.Source == GrayRefinedRegionSource.Hill)
+                    hr.Score = ComputeHillScore(data, hill, heights, hr, hillStandardThreshold);
+            }
             // 2) 竖向条带恢复：始终按列剖面偏差检查，保证 ROI 外扩进黑区形成的整高条带也能检出
             AddVerticalSliverRegions(result, work, workW, workH, colProfile, srcW, srcH, originRow, originCol, b);
-            // 3) 弱斑匹配滤波
-            AddBlobRegions(result, work, workValid, workW, workH, colProfile, srcW, srcH,
-                originRow, originCol, b, weakPeakThreshold, scratch);
+            // 3) 弱斑匹配滤波：阈值 1 等价关闭，直接跳过补充
+            if (!GrayHillDetectionParams.IsWeakSpotDisabled(weakPeakThreshold))
+            {
+                double weakResponseThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeakThreshold, b);
+                AddBlobRegions(result, work, workValid, workW, workH, colProfile, srcW, srcH,
+                    originRow, originCol, b, weakResponseThreshold, scratch);
+            }
             FilterByAbsoluteAmplitude(result, work, workValid, workW, workH, srcW, srcH, originRow, originCol, options, scratch);
             return result;
         }
@@ -361,23 +391,23 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int count = 0;
             while (count < workW && IsDarkWorkColumn(work, workValid, workW, workH, count, (float)darkLimit)) count++;
             if (count >= minCols)
-                AddOverflowDarkRegion(regions, workW, workH, srcW, srcH, originRow, originCol,
-                    0, count - 1, 0, workH - 1, count);
+                AddOverflowDarkRegion(regions, work, workValid, workW, workH, srcW, srcH, originRow, originCol,
+                    0, count - 1, 0, workH - 1, count, referenceBrightness, drop);
             count = 0;
             while (count < workW && IsDarkWorkColumn(work, workValid, workW, workH, workW - 1 - count, (float)darkLimit)) count++;
             if (count >= minCols)
-                AddOverflowDarkRegion(regions, workW, workH, srcW, srcH, originRow, originCol,
-                    workW - count, workW - 1, 0, workH - 1, count);
+                AddOverflowDarkRegion(regions, work, workValid, workW, workH, srcW, srcH, originRow, originCol,
+                    workW - count, workW - 1, 0, workH - 1, count, referenceBrightness, drop);
             count = 0;
             while (count < workH && IsDarkWorkRow(work, workValid, workW, workH, count, (float)darkLimit)) count++;
             if (count >= minRows)
-                AddOverflowDarkRegion(regions, workW, workH, srcW, srcH, originRow, originCol,
-                    0, workW - 1, 0, count - 1, count);
+                AddOverflowDarkRegion(regions, work, workValid, workW, workH, srcW, srcH, originRow, originCol,
+                    0, workW - 1, 0, count - 1, count, referenceBrightness, drop);
             count = 0;
             while (count < workH && IsDarkWorkRow(work, workValid, workW, workH, workH - 1 - count, (float)darkLimit)) count++;
             if (count >= minRows)
-                AddOverflowDarkRegion(regions, workW, workH, srcW, srcH, originRow, originCol,
-                    0, workW - 1, workH - count, workH - 1, count);
+                AddOverflowDarkRegion(regions, work, workValid, workW, workH, srcW, srcH, originRow, originCol,
+                    0, workW - 1, workH - count, workH - 1, count, referenceBrightness, drop);
         }
 
         private static bool IsDarkWorkColumn(float[] work, bool[] workValid, int workW, int workH, int x, float darkLimit)
@@ -409,9 +439,31 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return valid > 0 && dark * 2 >= valid;
         }
 
-        private static void AddOverflowDarkRegion(List<GrayRefinedDefectRegion> regions, int workW, int workH,
-            int srcW, int srcH, int originRow, int originCol, int wx0, int wx1, int wy0, int wy1, int cells)
+        private static void AddOverflowDarkRegion(List<GrayRefinedDefectRegion> regions,
+            float[] work, bool[] workValid, int workW, int workH,
+            int srcW, int srcH, int originRow, int originCol, int wx0, int wx1, int wy0, int wy1, int cells,
+            float referenceBrightness, double dropThreshold)
         {
+            double dropSum = 0;
+            int darkCount = 0;
+            double darkLimit = referenceBrightness - dropThreshold;
+            if (work != null && workValid != null)
+            {
+                for (int y = wy0; y <= wy1; y++)
+                {
+                    int off = y * workW;
+                    for (int x = wx0; x <= wx1; x++)
+                    {
+                        int idx = off + x;
+                        if (!workValid[idx] || work[idx] >= darkLimit) continue;
+                        dropSum += referenceBrightness - work[idx];
+                        darkCount++;
+                    }
+                }
+            }
+            double dropRatio = dropThreshold > 1e-6 && darkCount > 0
+                ? (dropSum / darkCount) / dropThreshold : 1.0;
+            double overflowScore = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(dropRatio);
             int localC1 = (int)((long)wx0 * srcW / workW);
             int localC2 = (int)((long)(wx1 + 1) * srcW / workW) - 1;
             if (localC2 < localC1) localC2 = localC1;
@@ -439,6 +491,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             regions.Add(new GrayRefinedDefectRegion
             {
                 HillLabel = 0,
+                Source = GrayRefinedRegionSource.OverflowDark,
                 HillCells = Math.Max(1, cells),
                 Row1 = row1,
                 Row2 = row2,
@@ -448,7 +501,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 PeakCol = col1 + (col2 - col1) / 2,
                 PeakHeight = 1.0,
                 SignedPeak = -1.0,
-                IsLight = false
+                IsLight = false,
+                Score = overflowScore
             });
         }
 
@@ -534,6 +588,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return new GrayRefinedDefectRegion
             {
                 HillLabel = id,
+                Source = GrayRefinedRegionSource.Hill,
                 HillCells = meta.HillCells,
                 Row1 = originRow + localR1,
                 Row2 = originRow + localR2,
@@ -713,11 +768,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
                 int bestX = start;
                 double bestAbs = 0;
+                double maxAbsDev = 0;
                 for (int x = start; x <= end; x++)
                 {
                     double a = Math.Abs(zVert[x]);
                     if (a > bestAbs) { bestAbs = a; bestX = x; }
+                    double ad = Math.Abs(dev[x]);
+                    if (ad > maxAbsDev) maxAbsDev = ad;
                 }
+                double sliverRatio = devThresh > 1e-6 ? maxAbsDev / devThresh : 1.0;
+                double sliverScore = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(sliverRatio);
                 bool overlapsExisting = false;
                 foreach (GrayRefinedDefectRegion r in kept)
                 {
@@ -735,6 +795,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     kept.Add(new GrayRefinedDefectRegion
                     {
                         HillLabel = 0,
+                        Source = GrayRefinedRegionSource.VerticalSliver,
                         HillCells = Math.Max(1, end - start + 1),
                         Row1 = originRow,
                         Row2 = originRow + srcH - 1,
@@ -744,16 +805,155 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         PeakCol = (col1 + col2) / 2,
                         PeakHeight = peakH,
                         SignedPeak = signed,
-                        IsLight = signed >= 0
+                        IsLight = signed >= 0,
+                        Score = sliverScore
                     });
                 }
                 xCur = probe;
             }
         }
 
+        private const int HillScoreTopK = 3;
+        private const double HillScoreMinProminence = 0.05;
+
+        /// <summary>
+        /// 山丘候选分数：在候选区 DetectHeights 上按极性提取局部极大，用并查集计算 prominence，
+        /// 主丘峰位置取未饱和原始响应 z（DetectRawSnr），取最高 3 个主丘均值并经渐近曲线映射为分数。
+        /// </summary>
+        private static double ComputeHillScore(GraySurfaceData data, GrayHillDefectResult hill,
+            float[,] heights, GrayRefinedDefectRegion region, double hillThreshold)
+        {
+            double fallbackRaw = HeightToRawResponse(region == null ? 0 : region.PeakHeight);
+            double fallback = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(fallbackRaw);
+            if (data == null || hill == null || hill.Labels == null || heights == null
+                || region == null || region.HillLabel <= 0)
+                return fallback;
+            float[,] rawSnr = data.DetectRawSnr;
+            int gw = Math.Min(data.GridWidth, hill.Labels.GetLength(1));
+            int gh = Math.Min(data.GridHeight, hill.Labels.GetLength(0));
+            if (gw <= 0 || gh <= 0 || heights.GetLength(0) < gh || heights.GetLength(1) < gw)
+                return fallback;
+            int label = region.HillLabel;
+            int sign = region.IsLight ? 1 : -1;
+            int gridCount = gw * gh;
+            int[] localOf = new int[gridCount];
+            for (int i = 0; i < gridCount; i++) localOf[i] = -1;
+            List<int> flatCells = new List<int>(64);
+            List<double> cellVals = new List<double>(64);
+            List<double> cellRaws = new List<double>(64);
+            for (int gr = 0; gr < gh; gr++)
+            {
+                int row = gr * gw;
+                for (int gc = 0; gc < gw; gc++)
+                {
+                    if (hill.Labels[gr, gc] != label) continue;
+                    float hv = heights[gr, gc];
+                    if (float.IsNaN(hv) || float.IsInfinity(hv)) continue;
+                    double v = sign * (double)hv;
+                    if (v <= 0) continue;
+                    double raw = 0;
+                    if (rawSnr != null && gr < rawSnr.GetLength(0) && gc < rawSnr.GetLength(1))
+                        raw = Math.Abs((double)rawSnr[gr, gc]);
+                    if (double.IsNaN(raw) || double.IsInfinity(raw) || raw <= 0)
+                        raw = HeightToRawResponse(v);
+                    int flat = row + gc;
+                    localOf[flat] = flatCells.Count;
+                    flatCells.Add(flat);
+                    cellVals.Add(v);
+                    cellRaws.Add(raw);
+                }
+            }
+            int m = flatCells.Count;
+            if (m <= 0) return fallback;
+            double[] val = cellVals.ToArray();
+            double[] rawVal = cellRaws.ToArray();
+            int[] order = new int[m];
+            for (int i = 0; i < m; i++) order[i] = i;
+            Array.Sort(order, (a, b) => val[b].CompareTo(val[a]));
+            int[] parent = new int[m];
+            double[] compPeak = new double[m];
+            double[] compRaw = new double[m];
+            for (int i = 0; i < m; i++) parent[i] = -1;
+            List<double> peakHeights = new List<double>();
+            List<double> peakProminences = new List<double>();
+            List<double> peakRaws = new List<double>();
+            int[] dr = { -1, -1, -1, 0, 0, 1, 1, 1 };
+            int[] dc = { -1, 0, 1, -1, 1, -1, 0, 1 };
+            for (int oi = 0; oi < m; oi++)
+            {
+                int idx = order[oi];
+                parent[idx] = idx;
+                compPeak[idx] = val[idx];
+                compRaw[idx] = rawVal[idx];
+                int flat = flatCells[idx];
+                int gr = flat / gw;
+                int gc = flat - gr * gw;
+                double level = val[idx];
+                for (int k = 0; k < 8; k++)
+                {
+                    int nr = gr + dr[k], nc = gc + dc[k];
+                    if (nr < 0 || nr >= gh || nc < 0 || nc >= gw) continue;
+                    int nlocal = localOf[nr * gw + nc];
+                    if (nlocal < 0 || parent[nlocal] < 0) continue;
+                    int ra = FindHillRoot(parent, idx);
+                    int rb = FindHillRoot(parent, nlocal);
+                    if (ra == rb) continue;
+                    bool swap = compPeak[rb] > compPeak[ra]
+                        || (Math.Abs(compPeak[rb] - compPeak[ra]) <= 1e-12 && compRaw[rb] > compRaw[ra]);
+                    if (swap)
+                    {
+                        int t = ra;
+                        ra = rb;
+                        rb = t;
+                    }
+                    peakHeights.Add(compPeak[rb]);
+                    peakProminences.Add(Math.Max(0.0, compPeak[rb] - level));
+                    peakRaws.Add(compRaw[rb]);
+                    parent[rb] = ra;
+                }
+            }
+            for (int i = 0; i < m; i++)
+            {
+                if (parent[i] != i) continue;
+                peakHeights.Add(compPeak[i]);
+                peakProminences.Add(compPeak[i]);
+                peakRaws.Add(compRaw[i]);
+            }
+            List<double> mainRaws = new List<double>();
+            double minHeight = Math.Max(0.0, hillThreshold) - 1e-9;
+            for (int i = 0; i < peakHeights.Count; i++)
+            {
+                if (peakHeights[i] >= minHeight && peakProminences[i] >= HillScoreMinProminence)
+                    mainRaws.Add(peakRaws[i]);
+            }
+            if (mainRaws.Count == 0) mainRaws.Add(fallbackRaw);
+            mainRaws.Sort((a, b) => b.CompareTo(a));
+            int take = Math.Min(HillScoreTopK, mainRaws.Count);
+            double sum = 0;
+            for (int i = 0; i < take; i++) sum += mainRaws[i];
+            return GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(sum / take);
+        }
+
+        private static double HeightToRawResponse(double height)
+        {
+            double h = Math.Abs(height);
+            if (double.IsNaN(h) || double.IsInfinity(h) || h <= 0) return 0;
+            return h * GrayAnomalyEnhancer.ZRef;
+        }
+
+        private static int FindHillRoot(int[] parent, int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
         private static void AddBlobRegions(List<GrayRefinedDefectRegion> kept, float[] work, bool[] workValid,
             int workW, int workH, float[] colProfile, int srcW, int srcH, int originRow, int originCol,
-            double b, double weakPeakThreshold, Scratch scratch)
+            double b, double peakThreshold, Scratch scratch)
         {
             int n = workW * workH;
             float[] residual = scratch.Residual;
@@ -852,7 +1052,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 });
             }
 
-            double peakThreshold = weakPeakThreshold * b;
             double componentThreshold = peakThreshold * (BlobComponentThreshold / BlobPeakThreshold);
             int xMin = Math.Min(BlobInteriorLeft, workW);
             int xMax = Math.Max(xMin, workW - BlobInteriorRight);
@@ -947,6 +1146,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     GrayRefinedDefectRegion nr = new GrayRefinedDefectRegion
                     {
                         HillLabel = 0,
+                        Source = GrayRefinedRegionSource.WeakBlob,
                         HillCells = area,
                         Row1 = sr1,
                         Row2 = sr2,
@@ -956,10 +1156,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         PeakCol = peakCol,
                         PeakHeight = peakH,
                         SignedPeak = signed,
-                        IsLight = signed >= 0
+                        IsLight = signed >= 0,
+                        Score = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(peak, b)
                     };
 
-                    if (!OverlapsKept(kept, nr) && !OverlapsKept(addedBlobs, nr))
+                    if (!OverlapsSameDefect(kept, nr, work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol)
+                        && !OverlapsSameDefect(addedBlobs, nr, work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol))
                     {
                         addedBlobs.Add(nr);
                         kept.Add(nr);
@@ -968,7 +1170,13 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
         }
 
-        private static bool OverlapsKept(List<GrayRefinedDefectRegion> regions, GrayRefinedDefectRegion nr)
+        /// <summary>
+        /// 补充候选与已有区域重叠时，仅当极性一致、形态走向不冲突且灰度相似才视为同一缺陷丢弃；
+        /// 不同性质或大块内部的小候选保留为独立候选，避免大缺陷吞并小缺陷。
+        /// </summary>
+        private static bool OverlapsSameDefect(List<GrayRefinedDefectRegion> regions, GrayRefinedDefectRegion nr,
+            float[] work, bool[] workValid, int workW, int workH, float[] colProfile,
+            int srcW, int srcH, int originRow, int originCol)
         {
             long nrArea = (long)(nr.Col2 - nr.Col1 + 1) * (nr.Row2 - nr.Row1 + 1);
             foreach (GrayRefinedDefectRegion r in regions)
@@ -979,9 +1187,62 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 int iy2 = Math.Min(r.Row2, nr.Row2);
                 if (ix2 < ix1 || iy2 < iy1) continue;
                 long inter = (long)(ix2 - ix1 + 1) * (iy2 - iy1 + 1);
-                if (inter * 2 >= nrArea) return true;
+                if (inter * 2 < nrArea) continue;
+                if (r.IsLight != nr.IsLight) return false;
+                if (OrientationConflict(r, nr)) return false;
+                double grayR = BboxMeanResidual(r, work, workValid, colProfile, workW, workH, srcW, srcH, originRow, originCol);
+                double grayN = BboxMeanResidual(nr, work, workValid, colProfile, workW, workH, srcW, srcH, originRow, originCol);
+                if (!double.IsNaN(grayR) && !double.IsNaN(grayN) && Math.Abs(grayR - grayN) > GrayOverlapMaxDiff)
+                    return false;
+                return true;
             }
             return false;
+        }
+
+        /// <summary>两区域外接框长宽比都足够大且走向相反（横/竖）时判为不同性质缺陷。</summary>
+        private static bool OrientationConflict(GrayRefinedDefectRegion a, GrayRefinedDefectRegion b)
+        {
+            int aw = a.Col2 - a.Col1 + 1;
+            int ah = a.Row2 - a.Row1 + 1;
+            int bw = b.Col2 - b.Col1 + 1;
+            int bh = b.Row2 - b.Row1 + 1;
+            bool aH = aw >= 2 * ah;
+            bool aV = ah >= 2 * aw;
+            bool bH = bw >= 2 * bh;
+            bool bV = bh >= 2 * bw;
+            return (aH && bV) || (aV && bH);
+        }
+
+        /// <summary>区域外接框内工作灰度的列背景残差均值；无有效像素返回 NaN。</summary>
+        private static double BboxMeanResidual(GrayRefinedDefectRegion r, float[] work, bool[] workValid,
+            float[] colProfile, int workW, int workH, int srcW, int srcH, int originRow, int originCol)
+        {
+            int localC1 = Math.Max(0, r.Col1 - originCol);
+            int localC2 = Math.Min(srcW - 1, r.Col2 - originCol);
+            int localR1 = Math.Max(0, r.Row1 - originRow);
+            int localR2 = Math.Min(srcH - 1, r.Row2 - originRow);
+            if (localC2 < localC1 || localR2 < localR1) return double.NaN;
+            int fc0 = Math.Max(0, Math.Min(workW - 1, (int)((long)localC1 * workW / srcW)));
+            int fc1 = Math.Max(fc0, Math.Min(workW - 1, (int)((long)(localC2 + 1) * workW / srcW) - 1));
+            int fr0 = Math.Max(0, Math.Min(workH - 1, (int)((long)localR1 * workH / srcH)));
+            int fr1 = Math.Max(fr0, Math.Min(workH - 1, (int)((long)(localR2 + 1) * workH / srcH) - 1));
+            double sum = 0;
+            int count = 0;
+            for (int y = fr0; y <= fr1; y++)
+            {
+                int offset = y * workW;
+                for (int x = fc0; x <= fc1; x++)
+                {
+                    int idx = offset + x;
+                    if (!workValid[idx]) continue;
+                    float g = work[idx];
+                    if (float.IsNaN(g) || float.IsInfinity(g)) continue;
+                    double residual = colProfile != null && colProfile.Length > x ? g - colProfile[x] : g;
+                    sum += residual;
+                    count++;
+                }
+            }
+            return count > 0 ? sum / count : double.NaN;
         }
 
         private static int BoxSize(double sigma)

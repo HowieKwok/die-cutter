@@ -59,9 +59,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
     }
 
     /// <summary>
-    /// 山丘缺陷判定（自适应滞回）：以 |h| 为地形高度，标准阈值选出缺陷种子；
-    /// 低阈值从当前高度场背景分布自动推导（有效非种子格 |h| 中值 + 3×1.4826×MAD），
-    /// 在 |h| &gt; 低阈值的连通分量中保留含种子的分量作为缺陷区域。
+    /// 山丘缺陷判定（自适应滞回 + 极性分离 + 局部极值种子分水岭 + 区域相似性合并）：
+    /// 低阈值从当前高度场背景分布自动推导（有效非种子格 |h| 中值 + 3×1.4826×MAD）；
+    /// 亮/暗缺陷按符号分开连通，禁止跨极性合并；
+    /// 同一极性的连通域内以高于标准阈值的局部极大平台为种子做分水岭分块，
+    /// 相邻分块仅当形态走向（PCA 主轴 + 各向异性置信度）与灰度（列背景残差均值）相似时才合并，
+    /// 被单个大分块包围的内部小分块（大吞小）保持独立。
     /// 屏蔽/无效格不参与判定且阻断连通；不再使用固定最小阈值与区间 R。
     /// </summary>
     public static class GrayHillDefectAnalyzer
@@ -69,6 +72,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private const int BackgroundSigmaMultiplier = 3;
         private const double MinBackgroundFloor = 1e-4;
         private const double BackgroundCapRatio = 0.85;
+        // 形态走向合并置信度与阈值：各向异性不足视为方向不可信，不做方向否决
+        private const double OrientationMinAnisotropy = 0.5;
+        private const int OrientationMinCells = 3;
+        private const double OrientationMaxAngleRad = Math.PI / 4.0;
+        // 灰度相似阈值（工作尺度灰度级，列背景残差均值差），超过才否决合并
+        private const double GrayMergeMaxDiff = 8.0;
 
         private static readonly int[] NeighborDr = { -1, -1, -1, 0, 0, 1, 1, 1 };
         private static readonly int[] NeighborDc = { -1, 0, 1, -1, 1, -1, 0, 1 };
@@ -100,6 +109,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
             int n = gw * gh;
             float[] flatH = new float[n];
+            float[] signedH = new float[n];
             bool[] blocked = new bool[n];
             int maskH = data.Masked == null ? 0 : data.Masked.GetLength(0);
             int maskW = data.Masked == null ? 0 : data.Masked.GetLength(1);
@@ -114,34 +124,67 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     {
                         float v = heights[r, c];
                         if (float.IsNaN(v) || float.IsInfinity(v)) b = true;
-                        else flatH[idx] = (float)Math.Abs(v);
+                        else
+                        {
+                            signedH[idx] = v;
+                            flatH[idx] = (float)Math.Abs(v);
+                        }
                     }
                     blocked[idx] = b;
                 }
             }
 
             double low = EstimateBackgroundLow(flatH, blocked, tstd, cancellationToken);
-            int[] labelsFlat = new int[n];
-            bool[] visited = new bool[n];
-            int[] queue = new int[n];
-            int regionId = 0;
-            for (int start = 0; start < n; start++)
+            sbyte[] blockPolarity;
+            int[] labelsFlat = BuildSeedBlocks(signedH, blocked, gw, gh, low, tstd, cancellationToken,
+                out blockPolarity);
+            MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken);
+            GrayHillDefectResult result = BuildResult(data, flatH, labelsFlat, gw, gh, minAreaPx2, cancellationToken);
+            result.AdaptiveLowThreshold = low;
+            return result;
+        }
+
+        /// <summary>
+        /// 按极性取地形，在高出标准阈值的局部极大平台处放种子，按高度优先泛洪划分分块；
+        /// 泛洪允许吞并跨符号的低幅值尾部格，保证旧实现中“峰 &gt; 标准阈值分量”的全部活动格仍被覆盖（不丢检测）；
+        /// 无种子的分量保持 0，不产生候选（与旧实现“分量峰 &gt; 标准阈值才输出”一致）。
+        /// </summary>
+        private static int[] BuildSeedBlocks(float[] signedH, bool[] blocked, int gw, int gh,
+            double low, double tstd, CancellationToken cancellationToken, out sbyte[] blockPolarity)
+        {
+            int n = gw * gh;
+            int[] labels = new int[n];
+            sbyte[] seedPolarity = new sbyte[n + 1];
+            blockPolarity = seedPolarity;
+            sbyte[] polarity = new sbyte[n];
+            float[] elev = new float[n];
+            for (int i = 0; i < n; i++)
             {
-                if ((start & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-                if (visited[start] || blocked[start] || flatH[start] <= low) continue;
-                int head = 0;
-                int tail = 0;
-                queue[tail++] = start;
-                visited[start] = true;
-                double peak = 0;
-                while (head < tail)
+                if (blocked[i]) continue;
+                float h = signedH[i];
+                if (h > low)
                 {
-                    if ((head & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-                    int cur = queue[head++];
-                    int r = cur / gw;
-                    int c = cur - r * gw;
-                    double h = flatH[cur];
-                    if (h > peak) peak = h;
+                    polarity[i] = 1;
+                    elev[i] = h;
+                }
+                else if (h < -low)
+                {
+                    polarity[i] = -1;
+                    elev[i] = -h;
+                }
+            }
+
+            // 局部极大平台判定：同极性活动邻居中不存在更高高度
+            bool[] isMaxCell = new bool[n];
+            for (int r = 0; r < gh; r++)
+            {
+                if ((r & 31) == 0) cancellationToken.ThrowIfCancellationRequested();
+                for (int c = 0; c < gw; c++)
+                {
+                    int idx = r * gw + c;
+                    if (polarity[idx] == 0) continue;
+                    bool isMax = true;
+                    float e = elev[idx];
                     for (int k = 0; k < 8; k++)
                     {
                         int nr = r + NeighborDr[k];
@@ -150,20 +193,352 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                         if (NeighborDr[k] != 0 && NeighborDc[k] != 0
                             && IsDiagonalBlocked(blocked, gw, r, c, nr, nc)) continue;
                         int nidx = nr * gw + nc;
-                        if (visited[nidx] || blocked[nidx] || flatH[nidx] <= low) continue;
+                        if (polarity[nidx] != polarity[idx]) continue;
+                        if (elev[nidx] > e)
+                        {
+                            isMax = false;
+                            break;
+                        }
+                    }
+                    isMaxCell[idx] = isMax;
+                }
+            }
+
+            // 等高极大平台合并为一个种子；高度未超过标准阈值的平台不作为种子
+            bool[] visited = new bool[n];
+            int[] queue = new int[n];
+            int seedCount = 0;
+            for (int start = 0; start < n; start++)
+            {
+                if ((start & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+                if (!isMaxCell[start] || visited[start]) continue;
+                int head = 0;
+                int tail = 0;
+                queue[tail++] = start;
+                visited[start] = true;
+                float plateau = elev[start];
+                sbyte pol = polarity[start];
+                while (head < tail)
+                {
+                    int cur = queue[head++];
+                    int r = cur / gw;
+                    int c = cur - r * gw;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        int nr = r + NeighborDr[k];
+                        int nc = c + NeighborDc[k];
+                        if (nr < 0 || nr >= gh || nc < 0 || nc >= gw) continue;
+                        if (NeighborDr[k] != 0 && NeighborDc[k] != 0
+                            && IsDiagonalBlocked(blocked, gw, r, c, nr, nc)) continue;
+                        int nidx = nr * gw + nc;
+                        if (visited[nidx] || !isMaxCell[nidx]) continue;
+                        if (polarity[nidx] != pol || elev[nidx] != plateau) continue;
                         visited[nidx] = true;
                         queue[tail++] = nidx;
                     }
                 }
-                if (peak > tstd)
+                if (plateau > tstd)
                 {
-                    regionId++;
-                    for (int i = 0; i < tail; i++) labelsFlat[queue[i]] = regionId;
+                    seedCount++;
+                    seedPolarity[seedCount] = pol;
+                    for (int i = 0; i < tail; i++) labels[queue[i]] = seedCount;
+                }
+            }
+            if (seedCount == 0) return labels;
+
+            CellMaxHeap heap = new CellMaxHeap(elev, n + seedCount);
+            for (int i = 0; i < n; i++)
+                if (labels[i] > 0) heap.Push(i);
+            while (heap.Count > 0)
+            {
+                int cur = heap.Pop();
+                int label = labels[cur];
+                int r = cur / gw;
+                int c = cur - r * gw;
+                for (int k = 0; k < 8; k++)
+                {
+                    int nr = r + NeighborDr[k];
+                    int nc = c + NeighborDc[k];
+                    if (nr < 0 || nr >= gh || nc < 0 || nc >= gw) continue;
+                    if (NeighborDr[k] != 0 && NeighborDc[k] != 0
+                        && IsDiagonalBlocked(blocked, gw, r, c, nr, nc)) continue;
+                    int nidx = nr * gw + nc;
+                    if (labels[nidx] != 0 || polarity[nidx] == 0) continue;
+                    labels[nidx] = label;
+                    heap.Push(nidx);
+                }
+            }
+            return labels;
+        }
+
+        /// <summary>
+        /// 区域邻接图相似性合并（原地重映射 labelsFlat）：
+        /// 同极性相邻分块只在走向（双方各向异性足够且夹角 &lt;= 45°）与灰度（列背景残差均值差 &lt;= 阈值）相似时合并；
+        /// 被单个分块完全包围的内部小分块保持独立，不被大缺陷吞并。
+        /// 返回是否存在多分块（maxLabel &gt; 1）。
+        /// </summary>
+        private static bool MergeSimilarBlocks(GraySurfaceData data, int[] labelsFlat, sbyte[] blockPolarity,
+            int gw, int gh, CancellationToken cancellationToken)
+        {
+            int n = gw * gh;
+            int maxLabel = 0;
+            for (int i = 0; i < n; i++)
+                if (labelsFlat[i] > maxLabel) maxLabel = labelsFlat[i];
+            if (maxLabel <= 1) return false;
+            sbyte[] clusterPolarity = new sbyte[maxLabel + 1];
+            for (int i = 1; i <= maxLabel && i < blockPolarity.Length; i++)
+                clusterPolarity[i] = blockPolarity[i];
+
+            float[] cellGray = BuildGridGray(data, gw, gh);
+            double dx = data.SourceWidth > 0 ? data.SourceWidth / (double)gw : 1.0;
+            double dy = data.SourceHeight > 0 ? data.SourceHeight / (double)gh : 1.0;
+            int size = maxLabel + 1;
+            double[] sumX = new double[size];
+            double[] sumY = new double[size];
+            double[] sumXX = new double[size];
+            double[] sumXY = new double[size];
+            double[] sumYY = new double[size];
+            int[] cellCount = new int[size];
+            double[] graySum = new double[size];
+            int[] grayCount = new int[size];
+            int[] firstNbr = new int[size];
+            bool[] multiNbr = new bool[size];
+            HashSet<long> edgeSet = new HashSet<long>();
+
+            for (int r = 0; r < gh; r++)
+            {
+                if ((r & 31) == 0) cancellationToken.ThrowIfCancellationRequested();
+                double y = (r + 0.5) * dy;
+                for (int c = 0; c < gw; c++)
+                {
+                    int idx = r * gw + c;
+                    int b = labelsFlat[idx];
+                    if (b <= 0) continue;
+                    double x = (c + 0.5) * dx;
+                    sumX[b] += x;
+                    sumY[b] += y;
+                    sumXX[b] += x * x;
+                    sumXY[b] += x * y;
+                    sumYY[b] += y * y;
+                    cellCount[b]++;
+                    if (cellGray != null)
+                    {
+                        float gv = cellGray[idx];
+                        if (!float.IsNaN(gv))
+                        {
+                            graySum[b] += gv;
+                            grayCount[b]++;
+                        }
+                    }
+                    for (int k = 0; k < 8; k++)
+                    {
+                        int nr = r + NeighborDr[k];
+                        int nc = c + NeighborDc[k];
+                        if (nr < 0 || nr >= gh || nc < 0 || nc >= gw) continue;
+                        int nidx = nr * gw + nc;
+                        int nb = labelsFlat[nidx];
+                        if (nb <= 0) continue;
+                        if (nb == b) continue;
+                        if (firstNbr[b] == 0) firstNbr[b] = nb;
+                        else if (firstNbr[b] != nb) multiNbr[b] = true;
+                        int lo = b < nb ? b : nb;
+                        int hi = b < nb ? nb : b;
+                        edgeSet.Add(((long)lo << 32) | (uint)hi);
+                    }
                 }
             }
 
-            GrayHillDefectResult result = BuildResult(data, flatH, labelsFlat, gw, gh, minAreaPx2, cancellationToken);
-            result.AdaptiveLowThreshold = low;
+            // 仅与一个大分块相邻且规模不足其一半的分块视为大块内部/伴生小缺陷，不参与相似合并（防大吞小）
+            bool[] nested = new bool[size];
+            for (int id = 1; id <= maxLabel; id++)
+            {
+                int neighborId = firstNbr[id];
+                if (multiNbr[id] || neighborId <= 0 || neighborId > maxLabel) continue;
+                if (cellCount[id] * 2 <= cellCount[neighborId]) nested[id] = true;
+            }
+            long[] edges = new long[edgeSet.Count];
+            edgeSet.CopyTo(edges);
+            Array.Sort(edges);
+
+            int[] parent = new int[size];
+            for (int i = 0; i < size; i++) parent[i] = i;
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                cancellationToken.ThrowIfCancellationRequested();
+                for (int ei = 0; ei < edges.Length; ei++)
+                {
+                    int a = (int)(edges[ei] >> 32);
+                    int b = (int)(edges[ei] & 0xFFFFFFFFL);
+                    int ra = FindRoot(parent, a);
+                    int rb = FindRoot(parent, b);
+                    if (ra == rb) continue;
+                    if (!CanMergeClusters(ra, rb, clusterPolarity, nested, cellCount, grayCount, graySum,
+                            sumX, sumY, sumXX, sumXY, sumYY))
+                        continue;
+                    // 合并到下标较小者，聚合统计量
+                    if (ra > rb)
+                    {
+                        int tmp = ra;
+                        ra = rb;
+                        rb = tmp;
+                    }
+                    parent[rb] = ra;
+                    nested[ra] = nested[ra] || nested[rb];
+                    sumX[ra] += sumX[rb];
+                    sumY[ra] += sumY[rb];
+                    sumXX[ra] += sumXX[rb];
+                    sumXY[ra] += sumXY[rb];
+                    sumYY[ra] += sumYY[rb];
+                    cellCount[ra] += cellCount[rb];
+                    graySum[ra] += graySum[rb];
+                    grayCount[ra] += grayCount[rb];
+                    changed = true;
+                }
+            }
+
+            int[] rootToNew = new int[size];
+            int newCount = 0;
+            for (int id = 1; id <= maxLabel; id++)
+            {
+                if (FindRoot(parent, id) != id) continue;
+                if (cellCount[id] <= 0) continue;
+                rootToNew[id] = ++newCount;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                int b = labelsFlat[i];
+                if (b > 0) labelsFlat[i] = rootToNew[FindRoot(parent, b)];
+            }
+            return newCount > 1;
+        }
+
+        private static int FindRoot(int[] parent, int x)
+        {
+            int root = x;
+            while (parent[root] != root) root = parent[root];
+            while (parent[x] != x)
+            {
+                int next = parent[x];
+                parent[x] = root;
+                x = next;
+            }
+            return root;
+        }
+
+        private static bool CanMergeClusters(int ra, int rb, sbyte[] clusterPolarity, bool[] nested, int[] cellCount,
+            int[] grayCount, double[] graySum, double[] sumX, double[] sumY,
+            double[] sumXX, double[] sumXY, double[] sumYY)
+        {
+            // 不同极性（亮/暗）禁止合并
+            if (clusterPolarity[ra] != clusterPolarity[rb]) return false;
+            // 被单块包围的内部小分块不参与合并（大吞小保护）
+            if (nested[ra] || nested[rb]) return false;
+            double angleA, anisoA, angleB, anisoB;
+            ComputeOrientation(sumX[ra], sumY[ra], sumXX[ra], sumXY[ra], sumYY[ra], cellCount[ra],
+                out angleA, out anisoA);
+            ComputeOrientation(sumX[rb], sumY[rb], sumXX[rb], sumXY[rb], sumYY[rb], cellCount[rb],
+                out angleB, out anisoB);
+            if (anisoA >= OrientationMinAnisotropy && anisoB >= OrientationMinAnisotropy)
+            {
+                double diff = Math.Abs(angleA - angleB);
+                if (diff > Math.PI * 0.5) diff = Math.PI - diff;
+                if (diff > OrientationMaxAngleRad) return false;
+            }
+            if (grayCount[ra] > 0 && grayCount[rb] > 0)
+            {
+                double ga = graySum[ra] / grayCount[ra];
+                double gb = graySum[rb] / grayCount[rb];
+                if (Math.Abs(ga - gb) > GrayMergeMaxDiff) return false;
+            }
+            return true;
+        }
+
+        /// <summary>由源像素坐标二阶矩计算形态主轴方向（相对水平轴，无向）与各向异性置信度。</summary>
+        private static void ComputeOrientation(double sx, double sy, double sxx, double sxy, double syy,
+            int count, out double angle, out double anisotropy)
+        {
+            angle = 0;
+            anisotropy = 0;
+            if (count < OrientationMinCells) return;
+            double inv = 1.0 / count;
+            double mx = sx * inv;
+            double my = sy * inv;
+            double cxx = sxx - count * mx * mx;
+            double cyy = syy - count * my * my;
+            double cxy = sxy - count * mx * my;
+            double trace = cxx + cyy;
+            if (trace <= 1e-12) return;
+            double diff = cxx - cyy;
+            double root = Math.Sqrt(diff * diff + 4.0 * cxy * cxy);
+            double l1 = 0.5 * (trace + root);
+            double l2 = 0.5 * (trace - root);
+            anisotropy = l1 > 1e-12 ? Math.Max(0.0, (l1 - l2) / (l1 + l2)) : 0;
+            angle = 0.5 * Math.Atan2(2.0 * cxy, diff);
+        }
+
+        /// <summary>
+        /// 按网格分块映射计算每格工作灰度（列背景残差，有效像素平均）；数据缺失返回 null（不做灰度否决）。
+        /// </summary>
+        private static float[] BuildGridGray(GraySurfaceData data, int gw, int gh)
+        {
+            float[] workGray = data.SourceWorkGray;
+            int fw = data.FeatureWidth;
+            int fh = data.FeatureHeight;
+            if (workGray == null || fw <= 0 || fh <= 0 || workGray.Length < fw * fh) return null;
+            int[] rowGy = new int[fh];
+            int[] colGx = new int[fw];
+            for (int i = 0; i < fh; i++) rowGy[i] = -1;
+            for (int i = 0; i < fw; i++) colGx[i] = -1;
+            for (int gy = 0; gy < gh; gy++)
+            {
+                int start = gy * fh / gh;
+                int end = (gy + 1) * fh / gh;
+                if (end <= start) end = Math.Min(fh, start + 1);
+                if (start >= fh) start = fh - 1;
+                if (end > fh) end = fh;
+                for (int fr = start; fr < end; fr++)
+                    if (rowGy[fr] < 0) rowGy[fr] = gy;
+            }
+            for (int gx = 0; gx < gw; gx++)
+            {
+                int start = gx * fw / gw;
+                int end = (gx + 1) * fw / gw;
+                if (end <= start) end = Math.Min(fw, start + 1);
+                if (start >= fw) start = fw - 1;
+                if (end > fw) end = fw;
+                for (int fc = start; fc < end; fc++)
+                    if (colGx[fc] < 0) colGx[fc] = gx;
+            }
+            float[] profile = data.SourceColumnProfile;
+            bool useProfile = profile != null && profile.Length >= fw;
+            bool[] valid = data.FeatureValid;
+            bool hasValid = valid != null && valid.Length >= fw * fh;
+            int n = gw * gh;
+            double[] sum = new double[n];
+            int[] cnt = new int[n];
+            for (int fr = 0; fr < fh; fr++)
+            {
+                int gy = rowGy[fr];
+                if (gy < 0) continue;
+                int off = fr * fw;
+                for (int fc = 0; fc < fw; fc++)
+                {
+                    int gx = colGx[fc];
+                    if (gx < 0) continue;
+                    if (hasValid && !valid[off + fc]) continue;
+                    float gv = workGray[off + fc];
+                    if (float.IsNaN(gv) || float.IsInfinity(gv)) continue;
+                    if (useProfile) gv -= profile[fc];
+                    int idx = gy * gw + gx;
+                    sum[idx] += gv;
+                    cnt[idx]++;
+                }
+            }
+            float[] result = new float[n];
+            for (int i = 0; i < n; i++)
+                result[i] = cnt[i] > 0 ? (float)(sum[i] / cnt[i]) : float.NaN;
             return result;
         }
 
@@ -385,6 +760,70 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             if (value < 0) return 0;
             if (value > 1) return 1;
             return value;
+        }
+
+        /// <summary>按高度最大优先的二叉堆，用于高度优先分水岭泛洪。</summary>
+        private sealed class CellMaxHeap
+        {
+            private readonly float[] keys;
+            private int[] heap;
+            private int count;
+
+            public CellMaxHeap(float[] keys, int capacity)
+            {
+                this.keys = keys;
+                heap = new int[Math.Max(4, capacity)];
+            }
+
+            public int Count { get { return count; } }
+
+            private bool Higher(int a, int b)
+            {
+                float ha = keys[a];
+                float hb = keys[b];
+                return ha > hb || (ha == hb && a < b);
+            }
+
+            public void Push(int idx)
+            {
+                if (count >= heap.Length) Array.Resize(ref heap, heap.Length * 2);
+                int pos = count++;
+                heap[pos] = idx;
+                while (pos > 0)
+                {
+                    int parent = (pos - 1) >> 1;
+                    if (!Higher(heap[pos], heap[parent])) break;
+                    int tmp = heap[parent];
+                    heap[parent] = heap[pos];
+                    heap[pos] = tmp;
+                    pos = parent;
+                }
+            }
+
+            public int Pop()
+            {
+                int top = heap[0];
+                count--;
+                if (count > 0)
+                {
+                    heap[0] = heap[count];
+                    int pos = 0;
+                    while (true)
+                    {
+                        int left = pos * 2 + 1;
+                        if (left >= count) break;
+                        int right = left + 1;
+                        int best = left;
+                        if (right < count && Higher(heap[right], heap[left])) best = right;
+                        if (!Higher(heap[best], heap[pos])) break;
+                        int tmp = heap[pos];
+                        heap[pos] = heap[best];
+                        heap[best] = tmp;
+                        pos = best;
+                    }
+                }
+                return top;
+            }
         }
     }
 }

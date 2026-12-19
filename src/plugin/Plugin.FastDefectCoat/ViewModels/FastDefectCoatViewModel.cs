@@ -267,8 +267,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         private void NotifyDetectionParamsChanged()
         {
             OnPropertyChanged(nameof(HillGridSize));
-            OnPropertyChanged(nameof(HillStandardThreshold));
-            OnPropertyChanged(nameof(WeakSpotPeakThreshold));
+            OnPropertyChanged(nameof(ObviousnessThreshold));
             OnPropertyChanged(nameof(RoiBrightnessGray));
         }
 
@@ -305,7 +304,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         public ObservableCollection<CoatRoiParamViewModel> MaskRoiItems { get; }
         /// <summary>局部检测 ROI 的界面适配对象，包装 Params.LocalRoi。</summary>
         public CoatRoiParamViewModel LocalRoiItem { get; private set; }
-        /// <summary>结果表的 Fast 特征摘要集合，展示 17 项规则特征对应的常用字段。</summary>
+        /// <summary>结果表的 Fast 特征摘要集合，展示 18 项规则特征对应的常用字段。</summary>
         public ObservableCollection<FastDefectSummaryRow> FeatureRows { get; }
         /// <summary>当前选中缺陷的完整特征明细集合，点击“获取全部特征”后会补齐更多特征。</summary>
         public ObservableCollection<FeatureValueRow> FeatureDetailRows { get; }
@@ -440,30 +439,17 @@ namespace Plugin.FastDefectCoat.ViewModels
             }
         }
 
-        /// <summary>山丘缺陷标准阈值。</summary>
-        public double HillStandardThreshold
+        /// <summary>检测分数（0.01~1，默认 0.15；0.5=仅留 0.5~1 明显缺陷，1=仅留分数>=0.99 的极明显缺陷）。</summary>
+        public double ObviousnessThreshold
         {
-            get => Params.HillStandardThreshold;
+            get => Params.ObviousnessThreshold;
             set
             {
-                double normalized = GrayHillDetectionParams.NormalizeThreshold(value, Params.HillStandardThreshold);
-                if (Params.HillStandardThreshold == normalized) return;
-                Params.HillStandardThreshold = normalized;
+                double normalized = GrayHillDetectionParams.NormalizeObviousnessThreshold(value, Params.ObviousnessThreshold);
+                if (Params.ObviousnessThreshold == normalized) return;
+                Params.ObviousnessThreshold = normalized;
                 OnPropertyChanged();
                 RefreshGraySurface();
-            }
-        }
-
-        /// <summary>弱斑匹配滤波峰值响应阈值（灰度级，默认 0.75）。</summary>
-        public double WeakSpotPeakThreshold
-        {
-            get => Params.WeakSpotPeakThreshold;
-            set
-            {
-                double normalized = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(value, Params.WeakSpotPeakThreshold);
-                if (Params.WeakSpotPeakThreshold == normalized) return;
-                Params.WeakSpotPeakThreshold = normalized;
-                OnPropertyChanged();
             }
         }
 
@@ -723,7 +709,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             if (!IsUiEditable) return;
             RefreshResultCollectionsFromParams();
             halconView?.SyncRoiFromParams(Params);
-            halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion);
+            halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion, Params.NgResults);
             ShowPreprocessPreview(true);
             RefreshGraySurface();
             RunElapsedText = string.Format("耗时：{0} ms", e == null ? Params.m_fElapsedMs : e.ElapsedMs);
@@ -1370,9 +1356,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             Params.CurrentCol = loaded.CurrentCol;
             Params.CurrentAngle = loaded.CurrentAngle;
             Params.HillGridSize = GrayHillDetectionParams.NormalizeGridSize(loaded.HillGridSize);
-            Params.HillStandardThreshold = GrayHillDetectionParams.NormalizeThreshold(loaded.HillStandardThreshold, 0.5);
-            Params.WeakSpotPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
-                loaded.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
+            Params.ObviousnessThreshold = GrayHillDetectionParams.NormalizeObviousnessThreshold(
+                loaded.ObviousnessThreshold, GrayHillDetectionParams.DefaultObviousnessThreshold);
             Params.RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(loaded.RoiBrightnessGray);
             Params.MinCandidateArea = loaded.MinCandidateArea > 0 ? loaded.MinCandidateArea : 0;
             Params.MaskRois.Clear();

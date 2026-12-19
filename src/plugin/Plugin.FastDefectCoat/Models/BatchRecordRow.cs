@@ -36,6 +36,9 @@ namespace Plugin.FastDefectCoat.Models
         /// <summary>按分类类别汇总的摘要文本。</summary>
         public string ClassSummary { get; set; } = "-";
 
+        /// <summary>本次检测各候选的分数文本摘要，按候选顺序以逗号分隔。</summary>
+        public string ScoreSummary { get; set; } = "-";
+
         /// <summary>本次执行耗时，单位毫秒。</summary>
         public long ElapsedMs { get; set; }
 

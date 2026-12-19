@@ -8,7 +8,7 @@ namespace Plugin.FastDefectCoat.Core.Rules
     /// <summary>
     /// FastDefectCoat 特征计算上下文。
     /// 规则分类路径（DefectCandidate）和界面/批量导出路径（NgDefectResult）都构造同一结构。
-    /// 17 项特征不依赖亮/暗子区域，只需要缺陷 Region、原图、像素单量和候选特征袋。
+    /// 19 项特征不依赖亮/暗子区域，只需要缺陷 Region、原图、像素单量和候选特征袋。
     /// </summary>
     public sealed class FastFeatureContext
     {
@@ -62,6 +62,10 @@ namespace Plugin.FastDefectCoat.Core.Rules
                     return BagValue(c.FeatureBag, FastFeatureCatalog.HillCells);
                 case FastFeatureCatalog.WeakSpot:
                     return BagValue(c.FeatureBag, FastFeatureCatalog.WeakSpot);
+                case FastFeatureCatalog.RegionSource:
+                    return BagValue(c.FeatureBag, FastFeatureCatalog.RegionSource);
+                case FastFeatureCatalog.Score:
+                    return BagValue(c.FeatureBag, FastFeatureCatalog.Score);
                 case FastFeatureCatalog.PolarityId:
                     return BagValue(c.FeatureBag, FastFeatureCatalog.PolarityId);
                 case FastFeatureCatalog.MeanGray:

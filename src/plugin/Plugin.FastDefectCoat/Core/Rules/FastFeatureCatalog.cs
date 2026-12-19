@@ -29,7 +29,7 @@ namespace Plugin.FastDefectCoat.Core.Rules
     }
 
     /// <summary>
-    /// FastDefectCoat 特征目录（17 项）。
+    /// FastDefectCoat 特征目录（19 项）。
     /// 只收录在三维山丘/弱斑检测结果上语义明确的特征：面积、位置、亮暗面积类特征不进入规则特征。
     /// </summary>
     public static class FastFeatureCatalog
@@ -46,6 +46,8 @@ namespace Plugin.FastDefectCoat.Core.Rules
         public const string SignedPeak = "signed_peak";
         public const string HillCells = "hill_cells";
         public const string WeakSpot = "weak_spot";
+        public const string RegionSource = "region_source";
+        public const string Score = "score";
         public const string PolarityId = "polarity_id";
         public const string MeanGray = "mean_gray";
         public const string GrayMin = "gray_min";
@@ -65,7 +67,9 @@ namespace Plugin.FastDefectCoat.Core.Rules
             Create(PeakHeight, "峰值高度", "三维检测峰值高度", "建议范围：0~1"),
             Create(SignedPeak, "带符号峰值", "亮正 / 暗负的带符号峰值高度", "建议范围：-1~1"),
             Create(HillCells, "网格/响应块数", "山丘网格块数；弱斑补充为工作图响应像素/列数", "建议范围：>=0"),
-            Create(WeakSpot, "是否弱斑补充", "弱斑匹配滤波补充的候选=1，山丘候选=0", "建议范围：0 或 1"),
+            Create(WeakSpot, "是否弱斑补充", "弱斑匹配滤波补充的候选=1，山丘/竖向条带/溢出黑区=0", "建议范围：0 或 1"),
+            Create(RegionSource, "候选来源", "0=山丘，1=弱斑匹配滤波，2=竖向条带，3=溢出黑区", "建议范围：0、1、2、3"),
+            Create(Score, "分数", "候选缺陷明显度分数（0~1，越大越明显，与面积/长宽无关）", "建议范围：0~1"),
             Create(PolarityId, "极性", "1=亮缺陷，-1=暗缺陷", "建议范围：1 或 -1"),
             Create(MeanGray, "灰度均值", "缺陷区域在原始灰度图上的平均灰度", "建议范围：0~255，单位：灰度"),
             Create(GrayMin, "灰度最小值", "缺陷区域灰度最小值（1% 分位）", "建议范围：0~255，单位：灰度"),

@@ -220,13 +220,13 @@ namespace Plugin.FastDefectCoat.Models
         [Description("三维统计网格最大边格数")]
         public int HillGridSize { get; set; } = GraySurfaceNormalizer.DefaultMaxGridSize;
 
-        /// <summary>山丘缺陷标准阈值：|h| 严格大于该值直接判为缺陷种子。</summary>
-        [Description("山丘缺陷标准阈值")]
-        public double HillStandardThreshold { get; set; } = 0.5;
-
-        /// <summary>弱斑匹配滤波峰值响应阈值：工作尺度灰度级，默认 0.75（越低弱斑越易检出）。</summary>
-        [Description("弱斑匹配滤波峰值阈值")]
-        public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
+        /// <summary>
+        /// 检测分数：范围 0.01~1，默认 0.15（等价原默认基线）。
+        /// ≤0.5 山丘标准固定 0.5 并按设定放宽弱斑补充（0.5=仅留 0.5~1 明显缺陷）；
+        /// >0.5 关闭弱斑并上调山丘标准阈值，1=只保留分数>=0.99 的极明显缺陷。
+        /// </summary>
+        [Description("检测分数")]
+        public double ObviousnessThreshold { get; set; } = GrayHillDetectionParams.DefaultObviousnessThreshold;
 
         /// <summary>灰度均值：代表 ROI 区域典型灰度，控制山丘形成难度；默认 73，范围 19~255。</summary>
         [Description("灰度均值")]

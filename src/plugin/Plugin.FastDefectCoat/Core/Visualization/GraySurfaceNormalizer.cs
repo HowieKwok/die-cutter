@@ -326,6 +326,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             float[,] detectHeights = sameContrast ? heights : AggregateHeightGrid(
                 feature.DetectHeightMap ?? feature.HeightMap, outputValidMap, featureWidth, featureHeight,
                 gridWidth, gridHeight, maskedGrid, cancellationToken);
+            float[,] rawSnrGrid = AggregateRawSnrGrid(
+                featureMap, outputValidMap, featureWidth, featureHeight,
+                gridWidth, gridHeight, maskedGrid, cancellationToken);
             GrayLocalField localField = feature.LocalField;
             return new GraySurfaceData
             {
@@ -337,6 +340,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 SourceHeight = height,
                 Heights = heights,
                 DetectHeights = detectHeights,
+                DetectRawSnr = rawSnrGrid,
                 Masked = maskedGrid,
                 SourceGray = floatGray,
                 SourceGrayBytes = byteGray,
@@ -412,6 +416,89 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 }
             }
             return total > int.MaxValue ? int.MaxValue : (int)total;
+        }
+
+        /// <summary>按与高度网格相同的块聚合规则生成未饱和原始响应网格（z 值），不做 ±1 截断。</summary>
+        private static float[,] AggregateRawSnrGrid(float[] rawSnrMap, bool[] outputValidMap,
+            int featureWidth, int featureHeight, int gridWidth, int gridHeight, bool[,] maskedGrid,
+            CancellationToken cancellationToken)
+        {
+            float[,] result = new float[gridHeight, gridWidth];
+            if (rawSnrMap == null || featureWidth <= 0 || featureHeight <= 0 || gridWidth <= 0 || gridHeight <= 0)
+                return result;
+            int maxCellWidth = (featureWidth + gridWidth - 1) / gridWidth + 1;
+            int maxCellHeight = (featureHeight + gridHeight - 1) / gridHeight + 1;
+            int cellBufferLength = Math.Max(1, maxCellWidth * maxCellHeight);
+            ParallelWork.RunByWork(gridHeight, gridWidth * gridHeight, 1024, cancellationToken, gy =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                float[] cellMagBuffer = new float[cellBufferLength];
+                int frStart = gy * featureHeight / gridHeight;
+                int frEnd = (gy + 1) * featureHeight / gridHeight;
+                if (frEnd <= frStart) frEnd = Math.Min(featureHeight, frStart + 1);
+                if (frStart >= featureHeight) frStart = featureHeight - 1;
+                if (frEnd > featureHeight) frEnd = featureHeight;
+                for (int gx = 0; gx < gridWidth; gx++)
+                {
+                    if (maskedGrid != null && maskedGrid[gy, gx]) continue;
+                    int fcStart = gx * featureWidth / gridWidth;
+                    int fcEnd = (gx + 1) * featureWidth / gridWidth;
+                    if (fcEnd <= fcStart) fcEnd = Math.Min(featureWidth, fcStart + 1);
+                    if (fcStart >= featureWidth) fcStart = featureWidth - 1;
+                    if (fcEnd > featureWidth) fcEnd = featureWidth;
+                    int nz = 0;
+                    double maxAbs = 0;
+                    double maxSigned = 0;
+                    bool cellHasInvalid = false;
+                    for (int r = frStart; r < frEnd; r++)
+                    {
+                        int rowOffset = r * featureWidth;
+                        for (int c = fcStart; c < fcEnd; c++)
+                        {
+                            int featureIndex = rowOffset + c;
+                            if (outputValidMap != null && featureIndex < outputValidMap.Length
+                                && !outputValidMap[featureIndex])
+                            {
+                                cellHasInvalid = true;
+                                break;
+                            }
+                            double value = rawSnrMap[featureIndex];
+                            if (double.IsNaN(value) || double.IsInfinity(value)) continue;
+                            double abs = Math.Abs(value);
+                            if (abs > 0 && nz < cellBufferLength)
+                            {
+                                cellMagBuffer[nz++] = (float)abs;
+                                if (abs > maxAbs)
+                                {
+                                    maxAbs = abs;
+                                    maxSigned = value;
+                                }
+                            }
+                        }
+                        if (cellHasInvalid) break;
+                    }
+                    if (cellHasInvalid || nz == 0)
+                    {
+                        result[gy, gx] = 0;
+                        continue;
+                    }
+                    int topCount = Math.Max(1, (nz + 9) / 10);
+                    double magnitude;
+                    if (topCount == 1)
+                    {
+                        magnitude = maxAbs;
+                    }
+                    else
+                    {
+                        Array.Sort(cellMagBuffer, 0, nz);
+                        double sum = 0;
+                        for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
+                        magnitude = sum / topCount;
+                    }
+                    result[gy, gx] = (float)(maxSigned >= 0 ? magnitude : -magnitude);
+                }
+            });
+            return result;
         }
 
         /// <summary>按与显示网格相同的块聚合规则生成判定高度网格（对比度无关基线高度）。</summary>
@@ -513,6 +600,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 SourceHeight = height,
                 Heights = new float[0, 0],
                 DetectHeights = new float[0, 0],
+                DetectRawSnr = new float[0, 0],
                 Masked = new bool[0, 0],
                 SourceGray = sourceGray,
                 SourceGrayBytes = sourceGrayBytes,

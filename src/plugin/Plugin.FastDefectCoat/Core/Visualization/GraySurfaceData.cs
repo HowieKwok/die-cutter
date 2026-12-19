@@ -27,6 +27,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public float[,] Heights { get; set; }
         /// <summary>对比度无关的缺陷判定高度网格（统计图显示对比度不影响该网格）。</summary>
         public float[,] DetectHeights { get; set; }
+        /// <summary>未饱和原始信噪比网格（同 DetectHeights 聚合口径，无 ±1 截断，用于候选评分）。</summary>
+        public float[,] DetectRawSnr { get; set; }
         /// <summary>网格屏蔽标记，块内含屏蔽/无效像素时为 true。</summary>
         public bool[,] Masked { get; set; }
 

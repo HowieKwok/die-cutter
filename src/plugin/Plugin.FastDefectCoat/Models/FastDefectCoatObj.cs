@@ -13,6 +13,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.Composition;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Xml.Serialization;
@@ -207,8 +208,7 @@ namespace Plugin.FastDefectCoat.Models
                 PixelToMmH = 1,
                 PixelToMmV = 1,
                 HillGridSize = GraySurfaceNormalizer.DefaultMaxGridSize,
-                HillStandardThreshold = 0.2,
-                WeakSpotPeakThreshold = 0.1,
+                ObviousnessThreshold = GrayHillDetectionParams.DefaultObviousnessThreshold,
                 RoiBrightnessGray = GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
                 EnableFeatureRuleClassify = true
             };
@@ -271,12 +271,16 @@ namespace Plugin.FastDefectCoat.Models
             List<string> classNames = new List<string>();
             bool hasUnclassified = false;
             bool hasAny = false;
+            double maxScore = double.NaN;
             if (results != null)
             {
                 foreach (NgDefectResult item in results)
                 {
                     if (item == null) continue;
                     hasAny = true;
+                    if (!double.IsNaN(item.Score) && !double.IsInfinity(item.Score)
+                        && (double.IsNaN(maxScore) || item.Score > maxScore))
+                        maxScore = item.Score;
                     string className = (item.ClassName ?? string.Empty).Trim();
                     string source = (item.Source ?? string.Empty).Trim();
                     bool unclassified = string.IsNullOrEmpty(className)
@@ -292,7 +296,10 @@ namespace Plugin.FastDefectCoat.Models
             }
             if (!hasAny) return "未检测到缺陷";
             if (hasUnclassified) classNames.Add("未分类缺陷");
-            return classNames.Count == 0 ? "未分类缺陷" : string.Join("、", classNames);
+            string text = classNames.Count == 0 ? "未分类缺陷" : string.Join("、", classNames);
+            if (!double.IsNaN(maxScore))
+                text += string.Format(CultureInfo.InvariantCulture, "（最高分{0:F3}）", maxScore);
+            return text;
         }
 
         /// <summary>对最近一次检测候选重新执行特征值规则分类，不重新跑图像检测。</summary>
@@ -554,6 +561,7 @@ namespace Plugin.FastDefectCoat.Models
                 Row = source.Row,
                 Column = source.Column,
                 MeanGray = source.MeanGray,
+                Score = source.Score,
                 Polarity = source.Polarity,
                 Features = source.Features?.Clone(),
                 Region = CopyHObject(source.Region),

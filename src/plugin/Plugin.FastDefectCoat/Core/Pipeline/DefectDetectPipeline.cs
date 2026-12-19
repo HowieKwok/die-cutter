@@ -39,6 +39,8 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
         {
             parameters = parameters ?? new ParamsFastDefectCoat();
             featureConfig = featureConfig ?? new FastRuleConfig();
+            double obviousnessThreshold = GrayHillDetectionParams.NormalizeObviousnessThreshold(
+                parameters.ObviousnessThreshold, GrayHillDetectionParams.DefaultObviousnessThreshold);
             return new DefectDetectRequest
             {
                 Image = parameters.ho_Image,
@@ -58,9 +60,9 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 PixelToMmV = parameters.PixelToMmV,
                 MinCandidateArea = parameters.MinCandidateArea,
                 HillGridSize = parameters.HillGridSize,
-                HillStandardThreshold = parameters.HillStandardThreshold,
-                WeakSpotPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
-                    parameters.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold),
+                DetectionScore = obviousnessThreshold,
+                HillStandardThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(obviousnessThreshold),
+                WeakSpotPeakThreshold = GrayHillDetectionParams.MapObviousnessToWeakThreshold(obviousnessThreshold),
                 RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(parameters.RoiBrightnessGray),
                 EnableCandidateCountLimit = parameters.EnableFeatureRuleClassify && featureConfig.EnableCandidateCountLimit,
                 MaxCandidateCount = featureConfig.MaxCandidateCount,
@@ -423,6 +425,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 Row = candidate.Features.Get("row"),
                 Column = candidate.Features.Get("column"),
                 MeanGray = candidate.Features.Get("mean_gray"),
+                Score = candidate.Features.Get("score", double.NaN),
                 Polarity = candidate.Polarity,
                 Features = candidate.Features.Clone(),
                 Region = CopyHObject(candidate.Region),

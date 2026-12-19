@@ -100,9 +100,20 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 {
                     WeakSpotPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
                         request.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold),
+                    HillStandardThreshold = hillOptions.StandardThreshold,
                     RoiBrightnessGray = request.RoiBrightnessGray
                 };
                 List<GrayRefinedDefectRegion> refinedRegions = GrayDefectRefiner.Refine(data, hill, source, refineOptions);
+                double detectionScoreThreshold = GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(
+                    request.DetectionScore);
+                if (refinedRegions != null && refinedRegions.Count > 0)
+                {
+                    int beforeScoreCount = refinedRegions.Count;
+                    refinedRegions.RemoveAll(item => item == null || item.Score + 1e-9 < detectionScoreThreshold);
+                    int removedScoreCount = beforeScoreCount - refinedRegions.Count;
+                    if (removedScoreCount > 0)
+                        result.DebugLogs.Add(string.Format("检测分数筛选：< {0:F3}，过滤 {1} 个候选", detectionScoreThreshold, removedScoreCount));
+                }
                 if (refinedRegions != null && request.MinCandidateArea > 0)
                 {
                     double pixelArea = pixelToMmH * pixelToMmV;
@@ -122,9 +133,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 }
                 int regionCount = refinedRegions == null ? 0 : refinedRegions.Count;
                 double autoLow = hill == null ? 0 : hill.AdaptiveLowThreshold;
+                string weakSpotText = GrayHillDetectionParams.IsWeakSpotDisabled(refineOptions.WeakSpotPeakThreshold)
+                    ? string.Format("{0:F2}（关闭弱斑）", refineOptions.WeakSpotPeakThreshold)
+                    : string.Format("{0:F2}", refineOptions.WeakSpotPeakThreshold);
                 result.PreprocessInfo = string.Format(
-                    "三维检测：网格={0}，标准阈值={1:F3}，自适应低阈值={2:F3}，弱斑峰值阈值={3:F2}",
-                    gridSize, hillOptions.StandardThreshold, autoLow, refineOptions.WeakSpotPeakThreshold);
+                    "三维检测：网格={0}，标准阈值={1:F3}，自适应低阈值={2:F3}，弱斑峰值阈值={3}",
+                    gridSize, hillOptions.StandardThreshold, autoLow, weakSpotText);
                 result.CandidateCount = regionCount;
                 result.DebugLogs.Add(string.Format(
                     "三维检测：ROI=({0},{1})-({2},{3})，网格={4}x{5}，候选区域={6}（山丘保留{7}+优化补充{8}）",
@@ -389,18 +403,20 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     };
                     WriteBaseFeatures(candidate, areaMm, areaPx, length, shortSide, height, width,
                         heightPx, widthPx, row, col, polarity);
-                    // 三维统计与弱斑标记写入候选特征袋，供 Fast 规则特征提取
+                    // 三维统计与候选来源写入候选特征袋，供 Fast 规则特征提取
                     candidate.Features.Set("peak_height", rr.PeakHeight);
                     candidate.Features.Set("signed_peak", rr.SignedPeak);
                     candidate.Features.Set("hill_cells", rr.HillCells);
-                    candidate.Features.Set("weak_spot", rr.HillLabel <= 0 ? 1 : 0);
+                    candidate.Features.Set("weak_spot", rr.Source == GrayRefinedRegionSource.WeakBlob ? 1 : 0);
+                    candidate.Features.Set("region_source", (double)(int)rr.Source);
+                    candidate.Features.Set("score", rr.Score);
                     result.Candidates.Add(candidate);
                     result.ResultRegion = AppendOutputRegion(result.ResultRegion, candidate.Region);
                     result.DarkRegion = AppendOutputRegion(result.DarkRegion, candidate.DarkRegion);
                     result.LightRegion = AppendOutputRegion(result.LightRegion, candidate.LightRegion);
                     result.DebugLogs.Add(string.Format(
-                        "候选#{0}：{1} Area={2:F2}px² L={3:F2} W={4:F2} PeakH={5:F3} Row={6:F2} Col={7:F2}",
-                        candidate.Index, polarity, areaPx, length, shortSide, rr.PeakHeight, row, col));
+                        "候选#{0}：{1} Area={2:F2}px² L={3:F2} W={4:F2} PeakH={5:F3} Row={6:F2} Col={7:F2} Score={8:F3}",
+                        candidate.Index, polarity, areaPx, length, shortSide, rr.PeakHeight, row, col, rr.Score));
                 }
                 finally
                 {

@@ -881,6 +881,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             summary.CandidateCount = candidateCount;
             summary.Result = success ? (candidateCount > 0 ? "NG" : "OK") : "失败";
             summary.ClassSummary = success ? BuildClassSummary(results) : "-";
+            summary.ScoreSummary = success ? BuildScoreSummary(results) : "-";
             summary.IsOverflowMerged = IsBatchResultOverflowMerged(success, results);
             if (!success) return data;
 
@@ -953,8 +954,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             try
             {
                 summary.HillGridSize = Params.HillGridSize;
-                summary.HillStandardThreshold = Params.HillStandardThreshold;
-                summary.WeakSpotPeakThreshold = Params.WeakSpotPeakThreshold;
+                summary.ObviousnessThreshold = Params.ObviousnessThreshold;
                 summary.EnablePositionFollow = Params.EnablePositionFollow;
                 summary.DetectModeText = Params.DetectMode == DetectRangeMode.Global ? "全局检测" : "局部ROI检测";
                 summary.PixelToMmH = Params.PixelToMmH;
@@ -1161,6 +1161,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             string result;
             int candidateCount = 0;
             string classSummary = "-";
+            string scoreSummary = "-";
             string message = failureMessage ?? string.Empty;
             if (!success)
             {
@@ -1170,6 +1171,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             {
                 candidateCount = Results.Count;
                 classSummary = BuildClassSummary(Results);
+                scoreSummary = BuildScoreSummary(Results);
                 result = candidateCount > 0 ? "NG" : "OK";
             }
             return new BatchRecordRow
@@ -1180,6 +1182,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                 Result = result,
                 CandidateCount = candidateCount,
                 ClassSummary = classSummary,
+                ScoreSummary = scoreSummary,
                 ElapsedMs = elapsedMs,
                 Message = message
             };
@@ -1196,6 +1199,18 @@ namespace Plugin.FastDefectCoat.ViewModels
                 summaries.Add(string.Format("{0}×{1}", group.Key, group.Count()));
             }
             return summaries.Count == 0 ? "-" : string.Join("，", summaries);
+        }
+
+        private static string BuildScoreSummary(IEnumerable<NgDefectResult> results)
+        {
+            if (results == null) return "-";
+            List<string> scores = new List<string>();
+            foreach (NgDefectResult item in results)
+            {
+                if (item == null || double.IsNaN(item.Score) || double.IsInfinity(item.Score)) continue;
+                scores.Add(item.Score.ToString("F3", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            return scores.Count == 0 ? "-" : string.Join("，", scores);
         }
 
         private string GetCurrentImageIndexText()
@@ -1231,7 +1246,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             RunElapsedText = string.Format("耗时：{0} ms", elapsedMs);
             if (plugin.LastRunResult != null && plugin.LastRunResult.DetectResult != null)
             {
-                halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion);
+                halconView?.ShowRunResult(Params.ho_DetectRegion, Params.ho_MaskRoiRegion, Params.ho_ResultRegion, Params.NgResults);
                 ShowPreprocessPreview(true);
                 OnPropertyChanged(nameof(Params));
                 OnPropertyChanged(nameof(PreprocessPreviewTitle));
@@ -1259,8 +1274,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             PrepareDetectionUi(true);
             AddDebug("开始检测。");
             AddDebug(string.Format(
-                "参数：网格={0}, 标准阈值={1:F3}, 灰度均值={2:F1}, 弱斑峰值阈值={3:F2}（低阈值与区域合并由算法自动推导）",
-                Params.HillGridSize, Params.HillStandardThreshold, Params.RoiBrightnessGray, Params.WeakSpotPeakThreshold));
+                "参数：网格={0}, 检测分数={1:F2}, 灰度均值={2:F1}（山丘/弱斑阈值由检测分数统一推导）",
+                Params.HillGridSize, Params.ObviousnessThreshold, Params.RoiBrightnessGray));
 
             Stopwatch watch = Stopwatch.StartNew();
             bool success = plugin.ExecuteObj();

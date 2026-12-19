@@ -1,9 +1,10 @@
 using Plugin.FastDefectCoat.ViewModels;
+using System;
 
 namespace Plugin.FastDefectCoat.Models
 {
     /// <summary>
-    /// FastDefectCoat 特征输出摘要表行，字段与 17 项 Fast 特征一一对应。
+    /// FastDefectCoat 特征输出摘要表行，字段与 19 项 Fast 特征一一对应。
     /// </summary>
     public sealed class FastDefectSummaryRow : BindableBase
     {
@@ -20,6 +21,9 @@ namespace Plugin.FastDefectCoat.Models
         private double signedPeak;
         private double hillCells;
         private double weakSpot;
+        private double regionSource;
+        private string regionSourceText = string.Empty;
+        private double score;
         private double polarityId;
         private double grayMean;
         private double grayMin;
@@ -39,6 +43,9 @@ namespace Plugin.FastDefectCoat.Models
         public double SignedPeak { get => signedPeak; set => SetProperty(ref signedPeak, value); }
         public double HillCells { get => hillCells; set => SetProperty(ref hillCells, value); }
         public double WeakSpot { get => weakSpot; set => SetProperty(ref weakSpot, value); }
+        public double RegionSource { get => regionSource; set => SetProperty(ref regionSource, value); }
+        public double Score { get => score; set => SetProperty(ref score, value); }
+        public string RegionSourceText { get => regionSourceText; set => SetProperty(ref regionSourceText, value); }
         public double PolarityId { get => polarityId; set => SetProperty(ref polarityId, value); }
         public double GrayMean { get => grayMean; set => SetProperty(ref grayMean, value); }
         public double GrayMin { get => grayMin; set => SetProperty(ref grayMin, value); }
@@ -61,11 +68,28 @@ namespace Plugin.FastDefectCoat.Models
             SignedPeak = features.Get(Core.Rules.FastFeatureCatalog.SignedPeak, double.NaN);
             HillCells = features.Get(Core.Rules.FastFeatureCatalog.HillCells, double.NaN);
             WeakSpot = features.Get(Core.Rules.FastFeatureCatalog.WeakSpot, double.NaN);
+            RegionSource = features.Get(Core.Rules.FastFeatureCatalog.RegionSource, double.NaN);
+            RegionSourceText = FormatRegionSource(RegionSource);
+            Score = features.Get(Core.Rules.FastFeatureCatalog.Score, double.NaN);
             PolarityId = features.Get(Core.Rules.FastFeatureCatalog.PolarityId, double.NaN);
             GrayMean = features.Get(Core.Rules.FastFeatureCatalog.MeanGray, double.NaN);
             GrayMin = features.Get(Core.Rules.FastFeatureCatalog.GrayMin, double.NaN);
             GrayMax = features.Get(Core.Rules.FastFeatureCatalog.GrayMax, double.NaN);
             GrayContrast = features.Get(Core.Rules.FastFeatureCatalog.GrayContrast, double.NaN);
+        }
+
+        /// <summary>将候选来源编码转为界面显示文本。</summary>
+        private static string FormatRegionSource(double value)
+        {
+            if (double.IsNaN(value)) return string.Empty;
+            switch ((int)Math.Round(value))
+            {
+                case 0: return "山丘";
+                case 1: return "弱斑";
+                case 2: return "竖向条带";
+                case 3: return "溢出黑区";
+                default: return value.ToString("F0");
+            }
         }
     }
 }
