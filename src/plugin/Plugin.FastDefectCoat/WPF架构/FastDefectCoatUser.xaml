@@ -306,16 +306,8 @@
                                                 <ColumnDefinition Width="98"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto"/>
-                                                <RowDefinition Height="Auto"/>
-                                            </Grid.RowDefinitions>
-                                            <TextBlock Grid.Row="0" Grid.Column="0" Text="分类方式"/>
-                                            <WrapPanel Grid.Row="0" Grid.Column="1">
-                                                <CheckBox Content="特征值分类" IsChecked="{Binding Params.EnableFeatureRuleClassify, Mode=TwoWay}" Margin="0,0,12,0"/>
-                                            </WrapPanel>
-                                            <TextBlock Grid.Row="1" Grid.Column="0" Text="分类规则路径"/>
-                                            <DockPanel Grid.Row="1" Grid.Column="1">
+                                            <TextBlock Grid.Column="0" Text="分类规则路径"/>
+                                            <DockPanel Grid.Column="1">
                                                 <Button DockPanel.Dock="Right" Content="设置" Width="54" Command="{Binding SelectFeatureRulePathCommand}"/>
                                                 <TextBox Text="{Binding Params.RuleConfigPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
                                             </DockPanel>
@@ -328,8 +320,15 @@
                                             <ctrl:NumericBox Value="{Binding Params.PixelToMmH, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.000001" Increment="0.001" DecimalPlaces="6"/>
                                             <TextBlock Text="纵向单量(mm/pixel)"/>
                                             <ctrl:NumericBox Value="{Binding Params.PixelToMmV, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.000001" Increment="0.001" DecimalPlaces="6"/>
+                                            <TextBlock Text="检测分数"/>
+                                            <ctrl:NumericBox Value="{Binding ObviousnessThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.01" Maximum="1" Increment="0.01" DecimalPlaces="2"
+                                                             ToolTip="检测分数（0.01~1，默认0.15，越大越严格）：≤0.5 时山丘标准固定0.5并按设定放宽弱斑补充（0.5=关闭弱斑，仅留0.5~1明显缺陷）；>0.5 关闭弱斑并上调山丘标准，1=只保留分数≥0.99的极明显缺陷"/>
                                         </UniformGrid>
                                     </GroupBox>
+                                    <TextBlock Text="判定标准：同时用于正式缺陷检测与三维统计图显示；执行检测或修改参数后自动刷新三维窗口。"
+                                               TextWrapping="Wrap" Margin="0,8,0,4" Opacity="0.82"/>
+                                    <TextBlock Text="检测分数：统一原标准阈值与弱斑峰值阈值，范围0.01~1，默认0.15；≤0.5 山丘标准固定0.5、弱斑补充随设定放宽，0.5=关闭弱斑仅留0.5~1明显缺陷；>0.5 关闭弱斑并将山丘标准上调，1=只保留分数≥0.99的极明显缺陷；分数为原始响应渐近映射（0~0.999，不出现1），与面积/长宽无关；最小候选面积在“分类规则设置”窗口中配置；灰度均值按当前 ROI 典型灰度自动估计，阈值缩放按 ROI 噪声σ自动校准，无需手工设置"
+                                               TextWrapping="Wrap" Margin="0,0,0,4" Opacity="0.82"/>
 
                                     <GroupBox Header="分类操作" Style="{StaticResource GroupBoxStyle}">
                                         <StackPanel>
@@ -421,31 +420,6 @@
                                         </DockPanel>
                                     </GroupBox>
                                     <TextBlock Text="{Binding RoiInfo}" Foreground="{DynamicResource State.Ok}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </ScrollViewer>
-                        </Border>
-                    </TabItem>
-
-                    <TabItem Header="判定标准" IsEnabled="{Binding IsUiEditable}">
-                        <Border Background="{StaticResource PanelBg2}" Padding="10">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <StackPanel>
-                                    <TextBlock Text="判定标准：同时用于正式缺陷检测与三维统计图显示；执行检测或修改参数后自动刷新三维窗口。"
-                                               TextWrapping="Wrap" Margin="0,0,0,8"/>
-                                    <GroupBox Header="判定标准" Style="{StaticResource GroupBoxStyle}">
-                                        <UniformGrid Columns="4">
-                                            <TextBlock Text="灰度均值"/>
-                                            <ctrl:NumericBox Value="{Binding RoiBrightnessGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="19" Maximum="255" Increment="1" DecimalPlaces="0"/>
-                                            <TextBlock Text="检测分数"/>
-                                            <ctrl:NumericBox Value="{Binding ObviousnessThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.01" Maximum="1" Increment="0.01" DecimalPlaces="2"
-                                                             ToolTip="检测分数（0.01~1，默认0.15，越大越严格）：≤0.5 时山丘标准固定0.5并按设定放宽弱斑补充（0.5=关闭弱斑，仅留0.5~1明显缺陷）；>0.5 关闭弱斑并上调山丘标准，1=只保留分数≥0.99的极明显缺陷"/>
-                                            <TextBlock Text="最小候选面积(mm²)"/>
-                                            <ctrl:NumericBox Value="{Binding Params.MinCandidateArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="2"
-                                                             ToolTip="按网格块/矩形面积近似筛选候选；0=不筛选"/>
-                                        </UniformGrid>
-                                    </GroupBox>
-                                    <TextBlock Text="检测分数：统一原标准阈值与弱斑峰值阈值，范围0.01~1，默认0.15；≤0.5 山丘标准固定0.5、弱斑补充随设定放宽，0.5=关闭弱斑仅留0.5~1明显缺陷；>0.5 关闭弱斑并将山丘标准上调，1=只保留分数≥0.99的极明显缺陷；分数为原始响应渐近映射（0~0.999，不出现1），与面积/长宽无关；面积不参与分类特征，仅按最小候选面积筛选"
-                                               TextWrapping="Wrap" Margin="0,4,0,0" Opacity="0.82"/>
                                 </StackPanel>
                             </ScrollViewer>
                         </Border>

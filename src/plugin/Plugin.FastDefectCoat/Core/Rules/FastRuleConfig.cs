@@ -81,6 +81,9 @@ namespace Plugin.FastDefectCoat.Core.Rules
         /// <summary>规则文件路径。允许带 .json 的完整路径，也允许不带扩展名的 filePath。</summary>
         public string ConfigPath { get; set; }
 
+        /// <summary>检测阶段最小候选面积(mm²)：按网格块/矩形面积近似筛选候选；0=不筛选。</summary>
+        public double MinCandidateArea { get; set; }
+
         /// <summary>候选数量超过 MaxCandidateCount 时整批不进入特征分类。</summary>
         public bool EnableCandidateCountLimit { get; set; } = true;
 
@@ -182,6 +185,7 @@ namespace Plugin.FastDefectCoat.Core.Rules
         {
             if (target == null) return;
             target.ConfigPath = source == null ? target.ConfigPath : source.ConfigPath;
+            target.MinCandidateArea = source == null ? target.MinCandidateArea : source.MinCandidateArea;
             target.EnableCandidateCountLimit = source == null ? target.EnableCandidateCountLimit : source.EnableCandidateCountLimit;
             target.MaxCandidateCount = source == null ? target.MaxCandidateCount : source.MaxCandidateCount;
             target.EnableMaxEnterClassifyLimit = source == null ? target.EnableMaxEnterClassifyLimit : source.EnableMaxEnterClassifyLimit;

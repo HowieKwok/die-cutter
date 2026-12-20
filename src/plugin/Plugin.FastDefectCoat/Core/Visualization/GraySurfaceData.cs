@@ -46,6 +46,16 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public float[] SourceWorkGray { get; set; }
         /// <summary>工作尺度列中值剖面。</summary>
         public float[] SourceColumnProfile { get; set; }
+        /// <summary>本次曲面构建实际采用的 ROI 灰度基准（手动值或按 ROI 自动估计，范围 19~255）。</summary>
+        public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+        /// <summary>本次灰度基准的解析口径说明（手动/ROI中位数/暗区/平坦/样本不足回退73）。</summary>
+        public string RoiBrightnessGrayReason { get; set; } = "";
+        /// <summary>阈值缩放系数（阈值基准/73；启用噪声σ时由σ/σ_ref换算，否则等于亮度基准/73）。</summary>
+        public double ThresholdScale { get; set; } = 1.0;
+        /// <summary>本次噪声σ估计值（未启用噪声阈值基准时为 0）。</summary>
+        public double RoiNoiseSigma { get; set; }
+        /// <summary>阈值缩放基准解析口径说明。</summary>
+        public string ThresholdScaleReason { get; set; } = "";
         /// <summary>核心剖面通道证据（ROI 分位与剖面区段），供精修与所有权仲裁使用。</summary>
         internal GrayProfileEvidence ProfileEvidence { get; set; }
         /// <summary>聚合到判定网格的方向无关结构证据；手工构造/旧路径为 null 时判定层退化为旧实现。</summary>

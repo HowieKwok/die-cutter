@@ -888,7 +888,9 @@ namespace Plugin.FastDefectCoat.ViewModels
 
             FastFeatureExtractor extractor = new FastFeatureExtractor();
             HObject featureImage = GetExportFeatureImage();
-            double roiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(Params.RoiBrightnessGray);
+            double fallbackBrightness = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(
+                Params.EffectiveRoiBrightnessGray > 0
+                    ? Params.EffectiveRoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray);
             foreach (NgDefectResult result in results)
             {
                 if (result == null) continue;
@@ -896,6 +898,8 @@ namespace Plugin.FastDefectCoat.ViewModels
                 {
                     if (featureImage != null && result.Features != null)
                     {
+                        double roiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(
+                            ResultBrightnessContext.Get(result, fallbackBrightness));
                         FastFeatureContext context = new FastFeatureContext
                         {
                             Image = featureImage,
@@ -1275,8 +1279,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             PrepareDetectionUi(true);
             AddDebug("开始检测。");
             AddDebug(string.Format(
-                "参数：网格={0}, 检测分数={1:F2}, 灰度均值={2:F1}（山丘/弱斑阈值由检测分数统一推导）",
-                Params.HillGridSize, Params.ObviousnessThreshold, Params.RoiBrightnessGray));
+                "参数：网格={0}, 检测分数={1:F2}, 灰度均值=自动（按ROI估计；山丘/弱斑阈值由检测分数统一推导）",
+                Params.HillGridSize, Params.ObviousnessThreshold));
 
             Stopwatch watch = Stopwatch.StartNew();
             bool success = plugin.ExecuteObj();

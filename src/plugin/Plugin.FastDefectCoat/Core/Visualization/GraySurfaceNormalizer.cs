@@ -156,7 +156,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             CancellationToken cancellationToken = default(CancellationToken),
             double contrast = GrayFeatureEnhancer.DefaultContrast,
             double roiBrightnessGray = GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
-            bool reuseBuffers = false, bool computeEnhanced = true)
+            bool reuseBuffers = false, bool computeEnhanced = true,
+            bool useNoiseThresholdScale = false,
+            double noiseReferenceSigma = GrayAnomalyEnhancer.DefaultRoiNoiseSigma,
+            double noiseCalibrationBandRatio = GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (maxGrid < 1) maxGrid = DefaultMaxGridSize;
@@ -219,7 +222,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
             return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
                 clippedMasks, gridWidth, gridHeight, contrast, roiBrightnessGray, cancellationToken,
-                reuseBuffers, computeEnhanced);
+                reuseBuffers, computeEnhanced, useNoiseThresholdScale, noiseReferenceSigma, noiseCalibrationBandRatio);
         }
 
         /// <summary>
@@ -229,13 +232,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private static GraySurfaceData BuildFeatureSurface(GrayRoiSource source, byte[] byteGray, float[] floatGray,
             List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
             int gridWidth, int gridHeight, double contrast, double roiBrightnessGray, CancellationToken cancellationToken,
-            bool reuseBuffers, bool computeEnhanced)
+            bool reuseBuffers, bool computeEnhanced,
+            bool useNoiseThresholdScale, double noiseReferenceSigma, double noiseCalibrationBandRatio)
         {
             int width = source.Width;
             int height = source.Height;
             int pixelCount = width * height;
             GrayFeatureResult feature = GrayAnomalyEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast,
-                roiBrightnessGray, reuseBuffers, computeEnhanced);
+                roiBrightnessGray, reuseBuffers, computeEnhanced, useNoiseThresholdScale,
+                noiseReferenceSigma, noiseCalibrationBandRatio);
             if (feature == null || feature.Feature == null || feature.HeightMap == null
                 || feature.Width <= 0 || feature.Height <= 0
                 || feature.Feature.Length < feature.Width * feature.Height
@@ -631,6 +636,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 FeatureValid = feature.OutputValid,
                 SourceWorkGray = feature.WorkGray,
                 SourceColumnProfile = feature.ColumnProfile,
+                RoiBrightnessGray = feature.RoiBrightnessGray > 0
+                    ? feature.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
+                RoiBrightnessGrayReason = feature.RoiBrightnessGrayReason ?? "",
+                ThresholdScale = feature.ThresholdScale > 0 ? feature.ThresholdScale : 1.0,
+                RoiNoiseSigma = feature.RoiNoiseSigma,
+                ThresholdScaleReason = feature.ThresholdScaleReason ?? "",
                 ProfileEvidence = feature.Signals == null ? null : feature.Signals.Profile,
                 StructureGrid = structureGrid,
                 FeatureLocalField = localField,

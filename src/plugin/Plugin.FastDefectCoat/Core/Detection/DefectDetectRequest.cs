@@ -72,8 +72,15 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>弱斑匹配滤波峰值阈值（由检测分数推导；归一化 0.01~1，1=关闭弱斑）。</summary>
         public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
 
-        /// <summary>灰度均值：代表 ROI 典型灰度（19~255，默认 73=标定基准），按比例缩放固定灰度死区/斜率。</summary>
+        /// <summary>
+        /// 灰度均值：代表 ROI 典型灰度（19~255，默认 73=标定基准），用于 gray_contrast 特征与暗区/平坦保护。
+        /// 请求值恰好为 0（AutoRoiBrightnessGray）时按当前 ROI 有效像素中位数自动估计。
+        /// 阈值缩放由 UseNoiseThresholdScale 控制（生产固定启用噪声σ基准）。
+        /// </summary>
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+
+        /// <summary>是否使用 ROI 噪声σ阈值缩放基准（生产检测固定启用；关闭时回退亮度基准缩放）。</summary>
+        public bool UseNoiseThresholdScale { get; set; }
 
         /// <summary>是否启用检测阶段候选数量硬上限。</summary>
         public bool EnableCandidateCountLimit { get; set; }

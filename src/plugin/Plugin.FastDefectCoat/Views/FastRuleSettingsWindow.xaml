@@ -124,6 +124,7 @@
                                     <RowDefinition Height="36" />
                                     <RowDefinition Height="38" />
                                     <RowDefinition Height="36" />
+                                    <RowDefinition Height="36" />
                                 </Grid.RowDefinitions>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="118" />
@@ -172,6 +173,15 @@
                                     Increment="1"
                                     Minimum="1"
                                     Value="{Binding RuleConfig.MaxEnterClassifyCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="最小面积(mm²)"/>
+                                <ctrl:NumericBox
+                                    Grid.Row="4"
+                                    Grid.Column="1"
+                                    DecimalPlaces="2"
+                                    Increment="1"
+                                    Minimum="0"
+                                    ToolTip="最小候选面积(mm²)：检测阶段按网格块/矩形面积近似筛选候选；0=不筛选"
+                                    Value="{Binding RuleConfig.MinCandidateArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                             </Grid>
                         </Border>
                         <TextBlock
@@ -179,7 +189,7 @@
                             TextWrapping="Wrap"
                             Opacity="0.82"
                             Foreground="{DynamicResource Text.Secondary}"
-                            Text="说明：规则只按特征范围匹配，不做长宽面积判定表达式；面积仅用于特征分类进入数量限制时的排序。" />
+                            Text="说明：规则只按特征范围匹配，不做长宽面积判定表达式；最小候选面积在检测阶段按网格块/矩形面积近似筛选候选（0=不筛选），面积仅用于该筛选与特征分类进入数量限制时的排序。" />
                     </Grid>
                 </GroupBox>
 

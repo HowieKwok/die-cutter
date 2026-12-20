@@ -29,6 +29,32 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public const double MinRoiBrightnessGray = 19.0;
         /// <summary>灰度均值上限。</summary>
         public const double MaxRoiBrightnessGray = 255.0;
+        /// <summary>自动灰度均值哨兵值：请求值恰好等于 0 时按 ROI 有效像素稳健中位数自动估计。</summary>
+        public const double AutoRoiBrightnessGray = 0.0;
+        /// <summary>自动估计暗区门限：ROI 原始像素采样 P75 低于该值回退默认基准（与精修暗区保护共用同一常量）。</summary>
+        public const double AutoBrightnessDarkRoiP75Min = 15.0;
+        /// <summary>自动估计平坦门限：ROI 原始像素采样 P95-P5 低于该值回退默认基准（与精修平坦保护共用同一常量）。</summary>
+        public const double AutoBrightnessFlatRangeMin = 6.0;
+        /// <summary>自动估计每轴最大采样点数，控制检测热路径开销。</summary>
+        private const int AutoBrightnessSamplesPerAxis = 64;
+        /// <summary>大 ROI 自动估计最少有效采样点数，不足回退默认基准。</summary>
+        private const int AutoBrightnessMinSamples = 64;
+        /// <summary>小 ROI/重度屏蔽场景的最低有效采样点数下限。</summary>
+        private const int AutoBrightnessSmallRoiMinSamples = 16;
+        /// <summary>噪声σ参考基准（测试集 OK 图 Immerkaer 3×3 拉普拉斯采样噪声σ中位数，离线标定）。</summary>
+        public const double DefaultRoiNoiseSigma = 0.26;
+        /// <summary>噪声缩放相对 1.0 的标定回差半宽；|σ/σ_ref-1|不超过该值时保持 73。</summary>
+        public const double RoiNoiseCalibrationBandRatio = 0.10;
+        /// <summary>噪声估计每轴最大采样点数。</summary>
+        private const int RoiNoiseSamplesPerAxis = 96;
+        /// <summary>噪声估计最少有效采样点数。</summary>
+        private const int RoiNoiseMinSamples = 64;
+        /// <summary>线程本地 256 桶直方图，避免每帧分配。</summary>
+        [ThreadStatic]
+        private static int[] tlsAutoBrightnessHist;
+        /// <summary>线程本地屏蔽矩形坐标缓冲（按 r1,c1,r2,c2 排列），避免每帧分配。</summary>
+        [ThreadStatic]
+        private static int[] tlsAutoBrightnessMaskCoords;
         /// <summary>边界列剖面死区与缩放（灰度级），核心剖面通道分析器共用。</summary>
         internal const double VBoundDead = 10.0;
         internal const double VBoundScale = 1.0;
@@ -37,13 +63,399 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         internal const double VIntScale = 0.25;
 
 
-        /// <summary>将灰度均值归一化到 19~255，非法值回退默认 73。</summary>
+        /// <summary>
+        /// 将手动灰度均值归一化到 19~255，非法值回退默认 73。
+        /// 注意：自动哨兵 0 需先经 ResolveRoiBrightnessGray 解析，不能先调用本方法，否则会被钳制为 19。
+        /// </summary>
         public static double NormalizeRoiBrightnessGray(double value)
         {
             if (double.IsNaN(value) || double.IsInfinity(value)) return DefaultRoiBrightnessGray;
             if (value < MinRoiBrightnessGray) return MinRoiBrightnessGray;
             if (value > MaxRoiBrightnessGray) return MaxRoiBrightnessGray;
             return value;
+        }
+
+        /// <summary>是否为自动灰度均值请求（请求值恰好等于哨兵 0；负值/NaN/±Inf 按非法手动值处理）。</summary>
+        public static bool IsAutoRoiBrightnessGray(double value)
+        {
+            return value == AutoRoiBrightnessGray;
+        }
+
+        /// <summary>
+        /// 解析本次分析实际采用的 ROI 灰度基准：
+        /// 手动正数沿用原归一化（19~255，非法值回退 73）；自动哨兵按 ROI 有效像素中位数估计（19~255 钳制），
+        /// ROI 过暗（P75&lt;15）、过平（P95-P5&lt;6）或有效样本不足时回退默认 73。
+        /// 该基准用于 gray_contrast 特征与暗区/平坦保护；阈值缩放由噪声σ基准控制。
+        /// </summary>
+        public static double ResolveRoiBrightnessGray(GrayRoiSource source, IList<RoiRect> localMasks,
+            double requested)
+        {
+            string reason;
+            return ResolveRoiBrightnessGray(source, localMasks, requested, out reason);
+        }
+
+        /// <summary>解析实际灰度基准并输出口径说明（手动/ROI中位数/暗区/平坦/样本不足回退73）。</summary>
+        public static double ResolveRoiBrightnessGray(GrayRoiSource source, IList<RoiRect> localMasks,
+            double requested, out string reason)
+        {
+            if (!IsAutoRoiBrightnessGray(requested))
+            {
+                reason = "手动";
+                return NormalizeRoiBrightnessGray(requested);
+            }
+            double estimated;
+            string estimateReason;
+            if (TryEstimateRoiMedianGray(source, localMasks, out estimated, out estimateReason))
+            {
+                reason = estimateReason;
+                return NormalizeRoiBrightnessGray(estimated);
+            }
+            reason = estimateReason;
+            return DefaultRoiBrightnessGray;
+        }
+
+        /// <summary>
+        /// 噪声σ阈值缩放基准：按 ROI 3×3 拉普拉斯采样（Immerkaer 1996）估计噪声 σ，
+        /// 用同一采样网格的 P5/P75/P95 做暗区/平坦门控，scale = σ/σ_ref，
+        /// |scale-1|≤回差半宽时保持 73，否则等价灰度基准 = clamp(73×scale, 19, 255)。
+        /// 返回等价阈值灰度基准，并输出原始 σ、实际阈值缩放系数（等价灰度/73）与口径说明。
+        /// </summary>
+        public static double ResolveNoiseThresholdBrightness(GrayRoiSource source, IList<RoiRect> localMasks,
+            double noiseReferenceSigma, double calibrationBandRatio,
+            out double noiseSigma, out double thresholdScale, out string reason)
+        {
+            noiseSigma = 0;
+            thresholdScale = 1.0;
+            reason = "ROI无效回退73";
+            if (double.IsNaN(noiseReferenceSigma) || double.IsInfinity(noiseReferenceSigma) || noiseReferenceSigma <= 0)
+                noiseReferenceSigma = DefaultRoiNoiseSigma;
+            if (double.IsNaN(calibrationBandRatio) || double.IsInfinity(calibrationBandRatio)
+                || calibrationBandRatio < 0 || calibrationBandRatio > 1)
+                calibrationBandRatio = RoiNoiseCalibrationBandRatio;
+            if (source == null || source.Width <= 2 || source.Height <= 2) return DefaultRoiBrightnessGray;
+            int width = source.Width;
+            int height = source.Height;
+            int pixelCount = width * height;
+            bool hasBytes = source.GrayBytes != null && source.GrayBytes.Length >= pixelCount;
+            bool hasFloats = source.Gray != null && source.Gray.Length >= pixelCount;
+            bool hasPointer = !hasBytes && !hasFloats && source.HasNativePointer && !source.PixelIsFloat;
+            if (!hasBytes && !hasFloats && !hasPointer)
+            {
+                reason = "ROI无像素数据回退73";
+                return DefaultRoiBrightnessGray;
+            }
+            int innerW = width - 2;
+            int innerH = height - 2;
+            int sampleCols = Math.Min(innerW, RoiNoiseSamplesPerAxis);
+            int sampleRows = Math.Min(innerH, RoiNoiseSamplesPerAxis);
+            int maskCount = PrepareMaskCoords(localMasks, width, height);
+            int[] hist = tlsAutoBrightnessHist;
+            if (hist == null)
+            {
+                hist = new int[256];
+                tlsAutoBrightnessHist = hist;
+            }
+            else
+            {
+                Array.Clear(hist, 0, 256);
+            }
+            byte[] bytes = hasBytes ? source.GrayBytes : null;
+            float[] floats = hasFloats ? source.Gray : null;
+            int count = 0;
+            double sumAbsLap = 0;
+            for (int iy = 0; iy < sampleRows; iy++)
+            {
+                int y = 1 + (int)(((long)(2 * iy + 1) * innerH) / (2L * sampleRows));
+                if (y < 1) y = 1; else if (y >= height - 1) y = height - 2;
+                int row = y * width;
+                int rowUp = row - width;
+                int rowDown = row + width;
+                IntPtr rowPtr = IntPtr.Zero, upPtr = IntPtr.Zero, downPtr = IntPtr.Zero;
+                if (hasPointer)
+                {
+                    long baseAddr = source.PixelPointer.ToInt64();
+                    rowPtr = new IntPtr(baseAddr + (long)y * source.Stride);
+                    upPtr = new IntPtr(baseAddr + (long)(y - 1) * source.Stride);
+                    downPtr = new IntPtr(baseAddr + (long)(y + 1) * source.Stride);
+                }
+                for (int ix = 0; ix < sampleCols; ix++)
+                {
+                    int x = 1 + (int)(((long)(2 * ix + 1) * innerW) / (2L * sampleCols));
+                    if (x < 1) x = 1; else if (x >= width - 1) x = width - 2;
+                    if (maskCount > 0 && IsSampleMasked(maskCount, y, x)) continue;
+                    int c, l, r, u, d, tl, tr, bl, br;
+                    if (hasBytes)
+                    {
+                        c = bytes[row + x];
+                        l = bytes[row + x - 1];
+                        r = bytes[row + x + 1];
+                        u = bytes[rowUp + x];
+                        d = bytes[rowDown + x];
+                        tl = bytes[rowUp + x - 1];
+                        tr = bytes[rowUp + x + 1];
+                        bl = bytes[rowDown + x - 1];
+                        br = bytes[rowDown + x + 1];
+                    }
+                    else if (hasFloats)
+                    {
+                        if (!TryReadFloatGray(floats, row + x, out c)
+                            || !TryReadFloatGray(floats, row + x - 1, out l)
+                            || !TryReadFloatGray(floats, row + x + 1, out r)
+                            || !TryReadFloatGray(floats, rowUp + x, out u)
+                            || !TryReadFloatGray(floats, rowDown + x, out d)
+                            || !TryReadFloatGray(floats, rowUp + x - 1, out tl)
+                            || !TryReadFloatGray(floats, rowUp + x + 1, out tr)
+                            || !TryReadFloatGray(floats, rowDown + x - 1, out bl)
+                            || !TryReadFloatGray(floats, rowDown + x + 1, out br))
+                            continue;
+                    }
+                    else
+                    {
+                        c = Marshal.ReadByte(rowPtr, x);
+                        l = Marshal.ReadByte(rowPtr, x - 1);
+                        r = Marshal.ReadByte(rowPtr, x + 1);
+                        u = Marshal.ReadByte(upPtr, x);
+                        d = Marshal.ReadByte(downPtr, x);
+                        tl = Marshal.ReadByte(upPtr, x - 1);
+                        tr = Marshal.ReadByte(upPtr, x + 1);
+                        bl = Marshal.ReadByte(downPtr, x - 1);
+                        br = Marshal.ReadByte(downPtr, x + 1);
+                    }
+                    hist[c]++;
+                    count++;
+                    int lap = tl - 2 * u + tr - 2 * l + 4 * c - 2 * r + bl - 2 * d + br;
+                    sumAbsLap += Math.Abs(lap);
+                }
+            }
+            if (count < RoiNoiseMinSamples)
+            {
+                reason = "有效样本不足回退73";
+                return DefaultRoiBrightnessGray;
+            }
+            int p5 = HistogramPercentile(hist, count, 0.05);
+            int p75 = HistogramPercentile(hist, count, 0.75);
+            int p95 = HistogramPercentile(hist, count, 0.95);
+            if (p75 < AutoBrightnessDarkRoiP75Min || p95 - p5 < AutoBrightnessFlatRangeMin)
+            {
+                reason = "暗区/平坦回退73";
+                return DefaultRoiBrightnessGray;
+            }
+            noiseSigma = (sumAbsLap / count) * Math.Sqrt(Math.PI / 2.0) / 6.0;
+            if (double.IsNaN(noiseSigma) || double.IsInfinity(noiseSigma) || noiseSigma <= 0)
+            {
+                noiseSigma = 0;
+                reason = "噪声无效回退73";
+                return DefaultRoiBrightnessGray;
+            }
+            double scale = noiseSigma / noiseReferenceSigma;
+            if (Math.Abs(scale - 1.0) <= calibrationBandRatio)
+            {
+                thresholdScale = 1.0;
+                reason = "噪声标定回差保持73";
+                return DefaultRoiBrightnessGray;
+            }
+            double brightness = NormalizeRoiBrightnessGray(DefaultRoiBrightnessGray * scale);
+            thresholdScale = brightness / DefaultRoiBrightnessGray;
+            reason = "噪声σ缩放";
+            return brightness;
+        }
+
+        private static bool TryReadFloatGray(float[] floats, int index, out int value)
+        {
+            float f = floats[index];
+            if (float.IsNaN(f) || float.IsInfinity(f))
+            {
+                value = 0;
+                return false;
+            }
+            double rounded = Math.Round((double)f);
+            if (rounded <= 0) value = 0;
+            else if (rounded >= 255) value = 255;
+            else value = (int)rounded;
+            return true;
+        }
+
+        /// <summary>
+        /// 均匀网格采样 ROI 有效像素（跳过取整后的屏蔽矩形与 NaN/Inf），用 256 桶直方图求 P5/P50/P75/P95；
+        /// 通过暗区/平坦门控后返回中位数（偶数样本取中间两值平均），否则返回 false 并给出原因。
+        /// </summary>
+        private static bool TryEstimateRoiMedianGray(GrayRoiSource source, IList<RoiRect> localMasks,
+            out double median, out string reason)
+        {
+            median = DefaultRoiBrightnessGray;
+            reason = "ROI无效回退73";
+            if (source == null || source.Width <= 0 || source.Height <= 0) return false;
+            int width = source.Width;
+            int height = source.Height;
+            int pixelCount = width * height;
+            bool hasBytes = source.GrayBytes != null && source.GrayBytes.Length >= pixelCount;
+            bool hasFloats = source.Gray != null && source.Gray.Length >= pixelCount;
+            bool hasPointer = !hasBytes && !hasFloats && source.HasNativePointer && !source.PixelIsFloat;
+            if (!hasBytes && !hasFloats && !hasPointer)
+            {
+                reason = "ROI无像素数据回退73";
+                return false;
+            }
+            int sampleRows = Math.Min(height, AutoBrightnessSamplesPerAxis);
+            int sampleCols = Math.Min(width, AutoBrightnessSamplesPerAxis);
+            int maskCount = PrepareMaskCoords(localMasks, width, height);
+            int[] hist = tlsAutoBrightnessHist;
+            if (hist == null)
+            {
+                hist = new int[256];
+                tlsAutoBrightnessHist = hist;
+            }
+            else
+            {
+                Array.Clear(hist, 0, 256);
+            }
+            int count = 0;
+            for (int iy = 0; iy < sampleRows; iy++)
+            {
+                int r = (int)(((long)(2 * iy + 1) * height) / (2L * sampleRows));
+                if (r < 0) r = 0; else if (r >= height) r = height - 1;
+                int rowOffset = r * width;
+                IntPtr rowPtr = hasPointer
+                    ? new IntPtr(source.PixelPointer.ToInt64() + (long)r * source.Stride)
+                    : IntPtr.Zero;
+                for (int ix = 0; ix < sampleCols; ix++)
+                {
+                    int c = (int)(((long)(2 * ix + 1) * width) / (2L * sampleCols));
+                    if (c < 0) c = 0; else if (c >= width) c = width - 1;
+                    if (maskCount > 0 && IsSampleMasked(maskCount, r, c)) continue;
+                    int value;
+                    if (hasBytes)
+                    {
+                        value = source.GrayBytes[rowOffset + c];
+                    }
+                    else if (hasFloats)
+                    {
+                        float f = source.Gray[rowOffset + c];
+                        if (float.IsNaN(f) || float.IsInfinity(f)) continue;
+                        double rounded = Math.Round((double)f);
+                        if (rounded <= 0) value = 0;
+                        else if (rounded >= 255) value = 255;
+                        else value = (int)rounded;
+                    }
+                    else
+                    {
+                        value = Marshal.ReadByte(rowPtr, c);
+                    }
+                    if (value < 0) value = 0; else if (value > 255) value = 255;
+                    hist[value]++;
+                    count++;
+                }
+            }
+            int requiredSamples = Math.Min(AutoBrightnessMinSamples,
+                Math.Max(AutoBrightnessSmallRoiMinSamples, (sampleRows * sampleCols) / 8));
+            if (count < requiredSamples)
+            {
+                reason = "有效样本不足回退73";
+                return false;
+            }
+            int p5 = HistogramPercentile(hist, count, 0.05);
+            int p75 = HistogramPercentile(hist, count, 0.75);
+            int p95 = HistogramPercentile(hist, count, 0.95);
+            double p50 = HistogramMedian(hist, count);
+            if (p75 < AutoBrightnessDarkRoiP75Min)
+            {
+                reason = "暗区回退73";
+                return false;
+            }
+            if (p95 - p5 < AutoBrightnessFlatRangeMin)
+            {
+                reason = "平坦回退73";
+                return false;
+            }
+            median = p50;
+            reason = "ROI中位数";
+            return true;
+        }
+
+        /// <summary>按与曲面分析一致的取整/裁剪口径预处理屏蔽矩形，返回有效矩形数量。</summary>
+        private static int PrepareMaskCoords(IList<RoiRect> masks, int width, int height)
+        {
+            if (masks == null || masks.Count == 0) return 0;
+            int capacity = masks.Count * 4;
+            int[] coords = tlsAutoBrightnessMaskCoords;
+            if (coords == null || coords.Length < capacity)
+            {
+                coords = new int[capacity];
+                tlsAutoBrightnessMaskCoords = coords;
+            }
+            int count = 0;
+            for (int i = 0; i < masks.Count; i++)
+            {
+                RoiRect rect = masks[i];
+                if (double.IsNaN(rect.Row1) || double.IsInfinity(rect.Row1)
+                    || double.IsNaN(rect.Row2) || double.IsInfinity(rect.Row2)
+                    || double.IsNaN(rect.Col1) || double.IsInfinity(rect.Col1)
+                    || double.IsNaN(rect.Col2) || double.IsInfinity(rect.Col2))
+                    continue;
+                int r1 = RoundMaskCoord(Math.Min(rect.Row1, rect.Row2));
+                int r2 = RoundMaskCoord(Math.Max(rect.Row1, rect.Row2));
+                int c1 = RoundMaskCoord(Math.Min(rect.Col1, rect.Col2));
+                int c2 = RoundMaskCoord(Math.Max(rect.Col1, rect.Col2));
+                if (r1 < 0) r1 = 0;
+                if (c1 < 0) c1 = 0;
+                if (r2 >= height) r2 = height - 1;
+                if (c2 >= width) c2 = width - 1;
+                if (r1 > r2 || c1 > c2) continue;
+                int off = count * 4;
+                coords[off] = r1;
+                coords[off + 1] = c1;
+                coords[off + 2] = r2;
+                coords[off + 3] = c2;
+                count++;
+            }
+            return count;
+        }
+
+        private static int RoundMaskCoord(double value)
+        {
+            if (value <= int.MinValue) return int.MinValue + 1;
+            if (value >= int.MaxValue) return int.MaxValue;
+            return (int)Math.Round(value, MidpointRounding.AwayFromZero);
+        }
+
+        private static bool IsSampleMasked(int maskCount, int row, int col)
+        {
+            int[] coords = tlsAutoBrightnessMaskCoords;
+            for (int i = 0; i < maskCount; i++)
+            {
+                int off = i * 4;
+                if (row >= coords[off] && col >= coords[off + 1]
+                    && row <= coords[off + 2] && col <= coords[off + 3]) return true;
+            }
+            return false;
+        }
+
+        private static int HistogramPercentile(int[] hist, int count, double q)
+        {
+            int target = (int)Math.Round((count - 1) * q);
+            if (target < 0) target = 0; else if (target >= count) target = count - 1;
+            return HistogramValueAtRank(hist, target);
+        }
+
+        private static double HistogramMedian(int[] hist, int count)
+        {
+            if (count <= 0) return DefaultRoiBrightnessGray;
+            if ((count & 1) == 1) return HistogramValueAtRank(hist, count / 2);
+            int low = HistogramValueAtRank(hist, count / 2 - 1);
+            int high = HistogramValueAtRank(hist, count / 2);
+            return (low + high) * 0.5;
+        }
+
+        private static int HistogramValueAtRank(int[] hist, int rank)
+        {
+            if (rank < 0) rank = 0;
+            int acc = 0;
+            for (int v = 0; v < 256; v++)
+            {
+                acc += hist[v];
+                if (acc > rank) return v;
+            }
+            return 255;
         }
 
         private sealed class WorkBufferSet
@@ -93,10 +505,24 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
         public static GrayFeatureResult Analyze(GrayRoiSource source, IList<RoiRect> localMasks,
             CancellationToken cancellationToken = default(CancellationToken), double contrast = GrayFeatureEnhancer.DefaultContrast,
-            double roiBrightnessGray = DefaultRoiBrightnessGray, bool reuseBuffers = false, bool computeEnhanced = true)
+            double roiBrightnessGray = DefaultRoiBrightnessGray, bool reuseBuffers = false, bool computeEnhanced = true,
+            bool useNoiseThresholdScale = false, double noiseReferenceSigma = DefaultRoiNoiseSigma,
+            double noiseCalibrationBandRatio = RoiNoiseCalibrationBandRatio)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
+            string brightnessReason;
+            double brightnessGray = ResolveRoiBrightnessGray(source, localMasks, roiBrightnessGray, out brightnessReason);
+            double thresholdBrightnessGray = brightnessGray;
+            double roiNoiseSigma = 0;
+            double thresholdScale = brightnessGray / DefaultRoiBrightnessGray;
+            string thresholdScaleReason = brightnessReason;
+            if (useNoiseThresholdScale)
+            {
+                thresholdBrightnessGray = ResolveNoiseThresholdBrightness(source, localMasks,
+                    noiseReferenceSigma, noiseCalibrationBandRatio,
+                    out roiNoiseSigma, out thresholdScale, out thresholdScaleReason);
+            }
             int width = source.Width;
             int height = source.Height;
             int pixelCount = width * height;
@@ -109,13 +535,18 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 try
                 {
                     GrayFeatureResult nativeResult = nativeStructureAvailable
-                        ? AnalyzeNativeStructure(source, localMasks, width, height, hasBytes, roiBrightnessGray,
+                        ? AnalyzeNativeStructure(source, localMasks, width, height, hasBytes, thresholdBrightnessGray,
                             reuseBuffers, computeEnhanced)
-                        : AnalyzeNative(source, localMasks, width, height, hasBytes, roiBrightnessGray,
+                        : AnalyzeNative(source, localMasks, width, height, hasBytes, thresholdBrightnessGray,
                             reuseBuffers, computeEnhanced);
                     if (nativeResult != null)
                     {
-                        GrayProfileChannelAnalyzer.Apply(nativeResult, roiBrightnessGray);
+                        GrayProfileChannelAnalyzer.Apply(nativeResult, thresholdBrightnessGray);
+                        nativeResult.RoiBrightnessGray = brightnessGray;
+                        nativeResult.RoiBrightnessGrayReason = brightnessReason;
+                        nativeResult.ThresholdScale = thresholdScale;
+                        nativeResult.RoiNoiseSigma = roiNoiseSigma;
+                        nativeResult.ThresholdScaleReason = thresholdScaleReason;
                         cancellationToken.ThrowIfCancellationRequested();
                         return nativeResult;
                     }
@@ -126,8 +557,13 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             }
             // 原生不可用或入口缺失时，指针模式先落托管缓冲再走旧实现
             GrayRoiSource managedSource = pointerMode ? source.MaterializeCopy() : source;
-            GrayFeatureResult managedResult = AnalyzeManaged(managedSource, localMasks, cancellationToken, contrast, roiBrightnessGray);
-            GrayProfileChannelAnalyzer.Apply(managedResult, roiBrightnessGray);
+            GrayFeatureResult managedResult = AnalyzeManaged(managedSource, localMasks, cancellationToken, contrast, thresholdBrightnessGray);
+            GrayProfileChannelAnalyzer.Apply(managedResult, thresholdBrightnessGray);
+            managedResult.RoiBrightnessGray = brightnessGray;
+            managedResult.RoiBrightnessGrayReason = brightnessReason;
+            managedResult.ThresholdScale = thresholdScale;
+            managedResult.RoiNoiseSigma = roiNoiseSigma;
+            managedResult.ThresholdScaleReason = thresholdScaleReason;
             return managedResult;
         }
 
@@ -391,10 +827,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 for (int i = 0; i < maskCount; i++)
                 {
                     RoiRect r = localMasks[i];
-                    maskArr[i * 4] = (int)Math.Round(r.Col1);
-                    maskArr[i * 4 + 1] = (int)Math.Round(r.Row1);
-                    maskArr[i * 4 + 2] = (int)Math.Round(r.Col2);
-                    maskArr[i * 4 + 3] = (int)Math.Round(r.Row2);
+                    maskArr[i * 4] = RoundMaskCoord(r.Col1);
+                    maskArr[i * 4 + 1] = RoundMaskCoord(r.Row1);
+                    maskArr[i * 4 + 2] = RoundMaskCoord(r.Col2);
+                    maskArr[i * 4 + 3] = RoundMaskCoord(r.Row2);
                 }
             }
             List<GCHandle> handles = new List<GCHandle>(32);
@@ -536,10 +972,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 for (int i = 0; i < maskCount; i++)
                 {
                     RoiRect r = localMasks[i];
-                    maskArr[i * 4] = (int)Math.Round(r.Col1);
-                    maskArr[i * 4 + 1] = (int)Math.Round(r.Row1);
-                    maskArr[i * 4 + 2] = (int)Math.Round(r.Col2);
-                    maskArr[i * 4 + 3] = (int)Math.Round(r.Row2);
+                    maskArr[i * 4] = RoundMaskCoord(r.Col1);
+                    maskArr[i * 4 + 1] = RoundMaskCoord(r.Row1);
+                    maskArr[i * 4 + 2] = RoundMaskCoord(r.Col2);
+                    maskArr[i * 4 + 3] = RoundMaskCoord(r.Row2);
                 }
             }
             GCHandle hGray = default(GCHandle);

@@ -8,6 +8,48 @@ using System.Runtime.CompilerServices;
 namespace Plugin.FastDefectCoat.Services
 {
     /// <summary>
+    /// 每个检测结果携带本次检测实际采用的 ROI 灰度基准，供特征补算/批量导出按结果读取，
+    /// 避免依赖全局“最近一次运行”状态；结果对象回收后由弱引用表自动清理。
+    /// </summary>
+    public static class ResultBrightnessContext
+    {
+        private sealed class Holder
+        {
+            public double Value;
+        }
+
+        private static readonly ConditionalWeakTable<NgDefectResult, Holder> States =
+            new ConditionalWeakTable<NgDefectResult, Holder>();
+
+        /// <summary>绑定检测结果的实际灰度基准（非有限或非正值忽略）。</summary>
+        public static void Set(NgDefectResult result, double brightness)
+        {
+            if (result == null) return;
+            if (double.IsNaN(brightness) || double.IsInfinity(brightness) || brightness <= 0) return;
+            Holder holder = States.GetOrCreateValue(result);
+            holder.Value = brightness;
+        }
+
+        /// <summary>读取结果自身携带的灰度基准；未绑定时返回调用方回退值。</summary>
+        public static double Get(NgDefectResult result, double fallback)
+        {
+            Holder holder;
+            if (result != null && States.TryGetValue(result, out holder) && holder.Value > 0)
+                return holder.Value;
+            return fallback;
+        }
+
+        /// <summary>复制结果时同步复制灰度基准。</summary>
+        public static void Copy(NgDefectResult source, NgDefectResult target)
+        {
+            if (source == null || target == null) return;
+            Holder holder;
+            if (States.TryGetValue(source, out holder) && holder.Value > 0)
+                Set(target, holder.Value);
+        }
+    }
+
+    /// <summary>
     /// 结果详情按需补算服务：检测热路径（ExecuteObj）不再生成 CropImage 与 mean_gray，
     /// 由插件界面、批量导出或宿主在需要时调用本类补算。
     /// 裁剪参数（Row/Column/WidthPx/HeightPx）与旧 AppendCandidates 完全一致，

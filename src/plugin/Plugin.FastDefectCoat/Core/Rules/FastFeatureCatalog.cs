@@ -74,7 +74,7 @@ namespace Plugin.FastDefectCoat.Core.Rules
             Create(MeanGray, "灰度均值", "缺陷区域在原始灰度图上的平均灰度", "建议范围：0~255，单位：灰度"),
             Create(GrayMin, "灰度最小值", "缺陷区域灰度最小值（1% 分位）", "建议范围：0~255，单位：灰度"),
             Create(GrayMax, "灰度最大值", "缺陷区域灰度最大值（1% 分位）", "建议范围：0~255，单位：灰度"),
-            Create(GrayContrast, "灰度对比度", "缺陷区域灰度均值 - ROI 基准灰度(RoiBrightnessGray)，亮正暗负", "建议范围：-255~255，单位：灰度")
+            Create(GrayContrast, "灰度对比度", "缺陷区域灰度均值 - ROI 灰度基准（生产按 ROI 自动估计，调试可手动指定），亮正暗负", "建议范围：-255~255，单位：灰度")
         };
 
         public static IReadOnlyList<FastFeatureOption> All => Options;

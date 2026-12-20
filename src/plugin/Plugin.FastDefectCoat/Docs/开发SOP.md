@@ -327,7 +327,7 @@ ViewROI 拖动
 
 - Fast 特征按需计算当前规则使用的 `FastFeatureCatalog` 18 项特征（`Core/Rules`）。
 - 规则为 `FastRuleConfig`（`FastFeatureRuleConfig.json`），按 FeatureKey 字符串匹配范围；NaN 视为不命中。
-- 面积不进入规则特征，仅用于检测参数 `ParamsFastDefectCoat.MinCandidateArea` 最小面积筛选与进入分类数量限制排序。
+- 面积不进入规则特征，仅用于分类规则配置 `FastRuleConfig.MinCandidateArea` 最小候选面积筛选与进入分类数量限制排序。
 - 分类规则明细独立保存，主参数只保存 `RuleConfigPath`。
 - 修改规则后必须重新 `InitObj()`。
 

@@ -459,19 +459,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             }
         }
 
-        /// <summary>灰度均值：代表 ROI 区域典型灰度，决定山丘能否立起；默认 73，范围 19~255。</summary>
-        public double RoiBrightnessGray
-        {
-            get => Params.RoiBrightnessGray;
-            set
-            {
-                double normalized = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(value);
-                if (Params.RoiBrightnessGray == normalized) return;
-                Params.RoiBrightnessGray = normalized;
-                OnPropertyChanged();
-                RefreshGraySurface();
-            }
-        }
+        /// <summary>灰度均值：旧参数兼容只读属性（界面已隐藏，生产检测按 ROI 自动估计）。</summary>
+        public double RoiBrightnessGray => Params.RoiBrightnessGray;
 
         /// <summary>NG Region 预览标题，随 SelectedResult 改变。</summary>
         public string RegionPreviewTitle => SelectedResult == null ? "NG Region：未选择缺陷" : string.Format("NG Region：#{0} {1} {2}", SelectedResult.Index, SelectedResult.ClassName, SelectedResult.Polarity);
@@ -1769,7 +1758,10 @@ namespace Plugin.FastDefectCoat.ViewModels
                 HeightPx = SelectedResult.HeightPx,
                 PixelToMmH = SelectedResult.PixelToMmH,
                 PixelToMmV = SelectedResult.PixelToMmV,
-                RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(Params.RoiBrightnessGray),
+                RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(
+                    ResultBrightnessContext.Get(SelectedResult,
+                        Params.EffectiveRoiBrightnessGray > 0
+                            ? Params.EffectiveRoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray)),
                 FeatureBag = SelectedResult.Features
             }, SelectedResult.Features);
 

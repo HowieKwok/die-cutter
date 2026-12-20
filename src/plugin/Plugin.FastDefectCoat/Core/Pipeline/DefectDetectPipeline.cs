@@ -5,6 +5,7 @@ using Plugin.FastDefectCoat.Core.Detection;
 using Plugin.FastDefectCoat.Core.Rules;
 using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Models;
+using Plugin.FastDefectCoat.Services;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -58,13 +59,15 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 CurrentAngle = parameters.CurrentAngle,
                 PixelToMmH = parameters.PixelToMmH,
                 PixelToMmV = parameters.PixelToMmV,
-                MinCandidateArea = parameters.MinCandidateArea,
+                MinCandidateArea = featureConfig.MinCandidateArea,
                 HillGridSize = GraySurfaceNormalizer.DefaultMaxGridSize,
                 DetectionScore = obviousnessThreshold,
                 HillStandardThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(obviousnessThreshold),
                 WeakSpotPeakThreshold = GrayHillDetectionParams.MapObviousnessToWeakThreshold(obviousnessThreshold),
-                RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(parameters.RoiBrightnessGray),
-                EnableCandidateCountLimit = parameters.EnableFeatureRuleClassify && featureConfig.EnableCandidateCountLimit,
+                // 生产检测固定按 ROI 自动估计灰度基准；阈值缩放使用 ROI 噪声σ基准
+                RoiBrightnessGray = GrayAnomalyEnhancer.AutoRoiBrightnessGray,
+                UseNoiseThresholdScale = true,
+                EnableCandidateCountLimit = featureConfig.EnableCandidateCountLimit,
                 MaxCandidateCount = featureConfig.MaxCandidateCount,
                 OverflowClassName = featureConfig.GetOverflowClassName()
             };
@@ -93,13 +96,16 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 // 候选总数硬上限已经在检测阶段处理：直接输出合并结果并结束流程。
                 if (detectResult.IsCandidateCountOverflow)
                 {
-                    output.Results.Add(BuildUnionOverflowResult(
+                    NgDefectResult overflowResult = BuildUnionOverflowResult(
                         parameters.ho_Image,
                         detectResult,
                         featureConfig.GetOverflowClassName(detectResult.OverflowClassName),
                         "检测候选数量超限",
                         detectResult.OverflowCandidateCount,
-                        detectResult.OverflowCandidateLimit));
+                        detectResult.OverflowCandidateLimit);
+                    ResultBrightnessContext.Set(overflowResult, detectResult.RoiBrightnessGray > 0
+                        ? detectResult.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray);
+                    output.Results.Add(overflowResult);
                     return output;
                 }
 
@@ -129,25 +135,30 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
             HObject featureImage = null)
         {
             featureConfig = featureConfig ?? new FastRuleConfig();
+            double effectiveBrightness = detectResult != null && detectResult.RoiBrightnessGray > 0
+                ? detectResult.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
             List<NgDefectResult> output = new List<NgDefectResult>();
             List<DefectCandidate> unresolved = (detectResult.Candidates ?? new List<DefectCandidate>()).ToList();
             if (unresolved.Count == 0)
             {
                 if (detectResult.IsCandidateCountOverflow)
                 {
-                    output.Add(BuildUnionOverflowResult(
+                    NgDefectResult overflowResult = BuildUnionOverflowResult(
                         parameters == null ? null : parameters.ho_Image,
                         detectResult,
                         featureConfig.GetOverflowClassName(detectResult.OverflowClassName),
                         "检测候选数量超限",
                         detectResult.OverflowCandidateCount,
-                        detectResult.OverflowCandidateLimit));
+                        detectResult.OverflowCandidateLimit);
+                    ResultBrightnessContext.Set(overflowResult, effectiveBrightness);
+                    output.Add(overflowResult);
                 }
                 return output;
             }
 
             if (parameters.EnableFeatureRuleClassify)
-                unresolved = RunFeatureRuleClassify(parameters, featureConfig, unresolved, output, featureImage);
+                unresolved = RunFeatureRuleClassify(parameters, featureConfig, unresolved, output, featureImage,
+                    effectiveBrightness);
 
             foreach (DefectCandidate candidate in unresolved)
             {
@@ -158,7 +169,10 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                     "未命中任何特征值分类规则。"));
             }
 
-            return output.OrderBy(item => item.Index).ToList();
+            List<NgDefectResult> ordered = output.OrderBy(item => item.Index).ToList();
+            for (int i = 0; i < ordered.Count; i++)
+                ResultBrightnessContext.Set(ordered[i], effectiveBrightness);
+            return ordered;
         }
 
         /// <summary>调用 Fast 规则分类器判断单个候选。</summary>
@@ -186,7 +200,8 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
             FastRuleConfig featureConfig,
             List<DefectCandidate> candidatesToClassify,
             List<NgDefectResult> output,
-            HObject featureImage)
+            HObject featureImage,
+            double roiBrightnessGray)
         {
             // 第一步：进入分类数量限制。候选总数硬上限已经在检测阶段处理。
             SplitByAreaLimit(
@@ -212,6 +227,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 return enterFeatureClassify;
 
             // 第二步：逐个候选按规则优先级匹配。并行只负责算分类结果，单线程按原顺序回收。
+            double effectiveBrightness = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(roiBrightnessGray);
             DefectClassifyDecision[] decisions = new DefectClassifyDecision[enterFeatureClassify.Count];
             Parallel.For(
                 0,
@@ -223,8 +239,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 i =>
                 {
                     DefectCandidate candidate = enterFeatureClassify[i];
-                    double roiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(parameters.RoiBrightnessGray);
-                    decisions[i] = ClassifyByFeatureRule(featureConfig, candidate, featureImage, roiBrightnessGray);
+                    decisions[i] = ClassifyByFeatureRule(featureConfig, candidate, featureImage, effectiveBrightness);
                 });
 
             List<DefectCandidate> unresolved = new List<DefectCandidate>();

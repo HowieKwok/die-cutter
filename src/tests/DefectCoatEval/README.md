@@ -22,7 +22,9 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 # --dump-height         额外输出 DetectHeights 高度图 PNG 到 output/height
 # --diag <文件名片段>     输出单图工作尺度诊断数据到 output/diag
 # --tstd/--minarea      山丘判定参数（默认 0.5 / 0；低阈值与合并由算法自动推导）
-# --brightness <灰度>    灰度均值（默认 73=标定基准，范围 19~255），暗图调小、亮图调大
+# --brightness <灰度|auto|noise> 灰度基准（auto=ROI有效像素中位数自动估计；noise=生产噪声σ阈值缩放路径，σ_ref=0.26；手动值默认73，范围19~255）
+# --noise-ref <σ>        noise 模式噪声基准 σ_ref（scale=σ/σ_ref，默认 0.26，标定测试集 OK 图噪声σ中位数）
+# --noise-band <比例>    noise 模式标定回差半宽（|scale-1|≤band 时保持 73，默认 0.10；0=关闭）
 # --gain <倍率>          验证用：ROI 灰度围绕自身均值缩放对比度（默认 1.0）
 # --offset <灰度>        验证用：ROI 灰度整体加减偏移（默认 0）
 # --compare             离线三组判定算法对比（baseline / auto_hyst / max_tree）
@@ -116,7 +118,7 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 ## 数据集目录兼容（2026-12-18）
 
 - 支持 `OK/` 或 `正常图/` 作为正常图目录；缺陷目录支持旧版 `原图/人为` 子目录（带红色标注框）与新版 `其他缺陷`、`弱暗斑或弱亮斑缺陷`、`边缘缺陷` 直接存放图片两种结构。
-- `--gain`/`--offset` 在按原图确定 ROI 后对 ROI 灰度做逐像素变换，保持 ROI 与标注坐标系完全对齐；`--brightness` 为灰度均值（19~255，默认 73），按 `灰度/73` 比例缩放垂直通道固定灰度阈值。
+- `--gain`/`--offset` 在按原图确定 ROI 后对 ROI 灰度做逐像素变换，保持 ROI 与标注坐标系完全对齐；`--brightness` 为灰度/阈值基准（`auto`=按 ROI 有效像素稳健中位数自动估计；`noise`=走生产插件的 ROI 噪声σ阈值缩放基准，Immerkaer 3×3 拉普拉斯采样，σ_ref=0.26，|σ/σ_ref-1|≤0.10 保持 73；手动值默认 73，范围 19~255）。生产插件固定走 `noise`（`UseNoiseThresholdScale=true`），`auto` 仅保留作亮度基准对照。
 
 ## 判定参数自适应离线原型对比（2026-12-18）
 

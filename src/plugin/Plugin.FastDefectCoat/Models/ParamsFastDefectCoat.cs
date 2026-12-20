@@ -97,13 +97,25 @@ namespace Plugin.FastDefectCoat.Models
         [Description("最终缺陷结果列表")]
         public ObservableCollection<NgDefectResult> NgResults { get; set; } = new ObservableCollection<NgDefectResult>();
 
+        /// <summary>最近一次检测实际采用的 ROI 灰度基准（运行时字段，不写入 XML）。</summary>
+        [XmlIgnore]
+        [Description("最近一次检测实际采用的ROI灰度基准（运行时）")]
+        public double EffectiveRoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+
         #endregion
 
         #region 模块入口与分类开关
 
-        /// <summary>是否启用特征值规则分类与二次筛选。</summary>
-        [Description("是否启用特征值分类")]
-        public bool EnableFeatureRuleClassify { get; set; } = true;
+        /// <summary>
+        /// 是否启用特征值规则分类与二次筛选：旧 XML 兼容保留字段，界面已移除，
+        /// 固定启用（setter 忽略写入）。
+        /// </summary>
+        [Description("是否启用特征值分类（旧配置兼容保留，固定启用）")]
+        public bool EnableFeatureRuleClassify
+        {
+            get => true;
+            set { }
+        }
 
         /// <summary>特征值分类规则文件路径。分类规则明细独立保存，本参数只保存入口路径。</summary>
         [Description("分类规则文件路径")]
@@ -232,12 +244,19 @@ namespace Plugin.FastDefectCoat.Models
         [Description("检测分数")]
         public double ObviousnessThreshold { get; set; } = GrayHillDetectionParams.DefaultObviousnessThreshold;
 
-        /// <summary>灰度均值：代表 ROI 区域典型灰度，控制山丘形成难度；默认 73，范围 19~255。</summary>
-        [Description("灰度均值")]
+        /// <summary>
+        /// 灰度均值：旧 XML 兼容保留字段，界面隐藏且不再影响生产阈值缩放；
+        /// 检测内部仍按 ROI 有效像素稳健中位数自动估计，用于 gray_contrast 特征与暗区/平坦保护；
+        /// 阈值缩放改由 ROI 噪声σ基准控制（DefaultRoiNoiseSigma=0.26，±10% 标定回差）。
+        /// </summary>
+        [Description("灰度均值（旧配置兼容保留，特征基准按ROI中位数自动估计，阈值按噪声σ缩放）")]
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
 
-        /// <summary>最小候选面积(mm²)：按网格块/矩形面积近似筛选，0 表示不筛选。</summary>
-        [Description("最小候选面积(mm²)")]
+        /// <summary>
+        /// 最小候选面积(mm²)：旧 XML 兼容保留字段，界面已移除；
+        /// 检测阶段改由分类规则配置 FastRuleConfig.MinCandidateArea 控制。
+        /// </summary>
+        [Description("最小候选面积(mm²)（旧配置兼容保留，以分类规则配置为准）")]
         public double MinCandidateArea { get; set; }
 
         #endregion

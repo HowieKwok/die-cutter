@@ -465,6 +465,8 @@ namespace Plugin.FastDefectCoat.Models
         {
             if (runResult == null || runResult.DetectResult == null) return;
             DefectDetectResult detect = runResult.DetectResult;
+            Params.EffectiveRoiBrightnessGray = detect.RoiBrightnessGray > 0
+                ? detect.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
             Params.PreprocessInfo = detect.PreprocessInfo ?? "预处理：--";
             Params.ho_PreprocessImage = CopyHObject(detect.PreprocessImage);
             Params.ho_DarkRegion = CopyHObject(detect.DarkRegion);
@@ -546,7 +548,7 @@ namespace Plugin.FastDefectCoat.Models
         /// <summary>复制一个缺陷结果给 Params.NgResults。</summary>
         private static NgDefectResult CloneResult(NgDefectResult source)
         {
-            return new NgDefectResult
+            NgDefectResult clone = new NgDefectResult
             {
                 Index = source.Index,
                 ClassName = source.ClassName,
@@ -575,6 +577,8 @@ namespace Plugin.FastDefectCoat.Models
                 PixelToMmV = source.PixelToMmV,
                 ReferenceGray = source.ReferenceGray
             };
+            ResultBrightnessContext.Copy(source, clone);
+            return clone;
         }
 
         /// <summary>复制一个可用 HObject；空对象返回 null。</summary>

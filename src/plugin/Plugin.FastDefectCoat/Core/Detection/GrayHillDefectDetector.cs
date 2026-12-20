@@ -44,6 +44,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     result.DebugLogs.Add("预处理：输入已是单通道灰度图。");
                 }
 
+                // 早返回（ROI/提取失败、ROI 为空）时也保留本次请求的实际基准记录
+                result.RoiBrightnessGray = GrayAnomalyEnhancer.IsAutoRoiBrightnessGray(request.RoiBrightnessGray)
+                    ? GrayAnomalyEnhancer.DefaultRoiBrightnessGray
+                    : GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(request.RoiBrightnessGray);
+
                 if (!GrayHillInputPlanner.TryBuild(gray, request, out plan, out string planError))
                 {
                     result.Message = planError;
@@ -85,7 +90,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     GrayFeatureEnhancer.DefaultContrast,
                     request.RoiBrightnessGray,
                     true,   // 检测热路径复用线程本地工作缓冲
-                    false); // 检测阶段不需要显示底图
+                    false,  // 检测阶段不需要显示底图
+                    request.UseNoiseThresholdScale);
                 if (data == null || data.IsEmpty)
                 {
                     result.Success = true;
@@ -94,6 +100,23 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     return result;
                 }
 
+                double effectiveBrightness = data.RoiBrightnessGray > 0
+                    ? data.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+                result.RoiBrightnessGray = effectiveBrightness;
+                string brightnessReason = string.IsNullOrEmpty(data.RoiBrightnessGrayReason)
+                    ? (GrayAnomalyEnhancer.IsAutoRoiBrightnessGray(request.RoiBrightnessGray) ? "自动回退73" : "手动")
+                    : data.RoiBrightnessGrayReason;
+                double thresholdScale = data.ThresholdScale > 0
+                    ? data.ThresholdScale : effectiveBrightness / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+                string thresholdReason = string.IsNullOrEmpty(data.ThresholdScaleReason)
+                    ? brightnessReason : data.ThresholdScaleReason;
+                result.DebugLogs.Add(string.Format(
+                    "三维检测：灰度均值={0:F1}（{1}，基准 {2:F1}）；阈值缩放={3:F3}（{4}，噪声σ={5:F3}，σ_ref={6:F2}）",
+                    effectiveBrightness, brightnessReason,
+                    GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
+                    thresholdScale, thresholdReason, data.RoiNoiseSigma,
+                    GrayAnomalyEnhancer.DefaultRoiNoiseSigma));
+
                 GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(
                     data, hillOptions, System.Threading.CancellationToken.None);
                 GrayDefectRefineOptions refineOptions = new GrayDefectRefineOptions
@@ -101,7 +124,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     WeakSpotPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
                         request.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold),
                     HillStandardThreshold = hillOptions.StandardThreshold,
-                    RoiBrightnessGray = request.RoiBrightnessGray,
+                    RoiBrightnessGray = effectiveBrightness,
+                    ThresholdScale = thresholdScale,
                     EnableWeakExtremumValidation = true
                 };
                 List<GrayRefinedDefectRegion> refinedRegions = GrayDefectRefiner.Refine(data, hill, source, refineOptions);

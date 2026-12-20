@@ -10,18 +10,20 @@ namespace Plugin.FastDefectCoat.Core.Detection
     /// <summary>三维山丘检测后的精修参数（统一绝对幅值/平坦保护、弱斑匹配滤波与统一实例合并；剖面异常由核心特征层剖面通道统一计算）。</summary>
     public sealed class GrayDefectRefineOptions
     {
-        /// <summary>弱斑匹配滤波峰值阈值（归一化 0.01~1，默认 0.15，1=关闭；内部映射为工作尺度响应阈值并按 ROI 灰度/73 缩放）。</summary>
+        /// <summary>弱斑匹配滤波峰值阈值（归一化 0.01~1，默认 0.15，1=关闭；内部映射为工作尺度响应阈值并按阈值缩放系数缩放）。</summary>
         public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
         /// <summary>当前山丘标准阈值（用于候选评分时筛选主丘高度，默认 0.5）。</summary>
         public double HillStandardThreshold { get; set; } = GrayHillDetectionParams.ObviousnessReferenceThreshold;
-        /// <summary>ROI 典型灰度，用于缩放灰度阈值。</summary>
+        /// <summary>ROI 典型灰度，用于缩放灰度阈值（未提供 ThresholdScale 时的回退口径）。</summary>
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+        /// <summary>阈值缩放系数（噪声σ/σ_ref 等价基准/73）；大于 0 时优先直接决定 b。</summary>
+        public double ThresholdScale { get; set; }
         /// <summary>绝对幅值保护：候选相对 ROI 主体亮度（P75）的最小绝对灰度差（工作尺度灰度级），低于该值视为暗区噪声剔除；0 表示关闭。</summary>
         public double AbsoluteAmplitudeThreshold { get; set; } = 4.0;
         /// <summary>平坦 ROI 判定：ROI 工作灰度 P95-P5 低于该值视为没有有效灰度带（如纯黑 ROI），直接不输出候选；0 表示关闭。</summary>
-        public double FlatRoiDynamicRangeThreshold { get; set; } = 6.0;
+        public double FlatRoiDynamicRangeThreshold { get; set; } = GrayAnomalyEnhancer.AutoBrightnessFlatRangeMin;
         /// <summary>暗区 ROI 判定：ROI 工作灰度主体亮度（P75）低于该值视为没有有效灰度带（如纯黑 ROI），不输出候选；0 表示关闭。</summary>
-        public double DarkRoiBrightnessThreshold { get; set; } = 15.0;
+        public double DarkRoiBrightnessThreshold { get; set; } = GrayAnomalyEnhancer.AutoBrightnessDarkRoiP75Min;
         /// <summary>弱斑滞回低阈值相对峰值阈值上限（0.1~0.95，默认 0.5），用于弱斑响应场高阈值种子/低阈值生长。</summary>
         public double WeakHysteresisLowRatio { get; set; } = 0.5;
         /// <summary>统一合并：同极性/跨路径掩码较小面积覆盖率阈值。</summary>
@@ -332,9 +334,24 @@ namespace Plugin.FastDefectCoat.Core.Detection
             bool hasPointer = pixelSource.HasNativePointer && !pixelSource.PixelIsFloat;
             if (!hasBytes && !hasFloats && !hasPointer) return result;
 
-            double brightness = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(
-                options == null ? GrayAnomalyEnhancer.DefaultRoiBrightnessGray : options.RoiBrightnessGray);
-            double b = brightness / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+            // 阈值缩放：优先使用显式 ThresholdScale（噪声σ基准），否则按灰度基准/73 回退
+            double b;
+            if (options != null && options.ThresholdScale > 0
+                && !double.IsNaN(options.ThresholdScale) && !double.IsInfinity(options.ThresholdScale))
+            {
+                b = options.ThresholdScale;
+            }
+            else
+            {
+                // options 为空或为自动哨兵时优先复用曲面解析出的实际灰度基准，保证精修与曲面同口径
+                double requestedBrightness = options == null
+                    ? GrayAnomalyEnhancer.AutoRoiBrightnessGray : options.RoiBrightnessGray;
+                if (GrayAnomalyEnhancer.IsAutoRoiBrightnessGray(requestedBrightness))
+                    requestedBrightness = data.RoiBrightnessGray > 0
+                        ? data.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+                double brightness = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(requestedBrightness);
+                b = brightness / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+            }
             double weakPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
                 options == null ? GrayHillDetectionParams.DefaultWeakSpotPeakThreshold : options.WeakSpotPeakThreshold,
                 GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);

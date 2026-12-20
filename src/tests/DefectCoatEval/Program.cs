@@ -38,6 +38,12 @@ namespace DefectCoatEval
             public double Gain = 1.0;
             public double Offset = 0.0;
             public double Brightness = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+            /// <summary>离线对比候选：按 ROI 噪声 σ（Immerkaer 3×3 拉普拉斯采样估计）缩放阈值。</summary>
+            public bool UseNoiseBrightness = false;
+            /// <summary>噪声基准 σ_ref：scale=σ/σ_ref；0.26 为标定测试集 OK 图噪声σ中位数（离线默认值）。</summary>
+            public double NoiseRef = 0.26;
+            /// <summary>噪声缩放相对 1.0 的标定回差半宽；|scale-1|不超过该值时保持 73。</summary>
+            public double NoiseBand = 0.10;
             public double WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
             public int PreviewWidth = 2048;
             public bool DumpHeight = false;
@@ -161,7 +167,16 @@ namespace DefectCoatEval
         private static int Main(string[] args)
         {
             CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
-            EvalOptions opt = ParseArgs(args);
+            EvalOptions opt;
+            try
+            {
+                opt = ParseArgs(args);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("参数错误：" + ex.Message);
+                return 1;
+            }
             if (string.IsNullOrEmpty(opt.OutDir))
                 opt.OutDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "output");
             Directory.CreateDirectory(opt.OutDir);
@@ -211,7 +226,8 @@ namespace DefectCoatEval
                 int hillScoreFailures = RunHillScoreSelfCheck();
                 int consolidationFailures = RunDefectConsolidationSelfCheck();
                 int weakExtremumFailures = RunWeakExtremumSelfCheck();
-                return (adaptiveFailures | mergeFailures | weakSpotFailures | hillScoreFailures | consolidationFailures | weakExtremumFailures) == 0 ? 0 : 1;
+                int autoBrightnessFailures = RunAutoBrightnessSelfCheck();
+                return (adaptiveFailures | mergeFailures | weakSpotFailures | hillScoreFailures | consolidationFailures | weakExtremumFailures | autoBrightnessFailures) == 0 ? 0 : 1;
             }
             if (opt.WeakExtremumCheck)
             {
@@ -249,7 +265,7 @@ namespace DefectCoatEval
                 + " 高度图=" + opt.DumpHeight
                 + " Gain=" + opt.Gain.ToString("F3", CultureInfo.InvariantCulture)
                 + " Offset=" + opt.Offset.ToString("F1", CultureInfo.InvariantCulture)
-                + " 灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture)
+                + " 灰度均值=" + FormatBrightnessOption(opt)
                 + " 弱斑峰值阈值=" + opt.WeakSpotPeakThreshold.ToString("F2", CultureInfo.InvariantCulture));
 
             Stopwatch total = Stopwatch.StartNew();
@@ -408,8 +424,10 @@ namespace DefectCoatEval
             for (int i = 0; i < 3; i++)
             {
                 GrayFeatureResult fr0 = GrayAnomalyEnhancer.Analyze(source, null, CancellationToken.None,
-                    GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
-                GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false);
+                    GrayFeatureEnhancer.DefaultContrast, opt.Brightness, false, true,
+                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
+                GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
+                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
                 GrayHillDefectResult h0 = GrayHillDefectAnalyzer.Detect(d0, hillOpt, CancellationToken.None);
                 GC.KeepAlive(fr0); GC.KeepAlive(d0); GC.KeepAlive(h0);
             }
@@ -419,7 +437,8 @@ namespace DefectCoatEval
             {
                 Stopwatch total = Stopwatch.StartNew();
                 Stopwatch sw = Stopwatch.StartNew();
-                GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false);
+                GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
+                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
                 sw.Stop(); double bMs = sw.Elapsed.TotalMilliseconds;
                 sw.Restart();
                 GrayHillDefectResult res = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
@@ -435,6 +454,14 @@ namespace DefectCoatEval
                 Path.GetFileName(file), count, buildSum / count, detectSum / count,
                 totalSum / count, totalMin));
             // 另测纯 Build（其中 Analyze 被调用两次：一次直接、一次在 Build 内，仅供参考）
+        }
+
+        private static string FormatBrightnessOption(EvalOptions opt)
+        {
+            if (opt.UseNoiseBrightness)
+                return string.Format(CultureInfo.InvariantCulture, "噪声σ(ref={0:F3},band={1:F2})", opt.NoiseRef, opt.NoiseBand);
+            return GrayAnomalyEnhancer.IsAutoRoiBrightnessGray(opt.Brightness)
+                ? "自动" : opt.Brightness.ToString("F1", CultureInfo.InvariantCulture);
         }
 
         private static EvalOptions ParseArgs(string[] args)
@@ -467,7 +494,55 @@ namespace DefectCoatEval
                         if (i + 1 < args.Length) opt.Offset = double.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
                     case "--brightness":
-                        if (i + 1 < args.Length) opt.Brightness = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        if (i + 1 >= args.Length)
+                            throw new ArgumentException("--brightness 缺少参数值（19~255 或 auto）");
+                        {
+                            string bv = args[++i];
+                            if (string.Equals(bv, "auto", StringComparison.OrdinalIgnoreCase))
+                            {
+                                opt.UseNoiseBrightness = false;
+                                opt.Brightness = GrayAnomalyEnhancer.AutoRoiBrightnessGray;
+                            }
+                            else if (string.Equals(bv, "noise", StringComparison.OrdinalIgnoreCase))
+                            {
+                                opt.UseNoiseBrightness = true;
+                                opt.Brightness = GrayAnomalyEnhancer.AutoRoiBrightnessGray;
+                            }
+                            else
+                            {
+                                opt.UseNoiseBrightness = false;
+                                double parsedBrightness;
+                                if (!double.TryParse(bv, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedBrightness)
+                                    || double.IsNaN(parsedBrightness) || double.IsInfinity(parsedBrightness)
+                                    || parsedBrightness < GrayAnomalyEnhancer.MinRoiBrightnessGray
+                                    || parsedBrightness > GrayAnomalyEnhancer.MaxRoiBrightnessGray)
+                                    throw new ArgumentException("--brightness 需为 19~255、auto 或 noise");
+                                opt.Brightness = parsedBrightness;
+                            }
+                        }
+                        break;
+                    case "--noise-ref":
+                        if (i + 1 >= args.Length)
+                            throw new ArgumentException("--noise-ref 缺少参数值");
+                        {
+                            double parsedRef;
+                            if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out parsedRef)
+                                || double.IsNaN(parsedRef) || double.IsInfinity(parsedRef) || parsedRef <= 0)
+                                throw new ArgumentException("--noise-ref 需为正有限数");
+                            opt.NoiseRef = parsedRef;
+                        }
+                        break;
+                    case "--noise-band":
+                        if (i + 1 >= args.Length)
+                            throw new ArgumentException("--noise-band 缺少参数值");
+                        {
+                            double parsedBand;
+                            if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out parsedBand)
+                                || double.IsNaN(parsedBand) || double.IsInfinity(parsedBand)
+                                || parsedBand < 0 || parsedBand > 1)
+                                throw new ArgumentException("--noise-band 需为 0~1");
+                            opt.NoiseBand = parsedBand;
+                        }
                         break;
                     case "--weakpeak":
                         if (i + 1 < args.Length) opt.WeakSpotPeakThreshold = double.Parse(args[++i], CultureInfo.InvariantCulture);
@@ -663,7 +738,7 @@ namespace DefectCoatEval
             Console.WriteLine("对比参数: Tstd=" + opt.TStd.ToString("F3", CultureInfo.InvariantCulture)
                 + " MinArea=" + opt.MinAreaPx2
                 + " MaxGrid=" + opt.MaxGrid
-                + " 灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture));
+                + " 灰度均值=" + FormatBrightnessOption(opt));
             Stopwatch total = Stopwatch.StartNew();
             List<CompareRecord> records = new List<CompareRecord>();
             List<CompareInput> inputs = CollectCompareInputs(opt);
@@ -1057,7 +1132,7 @@ namespace DefectCoatEval
                 + "，MinArea=" + opt.MinAreaPx2);
             sb.AppendLine("- 亮度变体: Gain=" + opt.Gain.ToString("F3", CultureInfo.InvariantCulture)
                 + "，Offset=" + opt.Offset.ToString("F1", CultureInfo.InvariantCulture)
-                + "，灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture)
+                + "，灰度均值=" + FormatBrightnessOption(opt)
                 + "，最大限幅占比=" + (maxClipRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%");
             sb.AppendLine("- 算法: `baseline`=插件当前自适应滞回实现（GrayHillDefectAnalyzer）；`auto_hyst`=离线原型自动背景噪声底滞回参考；`max_tree`=max-tree 0D 持续性（峰-鞍持续量自动归并 + 背景噪声底记号分水岭，无 Tmin/R）");
             sb.AppendLine("- 自动参数口径: 背景噪声底 = 有效非种子格 |h| 中值 + 3×1.4826×MAD（上限 0.85×Tstd）；max-tree 归并阈值 τ = 背景噪声底");
@@ -1680,6 +1755,281 @@ namespace DefectCoatEval
             return Math.Abs(low) <= 1e-12;
         }
 
+        private static GrayRoiSource MakeAutoBrightnessSource(int w, int h, Func<int, int, byte> valueAt)
+        {
+            byte[] data = new byte[w * h];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    data[y * w + x] = valueAt(x, y);
+            return new GrayRoiSource { Width = w, Height = h, GrayBytes = data };
+        }
+
+        /// <summary>自动灰度基准自检：回退门控、中位数取值、暗/亮自适应、屏蔽/NaN 跳过与指针模式。</summary>
+        private static int RunAutoBrightnessSelfCheck()
+        {
+            double auto = GrayAnomalyEnhancer.AutoRoiBrightnessGray;
+            int failures = 0;
+            CheckAdaptiveCase("auto-brightness-uniform-black", () =>
+                Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => 0), null, auto)
+                    - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9, ref failures);
+            CheckAdaptiveCase("auto-brightness-uniform-white", () =>
+                Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => 255), null, auto)
+                    - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9, ref failures);
+            CheckAdaptiveCase("auto-brightness-dark-p75-fallback", () =>
+                Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 5 : 10)), null, auto)
+                    - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9, ref failures);
+            CheckAdaptiveCase("auto-brightness-median-no-band", () =>
+                Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 70 : 78)), null, auto)
+                    - 74) < 1e-9, ref failures);
+            CheckAdaptiveCase("auto-brightness-dark-adapts", () =>
+            {
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(45 + (x % 10))), null, auto);
+                return v >= 45 && v <= 55 && Math.Abs(v - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) > 1;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-bright-adapts", () =>
+            {
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(180 + (x % 20))), null, auto);
+                return v >= 180 && v <= 200;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-mask-excluded", () =>
+            {
+                List<RoiRect> masks = new List<RoiRect> { new RoiRect(0, 50, 99, 99) };
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 45 + (x % 20) : 180 + (x % 20))),
+                    masks, auto);
+                return v < 65;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-all-masked-fallback", () =>
+            {
+                List<RoiRect> masks = new List<RoiRect> { new RoiRect(0, 0, 99, 99) };
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x % 50)), masks, auto);
+                return Math.Abs(v - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-float-nan-skipped", () =>
+            {
+                float[] data = new float[100 * 100];
+                for (int y = 0; y < 100; y++)
+                    for (int x = 0; x < 100; x++)
+                        data[y * 100 + x] = x >= 50 ? float.NaN : (float)(45 + (x % 20));
+                GrayRoiSource source = new GrayRoiSource { Width = 100, Height = 100, Gray = data };
+                return GrayAnomalyEnhancer.ResolveRoiBrightnessGray(source, null, auto) < 65;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-pointer-mode", () =>
+            {
+                byte[] data = new byte[100 * 100];
+                for (int y = 0; y < 100; y++)
+                    for (int x = 0; x < 100; x++)
+                        data[y * 100 + x] = (byte)(180 + (x % 20));
+                GCHandle handle = GCHandle.Alloc(data, GCHandleType.Pinned);
+                try
+                {
+                    GrayRoiSource source = new GrayRoiSource
+                    {
+                        Width = 100, Height = 100, Stride = 100,
+                        PixelPointer = handle.AddrOfPinnedObject(), PixelIsFloat = false
+                    };
+                    double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(source, null, auto);
+                    return v >= 180 && v <= 200;
+                }
+                finally
+                {
+                    if (handle.IsAllocated) handle.Free();
+                }
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-manual-preserved", () =>
+                Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(180 + (x % 20))), null, 73) - 73) < 1e-9,
+                ref failures);
+            CheckAdaptiveCase("auto-brightness-median-65", () =>
+            {
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 60 : 70)), null, auto);
+                return Math.Abs(v - 65) < 1e-9;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-median-66", () =>
+                Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 60 : 72)), null, auto)
+                    - 66) < 1e-9, ref failures);
+            CheckAdaptiveCase("auto-brightness-median-80", () =>
+                Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 75 : 85)), null, auto)
+                    - 80) < 1e-9, ref failures);
+            CheckAdaptiveCase("auto-brightness-median-81", () =>
+            {
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 76 : 86)), null, auto);
+                return Math.Abs(v - 81) < 1e-9;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-p75-eq-15-passes", () =>
+            {
+                // p75==15 通过暗区门控，估计中位数 15 再被下限钳制到 19（不应回退 73）
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 25 ? 5 : 15)), null, auto);
+                return Math.Abs(v - GrayAnomalyEnhancer.MinRoiBrightnessGray) < 1e-9;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-range-eq-6-passes", () =>
+            {
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 62 : 68)), null, auto);
+                return Math.Abs(v - 65) < 1e-9;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-range-lt-6-fallback", () =>
+                Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 62 : 67)), null, auto)
+                    - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9, ref failures);
+            CheckAdaptiveCase("auto-brightness-tiny-roi", () =>
+            {
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(4, 4, (x, y) => (byte)(45 + x * 5)), null, auto);
+                return v >= 45 && v <= 60;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-pointer-stride", () =>
+            {
+                const int roiW = 60, roiH = 10, stride = 80;
+                byte[] data = new byte[stride * roiH];
+                for (int y = 0; y < roiH; y++)
+                    for (int x = 0; x < roiW; x++)
+                        data[y * stride + x] = (byte)(180 + (x % 20));
+                GCHandle handle = GCHandle.Alloc(data, GCHandleType.Pinned);
+                try
+                {
+                    GrayRoiSource source = new GrayRoiSource
+                    {
+                        Width = roiW, Height = roiH, Stride = stride,
+                        PixelPointer = handle.AddrOfPinnedObject(), PixelIsFloat = false
+                    };
+                    double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(source, null, auto);
+                    return v >= 180 && v <= 200;
+                }
+                finally
+                {
+                    if (handle.IsAllocated) handle.Free();
+                }
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-float-extreme-clamped", () =>
+            {
+                float[] data = new float[100 * 100];
+                for (int y = 0; y < 100; y++)
+                    for (int x = 0; x < 100; x++)
+                        data[y * 100 + x] = x < 50 ? 190f : 1e30f;
+                GrayRoiSource source = new GrayRoiSource { Width = 100, Height = 100, Gray = data };
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(source, null, auto);
+                return v >= 190 && v <= 255;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-nonfinite-and-negative-manual", () =>
+            {
+                GrayRoiSource bright = MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(180 + (x % 20)));
+                return Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(bright, null, -5)
+                           - GrayAnomalyEnhancer.MinRoiBrightnessGray) < 1e-9
+                    && Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(bright, null, double.NegativeInfinity)
+                           - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9
+                    && Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(bright, null, double.NaN)
+                           - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9
+                    && Math.Abs(GrayAnomalyEnhancer.ResolveRoiBrightnessGray(bright, null, double.PositiveInfinity)
+                           - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9;
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-reason-and-surface-propagation", () =>
+            {
+                string reason;
+                double v = GrayAnomalyEnhancer.ResolveRoiBrightnessGray(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(x < 50 ? 70 : 78)), null, auto, out reason);
+                if (Math.Abs(v - 74) > 1e-9 || reason != "ROI中位数") return false;
+                GraySurfaceData surface = GraySurfaceNormalizer.Build(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(180 + (x % 20))), null, 128,
+                    default(System.Threading.CancellationToken), GrayFeatureEnhancer.DefaultContrast, auto, false, false);
+                return surface != null && !surface.IsEmpty
+                    && surface.RoiBrightnessGray >= 180 && surface.RoiBrightnessGray <= 200
+                    && !string.IsNullOrEmpty(surface.RoiBrightnessGrayReason);
+            }, ref failures);
+            CheckAdaptiveCase("auto-brightness-refiner-thresholds-shared", () =>
+            {
+                GrayDefectRefineOptions options = new GrayDefectRefineOptions();
+                return Math.Abs(options.DarkRoiBrightnessThreshold
+                           - GrayAnomalyEnhancer.AutoBrightnessDarkRoiP75Min) < 1e-9
+                    && Math.Abs(options.FlatRoiDynamicRangeThreshold
+                           - GrayAnomalyEnhancer.AutoBrightnessFlatRangeMin) < 1e-9;
+            }, ref failures);
+            CheckAdaptiveCase("noise-brightness-uniform-black-fallback", () =>
+            {
+                double sigma, scale;
+                string reason;
+                double v = GrayAnomalyEnhancer.ResolveNoiseThresholdBrightness(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => 0), null,
+                    GrayAnomalyEnhancer.DefaultRoiNoiseSigma, GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
+                    out sigma, out scale, out reason);
+                return Math.Abs(v - GrayAnomalyEnhancer.DefaultRoiBrightnessGray) < 1e-9
+                    && Math.Abs(scale - 1.0) < 1e-9 && reason == "暗区/平坦回退73";
+            }, ref failures);
+            CheckAdaptiveCase("noise-brightness-pattern-adapts", () =>
+            {
+                double sigma, scale;
+                string reason;
+                double v = GrayAnomalyEnhancer.ResolveNoiseThresholdBrightness(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(((x + y) & 1) == 0 ? 180 : 190)), null,
+                    GrayAnomalyEnhancer.DefaultRoiNoiseSigma, GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
+                    out sigma, out scale, out reason);
+                return v > 200 && sigma > 1 && scale > 3 && reason == "噪声σ缩放";
+            }, ref failures);
+            CheckAdaptiveCase("noise-brightness-pointer-parity", () =>
+            {
+                const int w = 100, h = 100, stride = 120;
+                byte[] bytes = new byte[w * h];
+                byte[] padded = new byte[stride * h];
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        byte v = (byte)(((x + y) & 1) == 0 ? 180 : 190);
+                        bytes[y * w + x] = v;
+                        padded[y * stride + x] = v;
+                    }
+                GCHandle handle = GCHandle.Alloc(padded, GCHandleType.Pinned);
+                try
+                {
+                    double sigmaBytes, scaleBytes, sigmaPtr, scalePtr;
+                    string reasonBytes, reasonPtr;
+                    GrayAnomalyEnhancer.ResolveNoiseThresholdBrightness(
+                        new GrayRoiSource { Width = w, Height = h, GrayBytes = bytes }, null,
+                        GrayAnomalyEnhancer.DefaultRoiNoiseSigma, GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
+                        out sigmaBytes, out scaleBytes, out reasonBytes);
+                    GrayAnomalyEnhancer.ResolveNoiseThresholdBrightness(
+                        new GrayRoiSource
+                        {
+                            Width = w, Height = h, Stride = stride,
+                            PixelPointer = handle.AddrOfPinnedObject(), PixelIsFloat = false
+                        }, null,
+                        GrayAnomalyEnhancer.DefaultRoiNoiseSigma, GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
+                        out sigmaPtr, out scalePtr, out reasonPtr);
+                    return Math.Abs(sigmaBytes - sigmaPtr) < 1e-9
+                        && Math.Abs(scaleBytes - scalePtr) < 1e-9
+                        && reasonBytes == reasonPtr && reasonBytes == "噪声σ缩放";
+                }
+                finally
+                {
+                    if (handle.IsAllocated) handle.Free();
+                }
+            }, ref failures);
+            CheckAdaptiveCase("noise-brightness-build-propagation", () =>
+            {
+                GraySurfaceData surface = GraySurfaceNormalizer.Build(
+                    MakeAutoBrightnessSource(100, 100, (x, y) => (byte)(((x + y) & 1) == 0 ? 180 : 190)),
+                    null, 128, default(System.Threading.CancellationToken), GrayFeatureEnhancer.DefaultContrast,
+                    GrayAnomalyEnhancer.AutoRoiBrightnessGray, false, false,
+                    true, GrayAnomalyEnhancer.DefaultRoiNoiseSigma, GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio);
+                return surface != null && !surface.IsEmpty
+                    && surface.RoiBrightnessGray >= 180 && surface.RoiBrightnessGray <= 190
+                    && surface.ThresholdScale > 3 && surface.RoiNoiseSigma > 1
+                    && surface.ThresholdScaleReason == "噪声σ缩放";
+            }, ref failures);
+            return failures;
+        }
+
         private static void CheckAdaptiveCase(string name, Func<bool> test, ref int failures)
         {
             bool ok;
@@ -1754,8 +2104,10 @@ namespace DefectCoatEval
                 Height = h,
                 GrayBytes = crop
             };
+            // noise 模式走生产插件的噪声σ阈值缩放路径（useNoiseThresholdScale=true）
             GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid,
-                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false);
+                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
+                opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
             WeakExtremumValidator.DiagnosticContext = group + "/" + name;
             GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
             {
@@ -1764,7 +2116,15 @@ namespace DefectCoatEval
             };
             GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
             List<RegionInfo> regions = BuildRegions(data, hill);
-            regions = OfflineRefineRegions(data, hill, source, opt);
+            double resolvedBrightness = data != null && data.RoiBrightnessGray > 0
+                ? data.RoiBrightnessGray
+                : (opt.Brightness > 0
+                    ? GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(opt.Brightness)
+                    : GrayAnomalyEnhancer.DefaultRoiBrightnessGray);
+            double thresholdScale = data != null && data.ThresholdScale > 0
+                ? data.ThresholdScale
+                : resolvedBrightness / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+            regions = OfflineRefineRegions(data, hill, source, opt, resolvedBrightness, thresholdScale);
             double maxAbs = MaxAbsDetectHeight(data);
             sw.Stop();
 
@@ -1841,6 +2201,15 @@ namespace DefectCoatEval
                 + " regions=" + regions.Count + " gt=" + gtHitCount + "/" + gtTotal
                 + " maxH=" + maxAbs.ToString("F3", CultureInfo.InvariantCulture) + " " + sw.ElapsedMilliseconds + "ms"
                 + (clipRate > 0 ? " clip=" + (clipRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%" : "")
+                + (opt.UseNoiseBrightness
+                    ? string.Format(CultureInfo.InvariantCulture,
+                        " medianGray={0:F1} noise={1:F3} scale={2:F3} thresholdB={3:F1} ({4})",
+                        resolvedBrightness,
+                        data != null ? data.RoiNoiseSigma : 0,
+                        thresholdScale,
+                        thresholdScale * GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
+                        data != null ? data.ThresholdScaleReason ?? "" : "")
+                    : "")
                 + (note.Length > 0 ? " " + note : ""));
         }
 
@@ -2533,7 +2902,7 @@ namespace DefectCoatEval
                 + "，MaxGrid=" + opt.MaxGrid);
             sb.AppendLine("- 亮度变体: Gain=" + opt.Gain.ToString("F3", CultureInfo.InvariantCulture)
                 + "，Offset=" + opt.Offset.ToString("F1", CultureInfo.InvariantCulture)
-                + "，灰度均值=" + opt.Brightness.ToString("F1", CultureInfo.InvariantCulture)
+                + "，灰度均值=" + FormatBrightnessOption(opt)
                 + "，最大限幅占比=" + (maxClipRate * 100).ToString("F2", CultureInfo.InvariantCulture) + "%");
             sb.AppendLine("- 分类口径: OK 图检出候选→待检；缺陷图检出→NG；无检出→OK；良率 = OK / (OK + NG)，待检不纳入");
             sb.AppendLine("- GT 命中容差: 预测区域框与标注框外扩 " + MatchTolerancePx + " 像素相交");

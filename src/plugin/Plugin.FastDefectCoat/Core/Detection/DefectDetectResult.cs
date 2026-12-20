@@ -1,5 +1,6 @@
 ﻿using DefectRuleClassifier.Core.Models;
 using HalconDotNet;
+using Plugin.FastDefectCoat.Core.Visualization;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 
@@ -68,6 +69,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         /// <summary>参考灰度，供结果窗口和后续特征调试使用。</summary>
         public int ReferenceGray { get; set; }
+
+        /// <summary>本次检测实际采用的 ROI 灰度基准（按 ROI 自动估计或手动传入，19~255）。</summary>
+        public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
 
         /// <summary>
         /// 未分类前的候选缺陷列表。

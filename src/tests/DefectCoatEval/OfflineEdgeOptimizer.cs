@@ -14,18 +14,26 @@ namespace DefectCoatEval
     internal static partial class Program
     {
         private static List<RegionInfo> OfflineRefineRegions(GraySurfaceData data, GrayHillDefectResult hill,
-            GrayRoiSource source, EvalOptions opt)
+            GrayRoiSource source, EvalOptions opt, double resolvedBrightness = 0, double thresholdScale = 0)
         {
             List<RegionInfo> list = new List<RegionInfo>();
             double weakPeak = opt == null
                 ? GrayHillDetectionParams.DefaultWeakSpotPeakThreshold
                 : GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
                     opt.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
+            double roiBrightnessGray = resolvedBrightness > 0
+                ? GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(resolvedBrightness)
+                : (opt == null
+                    ? GrayAnomalyEnhancer.DefaultRoiBrightnessGray
+                    : (GrayAnomalyEnhancer.IsAutoRoiBrightnessGray(opt.Brightness)
+                       && data != null && data.RoiBrightnessGray > 0
+                        ? data.RoiBrightnessGray : opt.Brightness));
             GrayDefectRefineOptions options = new GrayDefectRefineOptions
             {
                 WeakSpotPeakThreshold = weakPeak,
                 HillStandardThreshold = opt == null ? GrayHillDetectionParams.ObviousnessReferenceThreshold : opt.TStd,
-                RoiBrightnessGray = opt == null ? GrayAnomalyEnhancer.DefaultRoiBrightnessGray : opt.Brightness,
+                RoiBrightnessGray = roiBrightnessGray,
+                ThresholdScale = thresholdScale,
                 EnableWeakExtremumValidation = opt == null || opt.WeakExtremumEnabled
             };
             List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, hill, source, options);
@@ -1577,8 +1585,6 @@ namespace DefectCoatEval
             double[] extra = { 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.98, 1.0 };
             thresholdList.AddRange(extra);
             double[] thresholds = thresholdList.ToArray();
-            double brightnessScale = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(opt.Brightness)
-                / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
             foreach (string file in files)
             {
                 int w, h;
@@ -1609,6 +1615,10 @@ namespace DefectCoatEval
                     CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false);
                 GrayHillDefectOptions hillOpt = GrayHillDetectionParams.BuildOptions(opt.TStd);
                 GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
+                // 每图实际灰度基准（支持 --brightness auto 哨兵），与 Refine 内部解析口径一致
+                double brightnessScale = (data != null && data.RoiBrightnessGray > 0
+                    ? data.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray)
+                    / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
                 List<GtBox> gtBoxes = new List<GtBox>();
                 string groupDir = Directory.GetParent(Path.GetDirectoryName(file)).FullName;
                 foreach (string sub in Directory.GetDirectories(groupDir))
