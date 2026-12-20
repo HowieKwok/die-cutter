@@ -98,6 +98,7 @@
     <Compile Include="Core\Detection\GrayHillDefectDetector.cs" />
     <Compile Include="Core\Detection\HysteresisRegionExtractor.cs" />
     <Compile Include="Core\Detection\DefectInstanceConsolidator.cs" />
+    <Compile Include="Core\Detection\EdgeEvidenceExtractor.cs" />
     <Compile Include="Core\Detection\GrayHillDetectionParams.cs" />
     <Compile Include="Core\Detection\GrayHillInputPlanner.cs" />
     <Compile Include="Core\Detection\IDefectDetector.cs" />

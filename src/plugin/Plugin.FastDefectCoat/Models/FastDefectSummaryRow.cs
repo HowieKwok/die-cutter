@@ -87,7 +87,7 @@ namespace Plugin.FastDefectCoat.Models
                 case 0: return "山丘";
                 case 1: return "弱斑";
                 case 2: return "竖向条带";
-                case 3: return "溢出黑区";
+                case 3: return "边缘暗带";
                 default: return value.ToString("F0");
             }
         }

@@ -56,6 +56,9 @@
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\DefectInstanceConsolidator.cs">
       <Link>Algo\DefectInstanceConsolidator.cs</Link>
     </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\EdgeEvidenceExtractor.cs">
+      <Link>Algo\EdgeEvidenceExtractor.cs</Link>
+    </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayHillDetectionParams.cs">
       <Link>Algo\GrayHillDetectionParams.cs</Link>
     </Compile>

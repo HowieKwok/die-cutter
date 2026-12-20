@@ -1,5 +1,6 @@
 using Plugin.FastDefectCoat.Core.Visualization;
 using System;
+using System.Globalization;
 
 namespace Plugin.FastDefectCoat.Core.Detection
 {
@@ -36,6 +37,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         /// <summary>候选分数上限：分数单调趋近但永不等于 1。</summary>
         public const double MaxCandidateScore = 0.999;
+
+        /// <summary>候选分数统一显示格式（三位小数，避免 0.999 四舍五入显示为 1.00）。</summary>
+        public const string CandidateScoreFormat = "F3";
+
+        /// <summary>按统一精度格式化候选分数；非有限值显示“-”。</summary>
+        public static string FormatCandidateScore(double score)
+        {
+            if (double.IsNaN(score) || double.IsInfinity(score)) return "-";
+            return score.ToString(CandidateScoreFormat, CultureInfo.InvariantCulture);
+        }
 
         /// <summary>山丘原始 r 曲线尺度（平方指数曲线离线标定：raw 26.84→0.655，R95≈54.3，R99≈68.7）。</summary>
         public const double HillScoreAsymptoticScale = 30.0;

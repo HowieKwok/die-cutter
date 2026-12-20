@@ -1,4 +1,5 @@
 using Plugin.FastDefectCoat.Models;
+using Plugin.FastDefectCoat.Core.Detection;
 using DefectRuleClassifier.Core.Models;
 using HalconDotNet;
 using System;
@@ -237,8 +238,8 @@ namespace Plugin.FastDefectCoat.Services
                     && item.Polarity.IndexOf("亮", StringComparison.Ordinal) >= 0;
                 labels.Add(new CandidateScoreLabel
                 {
-                    Text = string.Format(CultureInfo.InvariantCulture, "{0} {1:F2}",
-                        light ? "亮" : "暗", item.Score),
+                    Text = string.Format(CultureInfo.InvariantCulture, "{0} {1}",
+                        light ? "亮" : "暗", GrayHillDetectionParams.FormatCandidateScore(item.Score)),
                     ColorName = light ? "red" : "cyan",
                     Row1 = row1,
                     Col1 = col1,

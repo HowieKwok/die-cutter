@@ -108,6 +108,37 @@ namespace DefectCoatEval
                 return result.Count == 2;
             }, ref failures);
 
+            CheckAdaptiveCase("score-display-format", () =>
+            {
+                double maxScore = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(1e9);
+                return maxScore <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
+                    && GrayHillDetectionParams.FormatCandidateScore(maxScore) == "0.999"
+                    && GrayHillDetectionParams.FormatCandidateScore(GrayHillDetectionParams.MaxCandidateScore) == "0.999"
+                    && GrayHillDetectionParams.FormatCandidateScore(double.NaN) == "-";
+            }, ref failures);
+
+            CheckAdaptiveCase("edge-dark-band-proposal-score", () =>
+            {
+                int w = 40, h = 20;
+                float[] work = MakeUniformWork(w, h, 100f);
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < 5; x++) work[y * w + x] = 10f;
+                bool[] valid = MakeAllValid(w * h);
+                float[] col = new float[w];
+                for (int i = 0; i < w; i++) col[i] = 100f;
+                EdgeEvidenceResult edge = EdgeEvidenceExtractor.Collect(work, valid, w, h, col, w, h,
+                    0, 0, 1.0, new GrayDefectRefineOptions(), true, 100f);
+                if (edge.DarkBands.Count == 0) return false;
+                for (int i = 0; i < edge.DarkBands.Count; i++)
+                {
+                    GrayRefinedDefectRegion region = edge.DarkBands[i].Region;
+                    if (region == null || region.Source != GrayRefinedRegionSource.EdgeDarkBand) return false;
+                    if (region.Score > GrayHillDetectionParams.MaxCandidateScore + 1e-12) return false;
+                    if (GrayHillDetectionParams.FormatCandidateScore(region.Score) == "1.000") return false;
+                }
+                return true;
+            }, ref failures);
+
             return failures;
         }
 

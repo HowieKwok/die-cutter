@@ -282,7 +282,7 @@ namespace DefectCoatEval
                 case GrayRefinedRegionSource.Hill: return "H";
                 case GrayRefinedRegionSource.WeakBlob: return "W";
                 case GrayRefinedRegionSource.VerticalSliver: return "S";
-                case GrayRefinedRegionSource.OverflowDark: return "O";
+                case GrayRefinedRegionSource.EdgeDarkBand: return "O";
                 default: return "?";
             }
         }

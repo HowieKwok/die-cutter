@@ -298,7 +298,7 @@ namespace Plugin.FastDefectCoat.Models
             if (hasUnclassified) classNames.Add("未分类缺陷");
             string text = classNames.Count == 0 ? "未分类缺陷" : string.Join("、", classNames);
             if (!double.IsNaN(maxScore))
-                text += string.Format(CultureInfo.InvariantCulture, "（最高分{0:F3}）", maxScore);
+                text += string.Format(CultureInfo.InvariantCulture, "（最高分{0}）", GrayHillDetectionParams.FormatCandidateScore(maxScore));
             return text;
         }
 

@@ -315,7 +315,7 @@ namespace DefectCoatEval
             md.AppendLine("# 标准阈值统一候选离线评估");
             md.AppendLine();
             md.AppendLine("- 样本数: " + images.Count + "（OK 图 + 缺陷图），ROI 由评测自动识别，检测链路与插件一致；");
-            md.AppendLine("- 基线为当前默认参数（Tstd=0.50，弱斑峰值=0.15）；“仅山丘”配置关闭弱斑匹配滤波（弱斑峰值=1），竖向条带/溢出黑区补充保留；");
+            md.AppendLine("- 基线为当前默认参数（Tstd=0.50，弱斑峰值=0.15）；“仅山丘”配置关闭弱斑匹配滤波（弱斑峰值=1），竖向条带/边缘暗带补充保留；");
             md.AppendLine("- OK 误判 = OK 图检出候选（待检）；缺陷检出 = 有候选区域；GT 命中 = 区域框与标注框容差 " + MatchTolerancePx + "px 相交。");
             md.AppendLine();
             md.AppendLine("| 配置 | OK误判 | 缺陷检出 | GT命中框 | 命中任意GT | 命中全部GT | 其他缺陷 | 弱暗斑/弱亮斑 | 边缘缺陷 |");
@@ -1105,9 +1105,9 @@ namespace DefectCoatEval
             md.AppendLine();
             md.AppendLine("## 各来源分数范围（全测试集，过滤前）");
             md.AppendLine();
-            md.AppendLine("| S | 山丘 min~max/数 | 弱斑 min~max/数 | 竖向条带 min~max/数 | 溢出黑区 min~max/数 |");
+            md.AppendLine("| S | 山丘 min~max/数 | 弱斑 min~max/数 | 竖向条带 min~max/数 | 边缘暗带 min~max/数 |");
             md.AppendLine("|---|---|---|---|---|");
-            string[] srcNames = { "山丘", "弱斑", "竖向条带", "溢出黑区" };
+            string[] srcNames = { "山丘", "弱斑", "竖向条带", "边缘暗带" };
             foreach (double s in new[] { 0.15, 0.50, 1.00 })
             {
                 int ci = Array.IndexOf(sList, s);
@@ -1668,7 +1668,7 @@ namespace DefectCoatEval
                                 nWeak++; aWeak += area; if (hitGt) gtWeak++; break;
                             case GrayRefinedRegionSource.VerticalSliver:
                                 nSliver++; aSliver += area; if (hitGt) gtSliver++; break;
-                            case GrayRefinedRegionSource.OverflowDark:
+                            case GrayRefinedRegionSource.EdgeDarkBand:
                                 nOverflow++; aOverflow += area; if (hitGt) gtOverflow++; break;
                         }
                     }

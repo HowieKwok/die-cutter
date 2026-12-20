@@ -3,6 +3,7 @@ using Frame_Core;
 using Frame_Core.pluginParams;
 using FrameCommunity.公共类;
 using HalconDotNet;
+using Plugin.FastDefectCoat.Core.Detection;
 using Plugin.FastDefectCoat.Core.Rules;
 using Plugin.FastDefectCoat.Core.Visualization;
 using Plugin.FastDefectCoat.Models;
@@ -1208,7 +1209,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             foreach (NgDefectResult item in results)
             {
                 if (item == null || double.IsNaN(item.Score) || double.IsInfinity(item.Score)) continue;
-                scores.Add(item.Score.ToString("F3", System.Globalization.CultureInfo.InvariantCulture));
+                scores.Add(GrayHillDetectionParams.FormatCandidateScore(item.Score));
             }
             return scores.Count == 0 ? "-" : string.Join("，", scores);
         }
