@@ -321,6 +321,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
             List<GrayRefinedDefectRegion> hillRegions = new List<GrayRefinedDefectRegion>();
             CollectHillRegions(data, hill, heights, gridW, gridH, srcW, srcH, originRow, originCol,
                 work, workValid, workW, workH, colProfile, b, hillStandardThreshold, hillRegions);
+            GrayProfileOwnershipArbiter.SuppressOwnedByProfile(data, hillRegions,
+                workW, workH, srcW, srcH, originRow, originCol);
             foreach (GrayRefinedDefectRegion hr in hillRegions)
             {
                 if (hr == null) continue;
@@ -329,11 +331,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
             float p5 = 0f, p75 = 0f, p95 = 0f;
             bool hasStats;
-            if (data.HasRoiGrayStats)
+            GrayProfileEvidence profile = data.ProfileEvidence;
+            if (profile != null && profile.HasRoiGrayStats)
             {
-                p5 = data.RoiGrayP5;
-                p75 = data.RoiGrayP75;
-                p95 = data.RoiGrayP95;
+                p5 = profile.RoiGrayP5;
+                p75 = profile.RoiGrayP75;
+                p95 = profile.RoiGrayP95;
                 hasStats = true;
             }
             else
@@ -364,11 +367,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int workW, int workH, int srcW, int srcH, int originRow, int originCol, List<DefectProposal> proposals)
         {
             if (data == null || proposals == null) return;
-            if (data.ProfileSliverRuns != null)
+            if (data != null)
             {
-                for (int i = 0; i < data.ProfileSliverRuns.Count; i++)
+                GrayProfileEvidence evidence = data.ProfileEvidence;
+                if (evidence != null && evidence.SliverRuns != null)
                 {
-                    GrayProfileSliverRun run = data.ProfileSliverRuns[i];
+                    for (int i = 0; i < evidence.SliverRuns.Count; i++)
+                    {
+                        GrayProfileSliverRun run = evidence.SliverRuns[i];
                     WorkRangeToSource(run.StartCol, run.EndCol, workW, srcW, out int lc1, out int lc2);
                     GrayRefinedDefectRegion region = new GrayRefinedDefectRegion
                     {
@@ -388,13 +394,17 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     region.PeakCol = region.Col1 + (region.Col2 - region.Col1) / 2;
                     MaskRun[] runs = DefectInstanceConsolidator.BuildRectRuns(0, workH - 1, run.StartCol, run.EndCol);
                     proposals.Add(CreateProposal(region, 0, runs, proposals.Count));
+                    }
                 }
             }
-            if (data.ProfileBackgroundBandRuns != null)
+            if (data != null)
             {
-                for (int i = 0; i < data.ProfileBackgroundBandRuns.Count; i++)
+                GrayProfileEvidence evidence = data.ProfileEvidence;
+                if (evidence != null && evidence.BackgroundBandRuns != null)
                 {
-                    GrayProfileBandRun run = data.ProfileBackgroundBandRuns[i];
+                    for (int i = 0; i < evidence.BackgroundBandRuns.Count; i++)
+                    {
+                        GrayProfileBandRun run = evidence.BackgroundBandRuns[i];
                     int row1, row2, col1, col2, wx0, wx1, wy0, wy1, cells;
                     if (run.IsColumn)
                     {
@@ -442,6 +452,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     };
                     MaskRun[] runs = DefectInstanceConsolidator.BuildRectRuns(wy0, wy1, wx0, wx1);
                     proposals.Add(CreateProposal(region, 0, runs, proposals.Count));
+                    }
                 }
             }
         }

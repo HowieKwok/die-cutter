@@ -5,6 +5,9 @@
 ## 构建与运行
 
 ```bash
+# 原生核心 DLL（改动 Native/GrayAnomalyCore.cpp 后先执行；输出 Native/bin/x64/FastDefectCoatAlgo.dll）
+(cd src/plugin/Plugin.FastDefectCoat/Native && cmd.exe //c "call .\\build_native.bat")
+
 # 编译（VS 2026 MSBuild；参数用短横线，避免 Git Bash 路径转换）
 "/c/Program Files/Microsoft Visual Studio/18/Community/MSBuild/Current/Bin/MSBuild.exe" \
   "src/tests/DefectCoatEval/DefectCoatEval.csproj" -t:Build -p:Configuration=Release -v:m -nologo
@@ -33,20 +36,30 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 # --weak-extremum <0|1> 默认评测开关弱斑独立极值校验（默认 1；0=旧异极性邻接合并路径 A/B）
 # --weak-extremum-diag <文件> 输出被拒弱斑的原始极值 prominence/noise/threshold 诊断行
 # --sorting-check       人工分拣归档服务自检（误判/漏判目录、文件名保留、覆盖、同路径与错误提示）
+# --structure-check     方向无关结构层自检（多角度亮/暗弱线、弱斑、整行漂移抑制、极性隔离、剖面所有权、双后端一致性）
+# --roi col0,row0,col1,row1 评测时覆盖自动 ROI 列范围（当前仅支持全高，用于目标图 ROI 复现验证）
 ```
 
 ## 核心剖面异常通道（`--adaptive-check` 自检）
 
 - `GrayProfileChannelAnalyzer` 在核心特征层统一计算 ROI 贴边黑带（边缘暗带/溢出黑区）与列剖面竖向条带：一次统计 ROI P5/P75/P95，输出工作尺度剖面区段记录与强度；剖面区段不注入山丘高度场，经 `GrayDefectRefiner` 映射为统一候选并受 ROI 可用性/绝对幅值保护后由 `DefectInstanceConsolidator` 合并。原 `EdgeEvidenceExtractor` 独立扫描已删除。
 - 自检用例：`core-profile-dark-band-proposal-score`（右侧贴边黑带输出 `EdgeDarkBand` 暗缺陷且分数不显示 1.000）、`core-profile-edge-sliver-proposal`（左右贴边弱暗条带输出 `VerticalSliver`）、`core-profile-adjacent-bands-separate`（相邻双边暗带分别输出不合并为整 ROI 框）、`core-profile-narrow-edge-not-dark-band`（极窄纯黑暗边按竖向条带输出）、`core-profile-masked-band-excluded`（屏蔽 ROI 覆盖暗带时不输出边缘暗带）。
-- 全量回归（`--root D:/Code/项目代码/模切/测试`）：136 图指标保持 OK 误检 0/48、缺陷检出 88/88、GT 命中 220/232；候选集合与 `regions.csv`（含顺序）与改动前基线完全一致。
+- 全量回归（`--root D:/Code/项目代码/模切/测试`）：136 图指标保持 OK 误检 0/48、缺陷检出 88/88、GT 命中 220/232；候选集合与 `regions.csv`（含顺序）在剖面通道统一重构阶段与基线一致。
+
+## 方向无关结构层重构（`--structure-check`）
+
+- 核心特征层改为方向无关多尺度 Hessian 结构分析：`GrayIlluminationBaseline`（列中值剖面 + 两遍带权盒式基线）、`GrayLocalNoiseField`（局部稳健噪声与绝对下限）、`HessianStructureAnalyzer`（脊线/斑分层、显式亮暗极性、尺度噪声增益校正、沿线支持、左右边界长竖纹让位剖面通道）；原生 `fd_gray_analyze_v2` 与托管回退同公式，ABI 版本查询失败/旧 DLL 时回退托管。
+- 判定层 `GrayStructureRegionAnalyzer` 按极性、结构类型、切线连续（最大转角 45°）、真实残差灰度落差、支持长度与相对种子峰值下限生长，弱延伸段不能仅凭连通并入强种子；`GrayProfileOwnershipArbiter` 让二维提案在剖面认领区段让位，`GrayHillDefectAnalyzer` 对结构路径禁止异极性合并，混合实例交由统一合并器处理。
+- 新增自检：`structure-orientation-sweep`（0~165° 每 15° 亮/暗弱线）、`structure-weak-spot-both-polarity`、`structure-global-row-band-rejected`、`structure-weak-row-band-not-annexed`、`structure-polarity-isolation`、`structure-profile-ownership`、`structure-backend-parity`。
+- 全量回归（`--root D:/Code/项目代码/模切/测试`）：OK 误检 0/48、缺陷检出 88/88、GT 命中 220/232；目标图 `暗痕,边缘漏箔-13-14-58-133.jpg` 在 ROI `(727,0)-(2812,1109)` 下不再出现水平凸出分支（仅保留右缘竖向结构/剖面候选）。候选总数因任意角度结构检测较基线增加（保留但需逐图复核）。
+- 性能：`--bench 50` Build 平均约 9.5 ms/图，全量平均约 17~20 ms/图；较旧基线有约 2 倍回退，后续可在不削弱局部噪声/极性约束前提下继续优化网格聚合与多余尺度/缓冲。
 
 ## 弱斑独立同极性极值校验（`--weak-extremum-check`）
 
 - 判据：缺陷存在性与极性由原始列背景残差 `work - colProfile` 上的同极性独立极值决定；DoG 响应仅提供候选掩码、匹配尺度、峰值定位与分数。
 - 弱斑形状门限通过后按 `peakScale` 做有效像素归一化平滑，检查双向 prominence（长条沿 PCA 短轴、紧凑斑点检查 x/y），`prominence >= max(WeakExtremumMinProminence, WeakExtremumNoiseSigmaMultiple * noiseSigma)` 才保留；默认 1.0 灰度级与 2.0σ，兼顾 961 亮旁瓣抑制与弱斑 GT 保留。
 - 验证开启时不再执行弱斑阶段“异极性直接 8 邻接成对合并”；统一合并器对均带独立极值证据的 WeakBlob 仅合并同极性同原始极值坐标的重复提案，相邻独立亮/暗弱斑保持 2 个候选；Hill/边缘证据旧合并规则不变。
-- 回归口径：`暗痕-03-14-24-961.jpg` 由 3 候选（Hill 暗 + WeakBlob 亮 + WeakBlob 暗）收敛为 2 候选（Hill 暗不变 + WeakBlob 暗不变）；带标注测试集 GT 命中保持 220/232，OK 误检不变；数据集耗时增量约 +0.8 ms/图。
+- 回归口径（方向无关结构层重构前）：`暗痕-03-14-24-961.jpg` 由 3 候选收敛为 2 候选；带标注测试集 GT 命中保持 220/232，OK 误检不变。方向无关结构层重构后 GT 仍为 220/232、OK 误检 0/48、缺陷 88/88。
 - 被拒候选诊断：`--weak-extremum-diag <文件>` 输出 `REJECT context=... mask=... doGPeak=... sign=... scale=... prominence=... noiseSigma=... threshold=... rawPeak=...`。
 
 ## 山丘评分离线对比（`--hill-score-check`）

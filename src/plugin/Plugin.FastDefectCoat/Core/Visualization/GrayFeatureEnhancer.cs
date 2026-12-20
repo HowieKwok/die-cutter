@@ -135,15 +135,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public float[] WorkGray { get; set; }
         /// <summary>工作尺度列中值剖面。</summary>
         public float[] ColumnProfile { get; set; }
-        /// <summary>ROI 工作灰度分位与场景是否可用（与核心剖面通道同一次统计）。</summary>
-        public bool HasRoiGrayStats { get; set; }
-        public float RoiGrayP5 { get; set; }
-        public float RoiGrayP75 { get; set; }
-        public float RoiGrayP95 { get; set; }
-        /// <summary>核心剖面通道：竖向条带工作尺度列区段（无则 null）。</summary>
-        internal System.Collections.Generic.List<GrayProfileSliverRun> ProfileSliverRuns { get; set; }
-        /// <summary>核心剖面通道：ROI 贴边背景溢出暗带工作尺度区段（无则 null）。</summary>
-        internal System.Collections.Generic.List<GrayProfileBandRun> ProfileBackgroundBandRuns { get; set; }
+        /// <summary>统一信号契约：工作信号帧、方向无关结构帧与核心剖面证据；旧路径可为 null。</summary>
+        internal GraySignalResult Signals { get; set; }
         /// <summary>局部死区暗侧中位值（兼容摘要，像素计算不使用该标量）。</summary>
         public double DeadbandLow { get; set; }
         /// <summary>局部死区亮侧中位值。</summary>

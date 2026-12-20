@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="14.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -49,6 +49,13 @@
   </ItemGroup>
   <ItemGroup Condition=" '$(PluginName)' == 'FastDefectCoat' ">
     <Compile Include="$(PluginDir)\Core\Visualization\GrayProfileChannelAnalyzer.cs" Link="Plugin\GrayProfileChannelAnalyzer.cs" />
+    <Compile Include="$(PluginDir)\Core\Detection\GrayStructureRegionAnalyzer.cs" Link="Plugin\GrayStructureRegionAnalyzer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GraySignalContracts.cs" Link="Plugin\GraySignalContracts.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayStructureWorkspace.cs" Link="Plugin\GrayStructureWorkspace.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayIlluminationBaseline.cs" Link="Plugin\GrayIlluminationBaseline.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayLocalNoiseField.cs" Link="Plugin\GrayLocalNoiseField.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayStructureScoreAdapter.cs" Link="Plugin\GrayStructureScoreAdapter.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\HessianStructureAnalyzer.cs" Link="Plugin\HessianStructureAnalyzer.cs" />
     <Compile Include="$(PluginDir)\Core\Visualization\FastOrderStatistic.cs" Link="Plugin\FastOrderStatistic.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

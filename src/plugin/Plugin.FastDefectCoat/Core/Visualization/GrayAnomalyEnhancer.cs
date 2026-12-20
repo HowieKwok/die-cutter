@@ -8,13 +8,11 @@ using System.Threading.Tasks;
 namespace Plugin.FastDefectCoat.Core.Visualization
 {
     /// <summary>
-    /// 三维统计图特征计算（快速缺陷检测插件接入版）：
-    /// 1) 工作尺度均值图 + 列中值背景去除（消除照明梯度与左右条带边缘自然滚降）；
-    /// 2) 水平暗/亮带匹配通道（大水平尺度各向异性 DoG），覆盖弱暗痕；
-    /// 3) 多尺度通用 DoG 通道 + 局部裁剪 MAD 归一化，覆盖斑点/条痕/漏箔等；
-    /// 4) 列剖面垂直异常通道，覆盖贴左右边缘的竖向缺陷；
-    /// 三通道取最大 |z|，线性映射到 [-1,1] 判定高度（zRef=17.1 时 0.5 种子门限约对应 z=8.55）。
-    /// 灰度均值按与标定灰度 73 的比值缩放垂直通道固定灰度死区/斜率，暗图调小、亮图调大。
+    /// 三维统计图特征计算入口（快速缺陷检测插件接入版）：
+    /// 工作尺度降采样 + 列中值剖面后，交由方向无关的多尺度 Hessian 结构分析（脊线/斑分开、
+    /// 显式亮暗极性、局部噪声归一与沿线支持）生成判定高度与结构证据；
+    /// 核心剖面通道（ROI 分位、竖向条带、贴边背景溢出暗带）独立输出一维证据，不注入二维高度场。
+    /// 原生路径优先调用版本化入口 fd_gray_analyze_v2（ABI 版本校验），缺失时回退同契约托管实现。
     /// 所有通道只依赖 ROI 原始灰度与屏蔽矩形，与显示开关无关。
     /// </summary>
     public static class GrayAnomalyEnhancer
@@ -23,6 +21,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public const int WorkMaxSide = 384;
         /// <summary>判定高度映射满幅 z 值。</summary>
         public const double ZRef = 17.1;
+        /// <summary>离线自检用：强制走托管实现以校验原生/托管数值一致性。</summary>
+        internal static bool ForceManagedForTests;
         /// <summary>灰度均值默认值（当前测试集 ROI 灰度中位数，等价原系数 1.0）。</summary>
         public const double DefaultRoiBrightnessGray = 73.0;
         /// <summary>灰度均值下限（73*0.25≈18.25，取 19 保证系数不低于原下限）。</summary>
@@ -36,13 +36,6 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         internal const double VIntDead = 2.5;
         internal const double VIntScale = 0.25;
 
-        private static readonly double SqrtPiOver2 = Math.Sqrt(Math.PI / 2.0);
-
-        // 通用 DoG 尺度（工作像素，基于 384 工作宽标定）
-        private static readonly double[] IsoScales = { 1.2, 1.8, 2.8, 4.2, 6.5, 10.0 };
-        private static readonly double[] AnisoSx = { 8.0, 8.0, 16.0, 16.0, 32.0, 32.0 };
-        private static readonly double[] AnisoSy = { 1.5, 3.0, 2.5, 5.0, 3.0, 6.0 };
-        private const double AnisoRatio = 2.2;
 
         /// <summary>将灰度均值归一化到 19~255，非法值回退默认 73。</summary>
         public static double NormalizeRoiBrightnessGray(double value)
@@ -111,12 +104,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             bool hasFloats = source.Gray != null && source.Gray.Length >= pixelCount;
             bool pointerMode = IsPointerOnly(source, pixelCount);
             if (!hasBytes && !hasFloats && !pointerMode) return null;
-            if (EnsureNative())
+            if (!ForceManagedForTests && EnsureNative())
             {
                 try
                 {
-                    GrayFeatureResult nativeResult = AnalyzeNative(source, localMasks, width, height, hasBytes, roiBrightnessGray,
-                        reuseBuffers, computeEnhanced);
+                    GrayFeatureResult nativeResult = nativeStructureAvailable
+                        ? AnalyzeNativeStructure(source, localMasks, width, height, hasBytes, roiBrightnessGray,
+                            reuseBuffers, computeEnhanced)
+                        : AnalyzeNative(source, localMasks, width, height, hasBytes, roiBrightnessGray,
+                            reuseBuffers, computeEnhanced);
                     if (nativeResult != null)
                     {
                         GrayProfileChannelAnalyzer.Apply(nativeResult, roiBrightnessGray);
@@ -179,7 +175,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int invalidFloatCount = DownsampleMean(srcBytes, srcFloats, width, height, workW, workH,
                 localMasks, work, workValid, cancellationToken);
 
-            // 列中值剖面与去背景残差（仅用有效块估计列剖面；无效块残差置 0 避免滤波边界假响应）
+            // 列中值剖面（供剖面通道使用；二维结构分析内部再做照明基线建模）
             float[] colProfile = new float[workW];
             float[] colBuf = new float[workH];
             for (int x = 0; x < workW; x++)
@@ -192,46 +188,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 }
                 colProfile[x] = m > 0 ? Median(colBuf, m) : 0f;
             }
-            float[] residual = new float[count];
-            for (int y = 0; y < workH; y++)
-            {
-                int off = y * workW;
-                for (int x = 0; x < workW; x++)
-                {
-                    int idx = off + x;
-                    residual[idx] = workValid[idx] ? work[idx] - colProfile[x] : 0f;
-                }
-            }
-
-            float[] zBand = ComputeBandChannel(residual, workW, workH, cancellationToken);
-            float[] zGen = ComputeGenericChannel(work, workValid, colProfile, workW, workH, cancellationToken);
-            float[] zVert = ComputeVerticalChannel(colProfile, workW, roiBrightnessGray);
-
-            // 三通道取最大 |z|，按 ZRef 线性映射到 [-1,1]；屏蔽/无效块置 0 并标记无效
             float[] heights = new float[count];
             float[] feature = new float[count];
-            float[] zMap = new float[count];
-            for (int y = 0; y < workH; y++)
-            {
-                int off = y * workW;
-                for (int x = 0; x < workW; x++)
-                {
-                    int idx = off + x;
-                    if (!workValid[idx]) continue;
-                    double zb = zBand[idx];
-                    double zg = zGen[idx];
-                    double zv = zVert[x];
-                    double z = zb;
-                    if (Math.Abs(zg) > Math.Abs(z)) z = zg;
-                    if (Math.Abs(zv) > Math.Abs(z)) z = zv;
-                    zMap[idx] = (float)z;
-                    double abs = Math.Abs(z);
-                    double h = abs > 0 ? Math.Min(1.0, abs / ZRef) : 0.0;
-                    if (z < 0) h = -h;
-                    heights[idx] = (float)h;
-                    feature[idx] = (float)z;
-                }
-            }
 
             // 显示底图：有效块 2%~98% 稳健拉伸到 0~255，保持与原显示底图接近的亮度范围
             byte[] enhanced = BuildEnhancedGray(work, workValid, colProfile, workW, workH);
@@ -255,8 +213,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             };
 
             bool[] outputValid = workValid;
-
-            return new GrayFeatureResult
+            GrayFeatureResult result = new GrayFeatureResult
             {
                 Feature = feature,
                 HeightMap = heights,
@@ -274,10 +231,53 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 NoiseSigma = 1.0,
                 InvalidPixelCount = invalidFloatCount
             };
+            ApplyStructureAnalysis(work, outputValid, workW, workH, roiBrightnessGray, false,
+                feature, heights, result, cancellationToken);
+            return result;
+        }
+
+        /// <summary>
+        /// 方向无关二维结构分析：在完成下采样/列剖面后覆盖旧方向通道高度与原始响应，
+        /// 并把工作信号帧、结构帧挂到统一 SignalResult 上；保留原有 WorkGray/ColumnProfile/Enhanced 输出。
+        /// </summary>
+        private static void ApplyStructureAnalysis(float[] work, bool[] valid, int workW, int workH,
+            double roiBrightnessGray, bool reuseBuffers, float[] featureOut, float[] heightOut,
+            GrayFeatureResult result, CancellationToken cancellationToken)
+        {
+            if (work == null || valid == null || featureOut == null || heightOut == null || result == null) return;
+            double brightnessScale = NormalizeRoiBrightnessGray(roiBrightnessGray) / DefaultRoiBrightnessGray;
+            GrayStructureWorkspace workspace = GrayStructureWorkspace.Acquire(reuseBuffers, workW * workH, workW, workH);
+            GrayStructureFrame frame = HessianStructureAnalyzer.Analyze(work, result.ColumnProfile, valid, workW, workH,
+                brightnessScale, workspace, cancellationToken);
+            int count = workW * workH;
+            Array.Copy(frame.CombinedZ, featureOut, count);
+            Array.Copy(frame.CombinedHeight, heightOut, count);
+            result.Feature = featureOut;
+            result.HeightMap = heightOut;
+            result.DetectHeightMap = heightOut;
+            result.OutputValid = valid;
+            result.WorkGray = work;
+            GraySignalResult signals = result.Signals;
+            if (signals == null)
+            {
+                signals = new GraySignalResult();
+                result.Signals = signals;
+            }
+            signals.Signal = new GraySignalFrame
+            {
+                Width = workW,
+                Height = workH,
+                Valid = valid,
+                WorkGray = work,
+                LocalNoise = frame.LocalNoise,
+                ColumnProfile = result.ColumnProfile
+            };
+            signals.Structure = frame;
         }
 
         private static bool nativeLoadAttempted;
         private static bool nativeAvailable;
+        private static bool nativeStructureAvailable;
         private static readonly object NativeLoadLock = new object();
 
         [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -291,6 +291,21 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             IntPtr masks, int maskCount, int workW, int workH,
             IntPtr outFeature, IntPtr outHeight, IntPtr outValid, IntPtr outEnhanced, double roiBrightnessGray,
             IntPtr outWork, IntPtr outColProfile);
+
+        [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int fd_algo_abi_version();
+
+        [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int fd_gray_analyze_v2(IntPtr gray, int isFloat, int srcW, int srcH, int srcStride,
+            IntPtr masks, int maskCount, int workW, int workH,
+            IntPtr outValid, IntPtr outEnhanced, double roiBrightnessGray,
+            IntPtr outWork, IntPtr outColProfile,
+            IntPtr outLineZ, IntPtr outBlobZ, IntPtr outCombinedZ,
+            IntPtr outLineHeight, IntPtr outBlobHeight, IntPtr outCombinedHeight,
+            IntPtr outLineContrast, IntPtr outBlobContrast,
+            IntPtr outCos2, IntPtr outSin2, IntPtr outCoherence, IntPtr outSupportLength, IntPtr outSupportRatio,
+            IntPtr outLineScale, IntPtr outBlobScale, IntPtr outDominantType,
+            IntPtr outPolarity, IntPtr outLocalNoise);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadLibrary(string path);
@@ -307,6 +322,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     string dir = Path.GetDirectoryName(typeof(GrayAnomalyEnhancer).Assembly.Location);
                     string path = Path.Combine(string.IsNullOrEmpty(dir) ? "." : dir, "FastDefectCoatAlgo.dll");
                     nativeAvailable = File.Exists(path) && LoadLibrary(path) != IntPtr.Zero;
+                    nativeStructureAvailable = false;
+                    if (nativeAvailable)
+                    {
+                        try { nativeStructureAvailable = fd_algo_abi_version() >= 2; }
+                        catch (EntryPointNotFoundException) { nativeStructureAvailable = false; }
+                    }
                 }
                 catch
                 {
@@ -314,6 +335,161 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 }
                 return nativeAvailable;
             }
+        }
+
+        private static void PinArray(Array arr, List<GCHandle> handles, out IntPtr ptr)
+        {
+            if (arr == null) { ptr = IntPtr.Zero; return; }
+            GCHandle h = GCHandle.Alloc(arr, GCHandleType.Pinned);
+            handles.Add(h);
+            ptr = h.AddrOfPinnedObject();
+        }
+
+        private static GrayFeatureResult AnalyzeNativeStructure(GrayRoiSource source, IList<RoiRect> localMasks,
+            int width, int height, bool hasBytes, double roiBrightnessGray, bool reuseBuffers, bool computeEnhanced)
+        {
+            roiBrightnessGray = NormalizeRoiBrightnessGray(roiBrightnessGray);
+            int workW = width;
+            int workH = height;
+            int maxSide = Math.Max(width, height);
+            if (maxSide > WorkMaxSide)
+            {
+                double factor = WorkMaxSide / (double)maxSide;
+                workW = Math.Max(2, (int)Math.Round(width * factor, MidpointRounding.AwayFromZero));
+                workH = Math.Max(2, (int)Math.Round(height * factor, MidpointRounding.AwayFromZero));
+                if (workW > width) workW = width;
+                if (workH > height) workH = height;
+            }
+            int count = workW * workH;
+            GrayStructureWorkspace workspace = GrayStructureWorkspace.Acquire(reuseBuffers, count, workW, workH);
+            GrayStructureFrame frame = workspace.Frame;
+            float[] unusedFeature;
+            float[] unusedHeight;
+            bool[] outputValid;
+            byte[] enhanced;
+            float[] workGray;
+            float[] colProfile;
+            if (reuseBuffers)
+            {
+                RentWorkBuffers(count, workW, computeEnhanced,
+                    out unusedFeature, out unusedHeight, out outputValid, out enhanced, out workGray, out colProfile);
+            }
+            else
+            {
+                unusedFeature = null;
+                unusedHeight = null;
+                outputValid = new bool[count];
+                enhanced = computeEnhanced ? new byte[count] : null;
+                workGray = new float[count];
+                colProfile = new float[workW];
+            }
+            int maskCount = localMasks == null ? 0 : localMasks.Count;
+            int[] maskArr = null;
+            if (maskCount > 0)
+            {
+                maskArr = new int[maskCount * 4];
+                for (int i = 0; i < maskCount; i++)
+                {
+                    RoiRect r = localMasks[i];
+                    maskArr[i * 4] = (int)Math.Round(r.Col1);
+                    maskArr[i * 4 + 1] = (int)Math.Round(r.Row1);
+                    maskArr[i * 4 + 2] = (int)Math.Round(r.Col2);
+                    maskArr[i * 4 + 3] = (int)Math.Round(r.Row2);
+                }
+            }
+            List<GCHandle> handles = new List<GCHandle>(32);
+            int invalid = 0;
+            try
+            {
+                bool pointerMode = IsPointerOnly(source, width * height);
+                IntPtr grayPointer;
+                int isFloatFlag;
+                if (pointerMode)
+                {
+                    grayPointer = source.PixelPointer;
+                    isFloatFlag = 0;
+                }
+                else
+                {
+                    GCHandle hGray = GCHandle.Alloc(hasBytes ? (object)source.GrayBytes : source.Gray, GCHandleType.Pinned);
+                    handles.Add(hGray);
+                    grayPointer = hGray.AddrOfPinnedObject();
+                    isFloatFlag = hasBytes ? 0 : 1;
+                }
+                IntPtr masksPtr = IntPtr.Zero;
+                if (maskArr != null) PinArray(maskArr, handles, out masksPtr);
+                IntPtr validPtr, enhancedPtr, workPtr, colPtr;
+                PinArray(outputValid, handles, out validPtr);
+                PinArray(enhanced, handles, out enhancedPtr);
+                PinArray(workGray, handles, out workPtr);
+                PinArray(colProfile, handles, out colPtr);
+                IntPtr lineZPtr, blobZPtr, combinedZPtr, lineHPtr, blobHPtr, combinedHPtr, lineCPtr, blobCPtr;
+                PinArray(frame.LineZ, handles, out lineZPtr);
+                PinArray(frame.BlobZ, handles, out blobZPtr);
+                PinArray(frame.CombinedZ, handles, out combinedZPtr);
+                PinArray(frame.LineHeight, handles, out lineHPtr);
+                PinArray(frame.BlobHeight, handles, out blobHPtr);
+                PinArray(frame.CombinedHeight, handles, out combinedHPtr);
+                PinArray(frame.LineContrastGray, handles, out lineCPtr);
+                PinArray(frame.BlobContrastGray, handles, out blobCPtr);
+                IntPtr cos2Ptr, sin2Ptr, cohPtr, supLenPtr, supRatioPtr, lineScalePtr, blobScalePtr;
+                IntPtr domPtr, polPtr, noisePtr;
+                PinArray(frame.OrientationCos2, handles, out cos2Ptr);
+                PinArray(frame.OrientationSin2, handles, out sin2Ptr);
+                PinArray(frame.Coherence, handles, out cohPtr);
+                PinArray(frame.SupportLength, handles, out supLenPtr);
+                PinArray(frame.SupportRatio, handles, out supRatioPtr);
+                PinArray(frame.LineScale, handles, out lineScalePtr);
+                PinArray(frame.BlobScale, handles, out blobScalePtr);
+                PinArray(frame.DominantType, handles, out domPtr);
+                PinArray(frame.Polarity, handles, out polPtr);
+                PinArray(frame.LocalNoise, handles, out noisePtr);
+                int stride = pointerMode ? source.Stride : width;
+                invalid = fd_gray_analyze_v2(grayPointer, isFloatFlag, width, height, stride,
+                    masksPtr, maskCount, workW, workH, validPtr, enhancedPtr, roiBrightnessGray,
+                    workPtr, colPtr, lineZPtr, blobZPtr, combinedZPtr,
+                    lineHPtr, blobHPtr, combinedHPtr, lineCPtr, blobCPtr,
+                    cos2Ptr, sin2Ptr, cohPtr, supLenPtr, supRatioPtr,
+                    lineScalePtr, blobScalePtr, domPtr, polPtr, noisePtr);
+            }
+            finally
+            {
+                for (int i = 0; i < handles.Count; i++)
+                    if (handles[i].IsAllocated) handles[i].Free();
+            }
+            frame.Width = workW;
+            frame.Height = workH;
+            return new GrayFeatureResult
+            {
+                Feature = frame.CombinedZ,
+                HeightMap = frame.CombinedHeight,
+                DetectHeightMap = frame.CombinedHeight,
+                EnhancedGray = enhanced,
+                OutputValid = outputValid,
+                WorkGray = workGray,
+                ColumnProfile = colProfile,
+                LocalField = BuildPlaceholderField(workW, workH),
+                Width = workW,
+                Height = workH,
+                DeadbandLow = 0,
+                DeadbandHigh = 0,
+                EdgeGate = 0,
+                NoiseSigma = 1.0,
+                InvalidPixelCount = invalid,
+                Signals = new GraySignalResult
+                {
+                    Signal = new GraySignalFrame
+                    {
+                        Width = workW,
+                        Height = workH,
+                        Valid = outputValid,
+                        WorkGray = workGray,
+                        LocalNoise = frame.LocalNoise,
+                        ColumnProfile = colProfile
+                    },
+                    Structure = frame
+                }
+            };
         }
 
         private static GrayFeatureResult AnalyzeNative(GrayRoiSource source, IList<RoiRect> localMasks,
@@ -429,7 +605,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 if (hWork.IsAllocated) hWork.Free();
                 if (hCol.IsAllocated) hCol.Free();
             }
-            return new GrayFeatureResult
+            GrayFeatureResult result = new GrayFeatureResult
             {
                 Feature = feature,
                 HeightMap = heights,
@@ -447,6 +623,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 NoiseSigma = 1.0,
                 InvalidPixelCount = invalid
             };
+            ApplyStructureAnalysis(workGray, outputValid, workW, workH, roiBrightnessGray, reuseBuffers,
+                feature, heights, result, System.Threading.CancellationToken.None);
+            return result;
         }
 
         private static GrayLocalField BuildPlaceholderField(int workW, int workH)
@@ -594,286 +773,6 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 }
             }
             return enhanced;
-        }
-
-        // ---------------- 水平带通道 ----------------
-        private static float[] ComputeBandChannel(float[] residual, int w, int h, CancellationToken token)
-        {
-            float[] hx = new float[w * h];
-            BlurX(residual, hx, w, h, 96.0, true, 0f, token);
-            float[] v1 = new float[w * h];
-            float[] v2 = new float[w * h];
-            BlurY(hx, v1, w, h, 3.5, true, 0f, token);
-            BlurY(hx, v2, w, h, 8.75, true, 0f, token);
-            float[] resp = new float[w * h];
-            for (int i = 0; i < resp.Length; i++) resp[i] = v1[i] - v2[i];
-            double med = MedianCopy(resp, resp.Length);
-            float[] absDev = new float[resp.Length];
-            for (int i = 0; i < absDev.Length; i++) absDev[i] = (float)Math.Abs(resp[i] - med);
-            double mad = MedianCopy(absDev, absDev.Length);
-            double scale = Math.Max(1.4826 * mad, 1e-3);
-            float[] z = new float[w * h];
-            for (int y = 0; y < h; y++)
-            {
-                int off = y * w;
-                for (int x = 0; x < w; x++)
-                    z[off + x] = (float)((resp[off + x] - med) / scale);
-            }
-            return z;
-        }
-
-        // ---------------- 通用多尺度通道 ----------------
-        private static float[] ComputeGenericChannel(float[] work, bool[] workValid, float[] colProfile,
-            int w, int h, CancellationToken token)
-        {
-            float[] zFull = new float[w * h];
-            int iw = w;
-            if (iw <= 20) return zFull;
-            int ih = h;
-            float[] wint = new float[iw * ih];
-            for (int y = 0; y < ih; y++)
-            {
-                int so = y * w;
-                int doff = y * iw;
-                for (int x = 0; x < iw; x++)
-                {
-                    int srcIdx = so + x;
-                    // 屏蔽/无效像素用列剖面灰度填充，避免掩膜边界制造假边缘
-                    wint[doff + x] = workValid[srcIdx] ? work[srcIdx] : colProfile[x];
-                }
-            }
-            float[] colP = new float[iw];
-            float[] colBuf = new float[ih];
-            for (int x = 0; x < iw; x++)
-            {
-                for (int y = 0; y < ih; y++) colBuf[y] = wint[y * iw + x];
-                colP[x] = Median(colBuf, ih);
-            }
-            float[] r = new float[iw * ih];
-            for (int y = 0; y < ih; y++)
-            {
-                int off = y * iw;
-                for (int x = 0; x < iw; x++) r[off + x] = wint[off + x] - colP[x];
-            }
-            float[] best = new float[iw * ih];
-            float[] g1 = new float[iw * ih];
-            float[] g2 = new float[iw * ih];
-            float[] tmp = new float[iw * ih];
-
-            // 各向同性 DoG
-            for (int si = 0; si < IsoScales.Length; si++)
-            {
-                double s = IsoScales[si];
-                GaussianBlur(r, g1, iw, ih, s, s, token);
-                GaussianBlur(r, g2, iw, ih, s * 1.6, s * 1.6, token);
-                CombineDog(best, g1, g2, tmp, iw, ih, 31, 31);
-            }
-            // 各向异性 DoG（水平条纹/斑点链）
-            for (int si = 0; si < AnisoSx.Length; si++)
-            {
-                double sx = AnisoSx[si];
-                double sy = AnisoSy[si];
-                GaussianBlur(r, g1, iw, ih, sy, sx, token);
-                GaussianBlur(r, g2, iw, ih, sy * AnisoRatio, sx, token);
-                CombineDog(best, g1, g2, tmp, iw, ih, 31, 61);
-            }
-            Buffer.BlockCopy(best, 0, zFull, 0, best.Length * sizeof(float));
-            return zFull;
-        }
-
-        private static void CombineDog(float[] best, float[] g1, float[] g2, float[] tmp,
-            int w, int h, int winY, int winX)
-        {
-            for (int i = 0; i < tmp.Length; i++) tmp[i] = g1[i] - g2[i];
-            CenterLocalNormalize(tmp, w, h, winY, winX);
-            for (int i = 0; i < best.Length; i++)
-            {
-                if (Math.Abs(tmp[i]) > Math.Abs(best[i])) best[i] = tmp[i];
-            }
-        }
-
-        /// <summary>(map - 中值) / max(sqrt(pi/2)*均值(clip(|map-中值|, cap*MAD)), 0.35*MAD)，原地写回。</summary>
-        private static void CenterLocalNormalize(float[] map, int w, int h, int winY, int winX)
-        {
-            int n = map.Length;
-            double med = MedianCopy(map, n);
-            float[] absDev = new float[n];
-            for (int i = 0; i < n; i++) absDev[i] = (float)Math.Abs(map[i] - med);
-            double g = Math.Max(1e-3, 1.4826 * MedianCopy(absDev, n));
-            double cap = 1.5 * g;
-            float[] clipped = new float[n];
-            for (int i = 0; i < n; i++)
-            {
-                double a = Math.Abs(map[i] - med);
-                clipped[i] = (float)Math.Min(a, cap);
-            }
-            BoxMean(clipped, winY, winX, w, h);
-            double floor = 0.35 * g;
-            for (int i = 0; i < n; i++)
-            {
-                double scale = SqrtPiOver2 * clipped[i];
-                if (scale < floor) scale = floor;
-                map[i] = (float)((map[i] - med) / scale);
-            }
-        }
-
-        // ---------------- 垂直列剖面通道 ----------------
-        private static float[] ComputeVerticalChannel(float[] colProfile, int w, double roiBrightnessGray)
-        {
-            double b = NormalizeRoiBrightnessGray(roiBrightnessGray) / DefaultRoiBrightnessGray;
-            float[] dev = new float[w];
-            float[] z = new float[w];
-            float[] window = new float[21];
-            // 与核心剖面通道共用同一列剖面局部趋势偏差/z 实现，避免阈值或亮度缩放口径漂移
-            GrayProfileChannelAnalyzer.ComputeColumnProfileZ(colProfile, w, b, dev, z, window);
-            return z;
-        }
-
-        // ---------------- 滤波与基础数值工具 ----------------
-        private static void GaussianBlur(float[] src, float[] dst, int w, int h, double sigmaY, double sigmaX,
-            CancellationToken token)
-        {
-            float[] tmp = new float[w * h];
-            BlurX(src, tmp, w, h, sigmaX, true, 0f, token);
-            BlurY(tmp, dst, w, h, sigmaY, true, 0f, token);
-        }
-
-        private static void BlurX(float[] src, float[] dst, int w, int h, double sigma, bool constantZero,
-            float cval, CancellationToken token)
-        {
-            int radius = (int)(4.0 * sigma + 0.5);
-            if (radius < 0) radius = 0;
-            float[] kernel = GaussianKernel(sigma, radius);
-            Parallel.For(0, h, y =>
-            {
-                if ((y & 31) == 0) token.ThrowIfCancellationRequested();
-                int off = y * w;
-                for (int x = 0; x < w; x++)
-                {
-                    double sum = 0;
-                    int k0 = Math.Max(-radius, -x);
-                    int k1 = Math.Min(radius, w - 1 - x);
-                    for (int k = k0; k <= k1; k++) sum += kernel[k + radius] * src[off + x + k];
-                    dst[off + x] = (float)sum;
-                }
-            });
-        }
-
-        private static void BlurY(float[] src, float[] dst, int w, int h, double sigma, bool constantZero,
-            float cval, CancellationToken token)
-        {
-            int radius = (int)(4.0 * sigma + 0.5);
-            if (radius < 0) radius = 0;
-            float[] kernel = GaussianKernel(sigma, radius);
-            Parallel.For(0, h, y =>
-            {
-                if ((y & 31) == 0) token.ThrowIfCancellationRequested();
-                int off = y * w;
-                int k0 = Math.Max(-radius, -y);
-                int k1 = Math.Min(radius, h - 1 - y);
-                for (int x = 0; x < w; x++)
-                {
-                    double sum = 0;
-                    for (int k = k0; k <= k1; k++) sum += kernel[k + radius] * src[(y + k) * w + x];
-                    dst[off + x] = (float)sum;
-                }
-            });
-        }
-
-        private static float[] GaussianKernel(double sigma, int radius)
-        {
-            int len = 2 * radius + 1;
-            float[] kernel = new float[len];
-            double inv = 1.0 / (2.0 * sigma * sigma);
-            double sum = 0;
-            for (int i = -radius; i <= radius; i++)
-            {
-                double v = Math.Exp(-(i * i) * inv);
-                kernel[i + radius] = (float)v;
-                sum += v;
-            }
-            float invSum = (float)(1.0 / sum);
-            for (int i = 0; i < len; i++) kernel[i] *= invSum;
-            return kernel;
-        }
-
-        /// <summary>二维均值盒滤波（scipy mode='reflect' 对称边界），原地写回。</summary>
-        private static void BoxMean(float[] map, int winY, int winX, int w, int h)
-        {
-            if (winX > 1) BoxMeanRows(map, winX, w, h);
-            if (winY > 1) BoxMeanCols(map, winY, w, h);
-        }
-
-        private static void BoxMeanRows(float[] map, int win, int w, int h)
-        {
-            int half = win / 2;
-            float[] row = new float[w];
-            float[] outRow = new float[w];
-            for (int y = 0; y < h; y++)
-            {
-                int off = y * w;
-                Buffer.BlockCopy(map, off * sizeof(float), row, 0, w * sizeof(float));
-                double run = 0;
-                for (int x = 0; x < w; x++)
-                {
-                    int a = x - half;
-                    int b = x + half;
-                    double sum = 0;
-                    if (a >= 0 && b < w)
-                    {
-                        if (x == half) { run = 0; for (int k = a; k <= b; k++) run += row[k]; }
-                        else run += row[b] - row[a - 1];
-                        sum = run;
-                    }
-                    else
-                    {
-                        for (int k = -half; k <= half; k++) sum += row[ReflectIndex(x + k, w)];
-                    }
-                    outRow[x] = (float)(sum / win);
-                }
-                Buffer.BlockCopy(outRow, 0, map, off * sizeof(float), w * sizeof(float));
-            }
-        }
-
-        private static void BoxMeanCols(float[] map, int win, int w, int h)
-        {
-            int half = win / 2;
-            float[] col = new float[h];
-            float[] outCol = new float[h];
-            for (int x = 0; x < w; x++)
-            {
-                for (int y = 0; y < h; y++) col[y] = map[y * w + x];
-                double run = 0;
-                for (int y = 0; y < h; y++)
-                {
-                    int a = y - half;
-                    int b = y + half;
-                    double sum = 0;
-                    if (a >= 0 && b < h)
-                    {
-                        if (y == half) { run = 0; for (int k = a; k <= b; k++) run += col[k]; }
-                        else run += col[b] - col[a - 1];
-                        sum = run;
-                    }
-                    else
-                    {
-                        for (int k = -half; k <= half; k++) sum += col[ReflectIndex(y + k, h)];
-                    }
-                    outCol[y] = (float)(sum / win);
-                }
-                for (int y = 0; y < h; y++) map[y * w + x] = outCol[y];
-            }
-        }
-
-        private static int ReflectIndex(int i, int n)
-        {
-            if (n <= 1) return 0;
-            while (i < 0 || i >= n)
-            {
-                if (i < 0) i = -i - 1;
-                if (i >= n) i = 2 * n - 1 - i;
-            }
-            return i;
         }
 
         private static float Median(float[] values, int n)

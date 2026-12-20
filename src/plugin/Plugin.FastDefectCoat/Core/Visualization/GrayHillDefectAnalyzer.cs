@@ -1,4 +1,5 @@
 using System;
+using Plugin.FastDefectCoat.Core.Detection;
 using System.Collections.Generic;
 using System.Threading;
 
@@ -161,9 +162,30 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
             double low = EstimateBackgroundLow(flatH, blocked, tstd, cancellationToken);
             sbyte[] blockPolarity;
-            int[] labelsFlat = BuildSeedBlocks(signedH, blocked, gw, gh, low, tstd, cancellationToken,
-                out blockPolarity);
-            MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics);
+            int[] labelsFlat;
+            if (data.StructureGrid != null)
+            {
+                // 方向无关结构证据可用：按结构类型/方向/真实灰度落差产生种子与生长
+                labelsFlat = GrayStructureRegionAnalyzer.Detect(data, signedH, blocked, gw, gh, low, tstd,
+                    cancellationToken, diagnostics);
+                int maxSeedLabel = 0;
+                for (int i = 0; i < labelsFlat.Length; i++)
+                    if (labelsFlat[i] > maxSeedLabel) maxSeedLabel = labelsFlat[i];
+                blockPolarity = new sbyte[maxSeedLabel + 1];
+                for (int i = 0; i < labelsFlat.Length; i++)
+                {
+                    int label = labelsFlat[i];
+                    if (label <= 0 || blockPolarity[label] != 0) continue;
+                    blockPolarity[label] = signedH[i] >= 0 ? (sbyte)1 : (sbyte)-1;
+                }
+                MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics, false);
+            }
+            else
+            {
+                labelsFlat = BuildSeedBlocks(signedH, blocked, gw, gh, low, tstd, cancellationToken,
+                    out blockPolarity);
+                MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics, true);
+            }
             GrayHillDefectResult result = BuildResult(data, flatH, labelsFlat, gw, gh, minAreaPx2, cancellationToken);
             result.AdaptiveLowThreshold = low;
             return result;
@@ -304,7 +326,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// 返回是否存在多分块（maxLabel &gt; 1）。
         /// </summary>
         private static bool MergeSimilarBlocks(GraySurfaceData data, int[] labelsFlat, sbyte[] blockPolarity,
-            int gw, int gh, CancellationToken cancellationToken, GrayHillMergeDiagnostics diagnostics = null)
+            int gw, int gh, CancellationToken cancellationToken, GrayHillMergeDiagnostics diagnostics = null,
+            bool allowOppositePolarityMerge = true)
         {
             int n = gw * gh;
             int maxLabel = 0;
@@ -458,7 +481,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     int rb = FindRoot(parent, b);
                     if (ra == rb) continue;
                     int veto = GetMergeVeto(ra, rb, clusterPolarity, nested, gridEdgeRegion, cellCount, grayCount, graySum,
-                        sumX, sumY, sumXX, sumXY, sumYY);
+                        sumX, sumY, sumXX, sumXY, sumYY, allowOppositePolarityMerge);
                     if (veto != 0)
                     {
                         if (diagnostics != null && !countedFirstPass)
@@ -515,8 +538,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// <summary>返回合并否决原因：0=允许，1=异极性/混合簇贴左右边界保护，2=内部小缺陷保护，3=走向冲突，4=灰度差异过大。</summary>
         private static int GetMergeVeto(int ra, int rb, sbyte[] clusterPolarity, bool[] nested, bool[] gridEdgeRegion,
             int[] cellCount, int[] grayCount, double[] graySum, double[] sumX, double[] sumY,
-            double[] sumXX, double[] sumXY, double[] sumYY)
+            double[] sumXX, double[] sumXY, double[] sumYY, bool allowOppositePolarityMerge)
         {
+            if (!allowOppositePolarityMerge && clusterPolarity[ra] != clusterPolarity[rb]) return 1;
             sbyte pa = clusterPolarity[ra];
             sbyte pb = clusterPolarity[rb];
             bool samePolarity = pa != 0 && pb != 0 && pa == pb;
@@ -806,7 +830,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     if (c < minCol[id]) minCol[id] = c;
                     if (c > maxCol[id]) maxCol[id] = c;
                     double h = flatH[r * gw + c];
-                    if (h > peakHeight[id])
+                    bool betterPeak = h > peakHeight[id];
+                    if (!betterPeak && Math.Abs(h - peakHeight[id]) <= 1e-12 && peakRow[id] >= 0)
+                    {
+                        bool curEdge = peakCol[id] == 0 || peakCol[id] == gw - 1
+                            || peakRow[id] == 0 || peakRow[id] == gh - 1;
+                        bool cellEdge = c == 0 || c == gw - 1 || r == 0 || r == gh - 1;
+                        if (curEdge && !cellEdge) betterPeak = true;
+                    }
+                    if (betterPeak)
                     {
                         peakHeight[id] = h;
                         peakRow[id] = r;

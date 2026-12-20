@@ -57,12 +57,14 @@ namespace DefectCoatEval
             public bool WeakSweep = false;
             public bool WeakImages = false;
             public bool HillScoreCheck = false;
+            public bool StructureCheck = false;
             public bool OverlapCheck = false;
             public bool WeakExtremumCheck = false;
             public bool WeakExtremumEnabled = true;
             public string WeakExtremumDiag = null;
             public string Diag = null;
             public string Only = null;
+            public string RoiOverride = null;
             public int MaxImages = 0;
             public int Bench = 0;
         }
@@ -196,6 +198,10 @@ namespace DefectCoatEval
             {
                 RunCompare(opt);
                 return 0;
+            }
+            if (opt.StructureCheck)
+            {
+                return RunStructureOrientationSelfCheck();
             }
             if (opt.AdaptiveCheck)
             {
@@ -388,6 +394,7 @@ namespace DefectCoatEval
             if (roiX0 < 0) roiX0 = 0;
             if (roiX1 >= w) roiX1 = w - 1;
             if (roiX1 <= roiX0) { roiX0 = 0; roiX1 = w - 1; }
+            TryApplyRoiOverride(opt, w, h, ref roiX0, ref roiX1);
             int roiW = roiX1 - roiX0 + 1;
             byte[] crop = new byte[roiW * h];
             for (int y = 0; y < h; y++) Buffer.BlockCopy(gray, y * w + roiX0, crop, y * roiW, roiW);
@@ -471,6 +478,9 @@ namespace DefectCoatEval
                     case "--only":
                         if (i + 1 < args.Length) opt.Only = args[++i];
                         break;
+                    case "--roi":
+                        if (i + 1 < args.Length) opt.RoiOverride = args[++i];
+                        break;
                     case "--max-images":
                         if (i + 1 < args.Length) opt.MaxImages = int.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
@@ -525,6 +535,9 @@ namespace DefectCoatEval
                     case "--hill-score-check":
                         opt.HillScoreCheck = true;
                         break;
+                    case "--structure-check":
+                        opt.StructureCheck = true;
+                        break;
                     case "--overlap-check":
                         opt.OverlapCheck = true;
                         break;
@@ -550,6 +563,25 @@ namespace DefectCoatEval
                 }
             }
             return opt;
+        }
+
+        private static bool TryApplyRoiOverride(EvalOptions opt, int width, int height, ref int roiX0, ref int roiX1)
+        {
+            if (opt == null || string.IsNullOrWhiteSpace(opt.RoiOverride)) return false;
+            string[] parts = opt.RoiOverride.Split(',', ';', 'x');
+            if (parts.Length < 2) return false;
+            int c0 = int.Parse(parts[0].Trim(), CultureInfo.InvariantCulture);
+            int r0 = parts.Length >= 4 ? int.Parse(parts[1].Trim(), CultureInfo.InvariantCulture) : 0;
+            int c1 = parts.Length >= 4 ? int.Parse(parts[2].Trim(), CultureInfo.InvariantCulture) : int.Parse(parts[1].Trim(), CultureInfo.InvariantCulture);
+            int r1 = parts.Length >= 4 ? int.Parse(parts[3].Trim(), CultureInfo.InvariantCulture) : height - 1;
+            if (r0 != 0 || r1 != height - 1)
+                Console.WriteLine("警告: --roi 行范围当前仅支持全高，已忽略行坐标 row0=" + r0 + " row1=" + r1);
+            if (c0 < 0) c0 = 0;
+            if (c1 >= width) c1 = width - 1;
+            if (c1 <= c0) return false;
+            roiX0 = c0;
+            roiX1 = c1;
+            return true;
         }
 
         private static string[] SortedFiles(string dir)
@@ -722,6 +754,7 @@ namespace DefectCoatEval
             if (roiX0 < 0) roiX0 = 0;
             if (roiX1 >= w) roiX1 = w - 1;
             if (roiX1 <= roiX0) { roiX0 = 0; roiX1 = w - 1; }
+            TryApplyRoiOverride(opt, w, h, ref roiX0, ref roiX1);
             int roiW = roiX1 - roiX0 + 1;
             byte[] crop = new byte[roiW * h];
             for (int y = 0; y < h; y++)
@@ -1700,6 +1733,7 @@ namespace DefectCoatEval
             if (roiX0 < 0) roiX0 = 0;
             if (roiX1 >= w) roiX1 = w - 1;
             if (roiX1 <= roiX0) { roiX0 = 0; roiX1 = w - 1; }
+            TryApplyRoiOverride(opt, w, h, ref roiX0, ref roiX1);
             int roiW = roiX1 - roiX0 + 1;
             byte[] crop = new byte[roiW * h];
             for (int y = 0; y < h; y++)

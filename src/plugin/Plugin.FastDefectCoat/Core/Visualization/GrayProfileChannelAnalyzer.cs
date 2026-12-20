@@ -130,10 +130,22 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             ranks[0] = i5; ranks[1] = i75; ranks[2] = i95;
             FastOrderStatistic.SelectBatch(samples, sampleCount, minVal, maxVal, ranks, 3, stat);
             float p5 = stat[0], p75 = stat[1], p95 = stat[2];
-            result.RoiGrayP5 = p5;
-            result.RoiGrayP75 = p75;
-            result.RoiGrayP95 = p95;
-            result.HasRoiGrayStats = true;
+            GraySignalResult signals = result.Signals;
+            if (signals == null)
+            {
+                signals = new GraySignalResult();
+                result.Signals = signals;
+            }
+            GrayProfileEvidence profile = signals.Profile;
+            if (profile == null)
+            {
+                profile = new GrayProfileEvidence();
+                signals.Profile = profile;
+            }
+            profile.RoiGrayP5 = p5;
+            profile.RoiGrayP75 = p75;
+            profile.RoiGrayP95 = p95;
+            profile.HasRoiGrayStats = true;
 
             double brightnessScale = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(roiBrightnessGray)
                 / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
@@ -253,8 +265,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, false, h - run, h - 1);
             }
 
-            result.ProfileSliverRuns = sliverRuns;
-            result.ProfileBackgroundBandRuns = bandRuns;
+            profile.SliverRuns = sliverRuns;
+            profile.BackgroundBandRuns = bandRuns;
         }
 
         /// <summary>记录一条贴边背景暗带区段与补充强度，不修改山丘高度场/原始特征，避免与山丘来源竞争。</summary>
