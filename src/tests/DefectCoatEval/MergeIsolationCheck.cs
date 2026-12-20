@@ -150,6 +150,19 @@ namespace DefectCoatEval
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToWeakThreshold(0.01) - 0.01) < 1e-9,
                 ref failures);
 
+            CheckAdaptiveCase("obviousness-detection-threshold-monotonic", () =>
+            {
+                double prev = -1;
+                foreach (double s in new[] { 0.50, 0.90, 0.98, 0.990, 0.995, 0.999, 1.0 })
+                {
+                    double v = GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(s);
+                    if (v + 1e-12 < prev) return false;
+                    if (s >= 0.99 - 1e-12 && Math.Abs(v - GrayHillDetectionParams.TopTierScoreCutoff) > 1e-9) return false;
+                    prev = v;
+                }
+                return true;
+            }, ref failures);
+
             CheckAdaptiveCase("candidate-score-mapping", () =>
                 Math.Abs(GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.5) - 0.50) < 1e-9
                 && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.7) > 0.50

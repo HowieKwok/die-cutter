@@ -37,8 +37,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>候选分数上限：分数单调趋近但永不等于 1。</summary>
         public const double MaxCandidateScore = 0.999;
 
-        /// <summary>山丘原始 r 渐近曲线尺度（离线验证标定：s=4）。</summary>
-        public const double HillScoreAsymptoticScale = 4.0;
+        /// <summary>山丘原始 r 曲线尺度（平方指数曲线离线标定：raw 26.84→0.655，R95≈54.3，R99≈68.7）。</summary>
+        public const double HillScoreAsymptoticScale = 30.0;
+
+        /// <summary>山丘原始 r 曲线形状指数（2=平方指数，压低中段、突出极高档）。</summary>
+        public const double HillScoreCurvePower = 2.0;
 
         /// <summary>检测分数设为 1 时使用的极高分截止值（1=只保留分数>=0.99 的极明显缺陷）。</summary>
         public const double TopTierScoreCutoff = 0.99;
@@ -76,24 +79,26 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         /// <summary>
         /// 山丘主丘原始响应 r（未截断 z）映射为候选分数：
-        /// r0=ZRef*0.5 对应 h=0.5；v 渐近趋近 0.999，永不等于 1。
+        /// r0=ZRef*0.5 对应 h=0.5；平方指数曲线 q=0.5+0.499*(1-exp(-((r-r0)/scale)^power))，渐近趋近 0.999，永不等于 1。
         /// </summary>
         public static double MapHillRawResponseToObviousnessScore(double rawResponse)
         {
             double r0 = GrayAnomalyEnhancer.ZRef * ObviousnessReferenceThreshold;
             double r = double.IsNaN(rawResponse) || double.IsInfinity(rawResponse) ? 0 : Math.Abs(rawResponse);
             if (r <= r0) return ObviousnessReferenceThreshold;
+            double u = (r - r0) / HillScoreAsymptoticScale;
+            double shaped = Math.Pow(u, HillScoreCurvePower);
             double q = ObviousnessReferenceThreshold
                 + (MaxCandidateScore - ObviousnessReferenceThreshold)
-                * (1.0 - Math.Exp(-(r - r0) / HillScoreAsymptoticScale));
+                * (1.0 - Math.Exp(-shaped));
             return q > MaxCandidateScore ? MaxCandidateScore : q;
         }
 
-        /// <summary>检测分数归一化值映射为候选分数过滤下限：1 档按极高分截止值 0.99 处理。</summary>
+        /// <summary>检测分数归一化值映射为候选分数过滤下限：≥0.99 统一按极高分截止值 0.99 处理（保持单调不回落）。</summary>
         public static double MapObviousnessToDetectionScoreThreshold(double normalizedThreshold)
         {
             double s = NormalizeObviousnessThreshold(normalizedThreshold, DefaultObviousnessThreshold);
-            if (s >= MaxObviousnessThreshold - 1e-12) return TopTierScoreCutoff;
+            if (s >= TopTierScoreCutoff) return TopTierScoreCutoff;
             return s;
         }
 

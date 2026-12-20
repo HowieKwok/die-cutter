@@ -1,0 +1,349 @@
+using System;
+using System.Collections.Generic;
+using Plugin.FastDefectCoat.Core.Visualization;
+
+namespace Plugin.FastDefectCoat.Core.Detection
+{
+    /// <summary>工作分辨率掩码行游程（同一行的一段连续列区间）。</summary>
+    internal struct MaskRun
+    {
+        public int Row;
+        public int Col1;
+        public int Col2;
+    }
+
+    /// <summary>统一实例管线中的证据提案：保留现有候选区域信息，并携带工作分辨率掩码与生成顺序。</summary>
+    internal sealed class DefectProposal
+    {
+        public GrayRefinedDefectRegion Region;
+        public int HillLabel;
+        public MaskRun[] Runs = new MaskRun[0];
+        public int MaskArea;
+        public int Order;
+        public int WorkMinRow = int.MaxValue;
+        public int WorkMaxRow = -1;
+        public int WorkMinCol = int.MaxValue;
+        public int WorkMaxCol = -1;
+
+        public GrayRefinedRegionSource Source { get { return Region.Source; } }
+        public bool IsLight { get { return Region.IsLight; } }
+        public double Score { get { return Region.Score; } }
+
+        public void FinalizeMask()
+        {
+            MaskArea = 0;
+            WorkMinRow = int.MaxValue;
+            WorkMaxRow = -1;
+            WorkMinCol = int.MaxValue;
+            WorkMaxCol = -1;
+            if (Runs == null) { Runs = new MaskRun[0]; return; }
+            for (int i = 0; i < Runs.Length; i++)
+            {
+                MaskRun r = Runs[i];
+                if (r.Col2 < r.Col1) continue;
+                MaskArea += r.Col2 - r.Col1 + 1;
+                if (r.Row < WorkMinRow) WorkMinRow = r.Row;
+                if (r.Row > WorkMaxRow) WorkMaxRow = r.Row;
+                if (r.Col1 < WorkMinCol) WorkMinCol = r.Col1;
+                if (r.Col2 > WorkMaxCol) WorkMaxCol = r.Col2;
+            }
+            if (MaskArea <= 0)
+            {
+                WorkMinRow = WorkMaxRow = WorkMinCol = WorkMaxCol = -1;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 统一实例合并器：所有来源提案进入同一连通图合并，作为唯一跨路径去重入口。
+    /// 同极性使用掩码重叠 + 灰度相似；异极性使用 bbox 高重叠/包含 + 掩码邻近配对。
+    /// </summary>
+    internal static class DefectInstanceConsolidator
+    {
+        public static List<GrayRefinedDefectRegion> Consolidate(List<DefectProposal> proposals,
+            GrayDefectRefineOptions options,
+            float[] work, bool[] workValid, int workW, int workH, float[] colProfile,
+            int srcW, int srcH, int originRow, int originCol)
+        {
+            List<GrayRefinedDefectRegion> output = new List<GrayRefinedDefectRegion>();
+            if (proposals == null || proposals.Count == 0) return output;
+            double maskCoverageMin = options == null ? 0.30 : options.ConsolidationMaskCoverageMin;
+            double hillCoverageMin = options == null ? 0.35 : options.ConsolidationHillCoverageMin;
+            double oppositeBoxCoverageMin = options == null ? 0.50 : options.ConsolidationOppositeBoxCoverageMin;
+            int maskGapMax = options == null ? 2 : Math.Max(0, options.ConsolidationMaskGapMax);
+            double nestedPeakRatio = options == null ? 1.05 : options.ConsolidationNestedPeakRatio;
+
+            int n = proposals.Count;
+            int[] parent = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                parent[i] = i;
+                if (proposals[i].MaskArea <= 0) proposals[i].FinalizeMask();
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                DefectProposal a = proposals[i];
+                if (a == null || a.Region == null) continue;
+                for (int j = i + 1; j < n; j++)
+                {
+                    DefectProposal b = proposals[j];
+                    if (b == null || b.Region == null) continue;
+                    if (Find(parent, i) == Find(parent, j)) continue;
+                    if (!BboxesOverlap(a.Region, b.Region)) continue;
+                    if (GrayDefectRefiner.OrientationConflict(a.Region, b.Region)) continue;
+                    if (IsProtectedNested(a, b, nestedPeakRatio)) continue;
+                    bool samePol = a.IsLight == b.IsLight;
+                    bool merge = false;
+
+                    long interMask = IntersectRuns(a.Runs, b.Runs);
+                    if (interMask > 0 && a.MaskArea > 0 && b.MaskArea > 0)
+                    {
+                        double minArea = Math.Min(a.MaskArea, b.MaskArea);
+                        double coverageMin = interMask / minArea;
+                        bool hillCoverage = false;
+                        if (a.Source == GrayRefinedRegionSource.Hill && interMask >= hillCoverageMin * a.MaskArea) hillCoverage = true;
+                        if (b.Source == GrayRefinedRegionSource.Hill && interMask >= hillCoverageMin * b.MaskArea) hillCoverage = true;
+                        if (coverageMin >= maskCoverageMin || hillCoverage)
+                        {
+                            if (!samePol || GraySimilar(a, b, work, workValid, workW, workH, colProfile,
+                                    srcW, srcH, originRow, originCol))
+                                merge = true;
+                        }
+                    }
+                    if (!merge)
+                    {
+                        long boxInter = BoxIntersectionArea(a.Region, b.Region);
+                        long boxMin = Math.Min(BoxArea(a.Region), BoxArea(b.Region));
+                        double boxCoverageMin = boxMin > 0 ? (double)boxInter / boxMin : 0;
+                        if (boxCoverageMin >= oppositeBoxCoverageMin)
+                        {
+                            if (!samePol)
+                            {
+                                // 异极性成对缺陷（亮暗伴生/DoG 正负旁瓣）：bbox 高重叠/包含且掩码邻近时合并为复合实例
+                                if (MaskGapWithin(a.Runs, b.Runs, maskGapMax)) merge = true;
+                            }
+                            else if (a.Source == b.Source && MaskGapWithin(a.Runs, b.Runs, maskGapMax))
+                            {
+                                // 同源同极性且掩码相邻的碎片合并，仍需灰度相似
+                                if (GraySimilar(a, b, work, workValid, workW, workH, colProfile,
+                                        srcW, srcH, originRow, originCol))
+                                    merge = true;
+                            }
+                        }
+                    }
+                    if (merge) Union(parent, i, j);
+                }
+            }
+
+            Dictionary<int, List<DefectProposal>> groups = new Dictionary<int, List<DefectProposal>>();
+            for (int i = 0; i < n; i++)
+            {
+                if (proposals[i] == null || proposals[i].Region == null) continue;
+                int root = Find(parent, i);
+                List<DefectProposal> list;
+                if (!groups.TryGetValue(root, out list))
+                {
+                    list = new List<DefectProposal>();
+                    groups[root] = list;
+                }
+                list.Add(proposals[i]);
+            }
+            List<KeyValuePair<int, DefectProposal>> reps = new List<KeyValuePair<int, DefectProposal>>();
+            foreach (KeyValuePair<int, List<DefectProposal>> kv in groups)
+            {
+                DefectProposal rep = null;
+                for (int i = 0; i < kv.Value.Count; i++)
+                {
+                    DefectProposal p = kv.Value[i];
+                    if (rep == null || BetterRepresentative(p, rep)) rep = p;
+                }
+                if (rep == null) continue;
+                // 合并实例输出并集外接框，保留被吸收候选的覆盖范围，避免 GT 命中下降
+                int minRow = rep.Region.Row1, maxRow = rep.Region.Row2;
+                int minCol = rep.Region.Col1, maxCol = rep.Region.Col2;
+                for (int i = 0; i < kv.Value.Count; i++)
+                {
+                    GrayRefinedDefectRegion r = kv.Value[i].Region;
+                    if (r == null) continue;
+                    if (r.Row1 < minRow) minRow = r.Row1;
+                    if (r.Row2 > maxRow) maxRow = r.Row2;
+                    if (r.Col1 < minCol) minCol = r.Col1;
+                    if (r.Col2 > maxCol) maxCol = r.Col2;
+                }
+                rep.Region.Row1 = minRow;
+                rep.Region.Row2 = maxRow;
+                rep.Region.Col1 = minCol;
+                rep.Region.Col2 = maxCol;
+                reps.Add(new KeyValuePair<int, DefectProposal>(rep.Order, rep));
+            }
+            reps.Sort((x, y) => x.Key.CompareTo(y.Key));
+            for (int i = 0; i < reps.Count; i++)
+            {
+                GrayRefinedDefectRegion region = reps[i].Value.Region;
+                region.Score = reps[i].Value.Score;
+                output.Add(region);
+            }
+            return output;
+        }
+
+        private static bool BetterRepresentative(DefectProposal a, DefectProposal b)
+        {
+            if (a.Score > b.Score + 1e-12) return true;
+            if (a.Score < b.Score - 1e-12) return false;
+            int pa = SourceRank(a.Source);
+            int pb = SourceRank(b.Source);
+            if (pa != pb) return pa < pb;
+            if (a.Region.PeakHeight > b.Region.PeakHeight + 1e-12) return true;
+            if (a.Region.PeakHeight < b.Region.PeakHeight - 1e-12) return false;
+            return a.Order < b.Order;
+        }
+
+        private static int SourceRank(GrayRefinedRegionSource source)
+        {
+            switch (source)
+            {
+                case GrayRefinedRegionSource.Hill: return 0;
+                case GrayRefinedRegionSource.WeakBlob: return 1;
+                case GrayRefinedRegionSource.VerticalSliver: return 2;
+                default: return 3;
+            }
+        }
+
+        private static bool IsProtectedNested(DefectProposal a, DefectProposal b, double peakRatio)
+        {
+            if (a.Source != b.Source || a.IsLight != b.IsLight) return false;
+            long areaA = Math.Max(1, a.MaskArea);
+            long areaB = Math.Max(1, b.MaskArea);
+            DefectProposal small = areaA <= areaB ? a : b;
+            DefectProposal large = areaA <= areaB ? b : a;
+            if (small.MaskArea * 2 > large.MaskArea) return false;
+            if (!BoxContains(large.Region, small.Region)) return false;
+            return small.Region.PeakHeight >= large.Region.PeakHeight * peakRatio;
+        }
+
+        private static bool GraySimilar(DefectProposal a, DefectProposal b,
+            float[] work, bool[] workValid, int workW, int workH, float[] colProfile,
+            int srcW, int srcH, int originRow, int originCol)
+        {
+            double ga = GrayDefectRefiner.BboxMeanResidual(a.Region, work, workValid, colProfile,
+                workW, workH, srcW, srcH, originRow, originCol);
+            double gb = GrayDefectRefiner.BboxMeanResidual(b.Region, work, workValid, colProfile,
+                workW, workH, srcW, srcH, originRow, originCol);
+            if (double.IsNaN(ga) || double.IsNaN(gb)) return true;
+            return Math.Abs(ga - gb) <= GrayDefectRefiner.GrayOverlapMaxDiff;
+        }
+
+        private static bool BboxesOverlap(GrayRefinedDefectRegion a, GrayRefinedDefectRegion b)
+        {
+            return !(a.Col2 < b.Col1 || b.Col2 < a.Col1 || a.Row2 < b.Row1 || b.Row2 < a.Row1);
+        }
+
+        private static bool BoxContains(GrayRefinedDefectRegion large, GrayRefinedDefectRegion small)
+        {
+            return large.Col1 <= small.Col1 && large.Col2 >= small.Col2
+                && large.Row1 <= small.Row1 && large.Row2 >= small.Row2;
+        }
+
+        private static long BoxArea(GrayRefinedDefectRegion r)
+        {
+            return Math.Max(1L, (long)(r.Col2 - r.Col1 + 1) * (r.Row2 - r.Row1 + 1));
+        }
+
+        private static long BoxIntersectionArea(GrayRefinedDefectRegion a, GrayRefinedDefectRegion b)
+        {
+            int ix1 = Math.Max(a.Col1, b.Col1);
+            int ix2 = Math.Min(a.Col2, b.Col2);
+            int iy1 = Math.Max(a.Row1, b.Row1);
+            int iy2 = Math.Min(a.Row2, b.Row2);
+            if (ix2 < ix1 || iy2 < iy1) return 0;
+            return (long)(ix2 - ix1 + 1) * (iy2 - iy1 + 1);
+        }
+
+        private static long IntersectRuns(MaskRun[] a, MaskRun[] b)
+        {
+            if (a == null || b == null || a.Length == 0 || b.Length == 0) return 0;
+            long total = 0;
+            int ia = 0, ib = 0;
+            while (ia < a.Length && ib < b.Length)
+            {
+                if (a[ia].Row < b[ib].Row) { ia++; continue; }
+                if (a[ia].Row > b[ib].Row) { ib++; continue; }
+                int row = a[ia].Row;
+                int ea = ia;
+                while (ea < a.Length && a[ea].Row == row) ea++;
+                int eb = ib;
+                while (eb < b.Length && b[eb].Row == row) eb++;
+                for (int x = ia; x < ea; x++)
+                {
+                    for (int y = ib; y < eb; y++)
+                    {
+                        int l = Math.Max(a[x].Col1, b[y].Col1);
+                        int r = Math.Min(a[x].Col2, b[y].Col2);
+                        if (r >= l) total += r - l + 1;
+                    }
+                }
+                ia = ea;
+                ib = eb;
+            }
+            return total;
+        }
+
+        private static bool MaskGapWithin(MaskRun[] a, MaskRun[] b, int gap)
+        {
+            if (a == null || b == null || a.Length == 0 || b.Length == 0) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                int rowMin = a[i].Row - gap;
+                int rowMax = a[i].Row + gap;
+                int idx = FirstRunAtOrAfter(b, rowMin);
+                for (int j = idx; j < b.Length && b[j].Row <= rowMax; j++)
+                {
+                    int colGap = 0;
+                    if (b[j].Col1 > a[i].Col2) colGap = b[j].Col1 - a[i].Col2 - 1;
+                    else if (a[i].Col1 > b[j].Col2) colGap = a[i].Col1 - b[j].Col2 - 1;
+                    if (colGap <= gap) return true;
+                }
+            }
+            return false;
+        }
+
+        private static int FirstRunAtOrAfter(MaskRun[] runs, int row)
+        {
+            int lo = 0, hi = runs.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) >> 1;
+                if (runs[mid].Row < row) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        }
+
+        public static MaskRun[] BuildRectRuns(int minRow, int maxRow, int minCol, int maxCol)
+        {
+            if (maxRow < minRow || maxCol < minCol) return new MaskRun[0];
+            MaskRun[] runs = new MaskRun[maxRow - minRow + 1];
+            for (int r = minRow; r <= maxRow; r++)
+                runs[r - minRow] = new MaskRun { Row = r, Col1 = minCol, Col2 = maxCol };
+            return runs;
+        }
+
+        private static int Find(int[] parent, int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
+        private static void Union(int[] parent, int a, int b)
+        {
+            int ra = Find(parent, a);
+            int rb = Find(parent, b);
+            if (ra != rb) parent[rb] = ra;
+        }
+    }
+}

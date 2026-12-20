@@ -45,9 +45,16 @@
     <Compile Include="MergeIsolationCheck.cs" />
     <Compile Include="MergeOptimizeCheck.cs" />
     <Compile Include="Prototype\WeakHysteresisCheck.cs" />
+    <Compile Include="Prototype\HillScorePrototype.cs" />
+    <Compile Include="Prototype\HillScoreCheck.cs" />
+    <Compile Include="Prototype\DefectOverlapCheck.cs" />
+    <Compile Include="Prototype\DefectConsolidationCheck.cs" />
     <Compile Include="OfflineEdgeOptimizer.cs" />
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\HysteresisRegionExtractor.cs">
       <Link>Algo\HysteresisRegionExtractor.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\DefectInstanceConsolidator.cs">
+      <Link>Algo\DefectInstanceConsolidator.cs</Link>
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayHillDetectionParams.cs">
       <Link>Algo\GrayHillDetectionParams.cs</Link>

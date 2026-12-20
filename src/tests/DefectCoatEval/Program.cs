@@ -56,6 +56,8 @@ namespace DefectCoatEval
             public double WeakLowRatio = 0.5;
             public bool WeakSweep = false;
             public bool WeakImages = false;
+            public bool HillScoreCheck = false;
+            public bool OverlapCheck = false;
             public string Diag = null;
             public string Only = null;
             public int MaxImages = 0;
@@ -197,7 +199,9 @@ namespace DefectCoatEval
                 int adaptiveFailures = RunAdaptiveSelfCheck();
                 int mergeFailures = RunMergeIsolationCheck();
                 int weakSpotFailures = RunWeakSpotThresholdCheck();
-                return (adaptiveFailures | mergeFailures | weakSpotFailures) == 0 ? 0 : 1;
+                int hillScoreFailures = RunHillScoreSelfCheck();
+                int consolidationFailures = RunDefectConsolidationSelfCheck();
+                return (adaptiveFailures | mergeFailures | weakSpotFailures | hillScoreFailures | consolidationFailures) == 0 ? 0 : 1;
             }
             if (opt.SortingCheck)
             {
@@ -214,6 +218,14 @@ namespace DefectCoatEval
             if (opt.WeakHysteresisCheck)
             {
                 return RunWeakHysteresisCheck(opt);
+            }
+            if (opt.HillScoreCheck)
+            {
+                return RunHillScoreCheck(opt);
+            }
+            if (opt.OverlapCheck)
+            {
+                return RunOverlapCheck(opt);
             }
             Console.WriteLine("测试根目录: " + opt.Root);
             Console.WriteLine("输出目录: " + opt.OutDir);
@@ -482,6 +494,12 @@ namespace DefectCoatEval
                         break;
                     case "--weak-images":
                         opt.WeakImages = true;
+                        break;
+                    case "--hill-score-check":
+                        opt.HillScoreCheck = true;
+                        break;
+                    case "--overlap-check":
+                        opt.OverlapCheck = true;
                         break;
                     case "--sorting-check":
                         opt.SortingCheck = true;

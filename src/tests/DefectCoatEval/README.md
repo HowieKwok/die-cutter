@@ -27,8 +27,23 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 # --adaptive-check      自适应原型边界自检（空图/平场/单峰/屏蔽阻断/NaN/平顶/负极性）
 # --merge-check         候选拼接/合并统计（分块合并否决、候选来源、GT 命中与逐图明细）
 # --weak-hysteresis-check 迁移后弱斑滞回/山丘紧挨暗亮合并自检与全量回归（--weak-low 低阈值倍率上限，--weak-sweep 多档扫描，--weak-images 导出标注图）
+# --hill-score-check     山丘评分离线对比（baseline/fixed05/rel50/rel60/rel70/max/rawTerrain/fixed05_rel60/fixed05_rel70/fixed05_rel80/fixed05_max × 多档检测分数，含自检与基线一致性门禁）
+# --overlap-check       候选重复/重叠离线诊断（默认 s=0.15 来源分布、bbox 重叠对、极性组合与验收指标）
 # --sorting-check       人工分拣归档服务自检（误判/漏判目录、文件名保留、覆盖、同路径与错误提示）
 ```
+
+## 山丘评分离线对比（`--hill-score-check`）
+
+只改测试工程、不改插件：`Prototype/HillScorePrototype.cs` 复刻插件 `ComputeHillScore` 并支持变体开关，`Prototype/HillScoreCheck.cs` 提供合成自检与全量对比（`--adaptive-check` 也会执行新增的 `hillscore-*` 自检）。
+
+- 变体：`baseline`（当前插件口径：主丘按阈值过滤后取最强主丘原始响应，平方指数 scale=30/power=2）、`oldTop3`（历史 Top-3 均值口径）、`fixed05`（历史解耦对照，固定主丘门槛 0.5 + Top-3）、`fixed05_max`、`rel50/rel60/rel70`（Top-3 前过滤低于最高主丘对应比例的弱峰）、`rawTerrain`（分峰地形改用未饱和原始响应 z）。
+- 口径：只替换 `Source=Hill` 的候选分数，其他来源保持 `Refine` 原分；按 `MapObviousnessToDetectionScoreThreshold(s)` 过滤；检测与 `Refine` 使用 `MapObviousnessToHillThreshold(s)` 与 `MapObviousnessToWeakThreshold(s)`；s 列表为 `0.15 / 0.30 / 0.50 / 0.60 / 0.70 / 0.80 / 0.90 / 1.00`，本模式不使用 `--tstd`。
+- 门禁：`baseline` 变体与插件 `Refine` 返回的 `Score` 必须一致（误差 ≤1e-9），不一致时命令返回非零并在报告列出差异。
+- 输出：`hill_score_summary.md`、`hill_score_variants.csv`（逐图 × s × 变体）、`hill_score_regions.csv`（逐山丘候选明细，含主丘数、maxRaw、相对过滤数、饱和格数、混合极性）、`hill_polarity_regions.csv`（混合极性候选主极性单侧评分 vs 对侧独立评分诊断）。
+
+## 候选重复/重叠诊断（`--overlap-check`）
+
+按插件默认检测分数（s=0.15：山丘阈值 0.5、弱斑阈值 0.15）跑完整 `Refine`（统一实例合并管线），统计来源分布、bbox 重叠对（交集/较小框面积 ≥0.2），输出 `overlap_summary.md`、`overlap_pairs.csv`、`overlap_regions.csv`、`overlap_images.csv`、`overlap_details.txt`。`overlapGeHalfWeak` 保留历史诊断字段，`samePolarity` 表示极性是否相同。
 
 ## 输出内容（`output/final/`）
 
