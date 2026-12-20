@@ -74,6 +74,9 @@ namespace Plugin.FastDefectCoat.Services
         /// <summary>后台执行期间暂停叠加层重绘，防止访问正在被释放或重建的结果 Region。</summary>
         private bool redrawSuspended;
 
+        /// <summary>原图模式：仅跳过检测/候选等叠加层绘制，ViewROI 框保持显示和可拖拽。</summary>
+        private bool originalOnly;
+
         /// <summary>
         /// 创建主图窗口适配器并启用 ViewROI 操作。
         /// 构造时只创建控制器和事件绑定，不读取图像，也不改变业务参数。
@@ -310,6 +313,14 @@ namespace Plugin.FastDefectCoat.Services
             Repaint();
         }
 
+        /// <summary>切换原图/渲染图显示：只改叠加层开关并重绘，不重置缩放和平移。</summary>
+        public void SetOriginalMode(bool originalOnly)
+        {
+            if (disposed || this.originalOnly == originalOnly) return;
+            this.originalOnly = originalOnly;
+            Repaint();
+        }
+
         /// <summary>请求 ViewROI 控制器重绘主图、ROI 和业务叠加区域。</summary>
         public void Repaint()
         {
@@ -397,6 +408,8 @@ namespace Plugin.FastDefectCoat.Services
         private void OnRedraw()
         {
             if (disposed || redrawSuspended) return;
+            // 原图模式跳过检测 ROI/屏蔽/候选框/结果叠加，ViewROI 框仍由 ViewROI 自身绘制
+            if (originalOnly) return;
             try
             {
                 if (HasObject(roiRegion))
