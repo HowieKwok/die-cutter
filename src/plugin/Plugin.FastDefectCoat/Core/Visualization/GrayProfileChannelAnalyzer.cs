@@ -53,6 +53,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             public float[] ColumnDev;
             public float[] ColumnZ;
             public float[] Window;
+            public int[] ColDarkCount;
+            public int[] ColValidCount;
         }
 
         [ThreadStatic]
@@ -77,6 +79,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 b.DarkCol = new byte[width];
                 b.ColumnDev = new float[width];
                 b.ColumnZ = new float[width];
+                b.ColDarkCount = new int[width];
+                b.ColValidCount = new int[width];
             }
             if (b.HeightCapacity < height)
             {
@@ -220,19 +224,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             if (darkLimit > 0)
             {
                 byte[] darkCol = scratch.DarkCol;
-                for (int x = 0; x < w; x++)
-                {
-                    int dark = 0, v = 0;
-                    for (int y = 0; y < h; y++)
-                    {
-                        int idx = y * w + x;
-                        if (!valid[idx]) continue;
-                        v++;
-                        if (work[idx] < darkLimit) dark++;
-                    }
-                    darkCol[x] = (byte)(v > 0 && dark * 2 >= v ? 1 : 0);
-                }
                 byte[] darkRow = scratch.DarkRow;
+                int[] colDark = scratch.ColDarkCount;
+                int[] colValid = scratch.ColValidCount;
+                Array.Clear(colDark, 0, w);
+                Array.Clear(colValid, 0, w);
+                // 行主序一次扫描同时统计行、列暗像素与有效像素，减少一次跨步列扫描
                 for (int y = 0; y < h; y++)
                 {
                     int off = y * w, dark = 0, v = 0;
@@ -241,10 +238,17 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                         int idx = off + x;
                         if (!valid[idx]) continue;
                         v++;
-                        if (work[idx] < darkLimit) dark++;
+                        if (work[idx] < darkLimit)
+                        {
+                            dark++;
+                            colDark[x]++;
+                        }
+                        colValid[x]++;
                     }
                     darkRow[y] = (byte)(v > 0 && dark * 2 >= v ? 1 : 0);
                 }
+                for (int x = 0; x < w; x++)
+                    darkCol[x] = (byte)(colValid[x] > 0 && colDark[x] * 2 >= colValid[x] ? 1 : 0);
                 int minCols = Math.Max(4, (int)Math.Ceiling(w * BackgroundBandMinRatio));
                 int minRows = Math.Max(4, (int)Math.Ceiling(h * BackgroundBandMinRatio));
                 int run = 0;
@@ -326,8 +330,31 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             double intScale = GrayAnomalyEnhancer.VIntScale * brightnessScale;
             for (int x = 0; x < w; x++)
             {
-                for (int k = -10; k <= 10; k++) window[k + 10] = colProfile[ReflectIndex(x + k, w)];
-                Array.Sort(window, 0, 21);
+                bool hasNaN = false;
+                for (int k = -10; k <= 10; k++)
+                {
+                    float wv = colProfile[ReflectIndex(x + k, w)];
+                    window[k + 10] = wv;
+                    if (float.IsNaN(wv)) hasNaN = true;
+                }
+                if (hasNaN)
+                {
+                    Array.Sort(window, 0, 21);
+                }
+                else
+                {
+                    for (int si = 1; si < 21; si++)
+                    {
+                        float sv = window[si];
+                        int sj = si - 1;
+                        while (sj >= 0 && window[sj] > sv)
+                        {
+                            window[sj + 1] = window[sj];
+                            sj--;
+                        }
+                        window[sj + 1] = sv;
+                    }
+                }
                 float d = colProfile[x] - window[10];
                 deviation[x] = d;
                 double ad = Math.Abs(d);

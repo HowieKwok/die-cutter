@@ -12,6 +12,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         [ThreadStatic] private static int[] tlsRankBins;
         [ThreadStatic] private static int[] tlsLocalRanks;
         [ThreadStatic] private static float[] tlsResults;
+        [ThreadStatic] private static int[] tlsGroupBins;
+        [ThreadStatic] private static int[] tlsGroupStarts;
+        [ThreadStatic] private static int[] tlsGroupEnds;
+        [ThreadStatic] private static int[] tlsGroupOffsets;
+        [ThreadStatic] private static int[] tlsGroupCounts;
+        [ThreadStatic] private static int[] tlsGroupCursors;
+        [ThreadStatic] private static int[] tlsBinGroupStamp;
+        [ThreadStatic] private static int[] tlsBinGroupIndex;
+        [ThreadStatic] private static int tlsBinGroupGeneration;
 
         public static int[] TlsRanks(int needed)
         {
@@ -29,6 +38,43 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         {
             if (tlsLocalRanks == null || tlsLocalRanks.Length < needed) tlsLocalRanks = new int[Math.Max(8, needed)];
             return tlsLocalRanks;
+        }
+
+        private static void EnsureGroups(int needed)
+        {
+            if (tlsGroupBins == null || tlsGroupBins.Length < needed)
+            {
+                int cap = Math.Max(8, needed);
+                tlsGroupBins = new int[cap];
+                tlsGroupStarts = new int[cap];
+                tlsGroupEnds = new int[cap];
+                tlsGroupOffsets = new int[cap];
+                tlsGroupCounts = new int[cap];
+                tlsGroupCursors = new int[cap];
+            }
+        }
+
+        private static void InitBinGroupMap(int bins, int groupCount)
+        {
+            if (tlsBinGroupStamp == null || tlsBinGroupStamp.Length < bins)
+            {
+                tlsBinGroupStamp = new int[Math.Max(16, bins)];
+                tlsBinGroupIndex = new int[Math.Max(16, bins)];
+                tlsBinGroupGeneration = 0;
+            }
+            int gen = tlsBinGroupGeneration + 1;
+            if (gen <= 0)
+            {
+                Array.Clear(tlsBinGroupStamp, 0, tlsBinGroupStamp.Length);
+                gen = 1;
+            }
+            tlsBinGroupGeneration = gen;
+            for (int gi = 0; gi < groupCount; gi++)
+            {
+                int bin = tlsGroupBins[gi];
+                tlsBinGroupStamp[bin] = gen;
+                tlsBinGroupIndex[bin] = gi;
+            }
         }
 
         public static float[] TlsResults(int needed)
@@ -80,6 +126,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 localRanks[bi] = Math.Max(0, counts[bins - 1] - 1);
                 bi++;
             }
+            EnsureGroups(rankCount);
+            int groupCount = 0;
+            int totalNeeded = 0;
             int g = 0;
             while (g < rankCount)
             {
@@ -89,35 +138,63 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 if (bin < 0) bin = 0;
                 if (bin >= bins) bin = bins - 1;
                 int binCount = counts[bin];
-                if (tlsTemp == null || tlsTemp.Length < binCount) tlsTemp = new float[Math.Max(16, binCount)];
-                float[] temp = tlsTemp;
-                int m = 0;
-                for (int i = 0; i < count && m < binCount; i++)
+                tlsGroupBins[groupCount] = bin;
+                tlsGroupStarts[groupCount] = g;
+                tlsGroupEnds[groupCount] = gEnd;
+                tlsGroupOffsets[groupCount] = totalNeeded;
+                tlsGroupCounts[groupCount] = binCount;
+                tlsGroupCursors[groupCount] = 0;
+                totalNeeded += binCount;
+                groupCount++;
+                g = gEnd;
+            }
+            if (tlsTemp == null || tlsTemp.Length < totalNeeded) tlsTemp = new float[Math.Max(16, totalNeeded)];
+            float[] temp = tlsTemp;
+            if (totalNeeded > 0)
+            {
+                InitBinGroupMap(bins, groupCount);
+                int stampGen = tlsBinGroupGeneration;
+                int[] binStamp = tlsBinGroupStamp;
+                int[] binIndex = tlsBinGroupIndex;
+                // 一次扫描收集所有目标桶，桶内元素顺序与逐桶扫描一致
+                for (int i = 0; i < count; i++)
                 {
                     float v = data[i];
                     int b = (int)((v - minVal) * scale);
                     if (b < 0) b = 0; else if (b >= bins) b = bins - 1;
-                    if (b == bin) temp[m++] = v;
+                    if (binStamp[b] != stampGen) continue;
+                    int gi = binIndex[b];
+                    int cursor = tlsGroupCursors[gi];
+                    if (cursor < tlsGroupCounts[gi])
+                    {
+                        temp[tlsGroupOffsets[gi] + cursor] = v;
+                        tlsGroupCursors[gi] = cursor + 1;
+                    }
                 }
+            }
+            for (int gi = 0; gi < groupCount; gi++)
+            {
+                int start = tlsGroupStarts[gi];
+                int end = tlsGroupEnds[gi];
+                int m = tlsGroupCursors[gi];
                 if (m == 0)
                 {
-                    for (int r = g; r < gEnd; r++) results[r] = minVal;
-                    g = gEnd;
+                    for (int r = start; r < end; r++) results[r] = minVal;
                     continue;
                 }
+                int baseOff = tlsGroupOffsets[gi];
                 int lastK = -1;
                 float lastVal = 0f;
-                for (int r = g; r < gEnd; r++)
+                for (int r = start; r < end; r++)
                 {
                     int k = localRanks[r];
                     if (k < 0) k = 0;
                     if (k >= m) k = m - 1;
                     if (k == lastK) { results[r] = lastVal; continue; }
-                    lastVal = QuickSelect(temp, 0, m - 1, k);
+                    lastVal = QuickSelect(temp, baseOff, baseOff + m - 1, baseOff + k);
                     lastK = k;
                     results[r] = lastVal;
                 }
-                g = gEnd;
             }
         }
 

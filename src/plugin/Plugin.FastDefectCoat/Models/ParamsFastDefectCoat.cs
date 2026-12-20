@@ -216,9 +216,13 @@ namespace Plugin.FastDefectCoat.Models
 
         #region 判定标准
 
-        /// <summary>三维统计网格最大边格数。</summary>
+        /// <summary>三维统计网格最大边格数（兼容旧 XML 保留字段；插件固定使用默认网格 128）。</summary>
         [Description("三维统计网格最大边格数")]
-        public int HillGridSize { get; set; } = GraySurfaceNormalizer.DefaultMaxGridSize;
+        public int HillGridSize
+        {
+            get => GraySurfaceNormalizer.DefaultMaxGridSize;
+            set { }
+        }
 
         /// <summary>
         /// 检测分数：范围 0.01~1，默认 0.15（等价原默认基线）。

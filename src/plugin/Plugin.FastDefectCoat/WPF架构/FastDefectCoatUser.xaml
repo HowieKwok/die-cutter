@@ -434,8 +434,6 @@
                                                TextWrapping="Wrap" Margin="0,0,0,8"/>
                                     <GroupBox Header="判定标准" Style="{StaticResource GroupBoxStyle}">
                                         <UniformGrid Columns="4">
-                                            <TextBlock Text="网格最大边格数"/>
-                                            <ComboBox ItemsSource="{Binding HillGridSizeOptions}" SelectedItem="{Binding HillGridSize, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
                                             <TextBlock Text="灰度均值"/>
                                             <ctrl:NumericBox Value="{Binding RoiBrightnessGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="19" Maximum="255" Increment="1" DecimalPlaces="0"/>
                                             <TextBlock Text="检测分数"/>

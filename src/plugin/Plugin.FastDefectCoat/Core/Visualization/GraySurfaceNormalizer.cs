@@ -21,6 +21,90 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private static float[] tlsCellLineMagBuffer;
         [ThreadStatic]
         private static float[] tlsCellBlobMagBuffer;
+        [ThreadStatic]
+        private static GridBufferSet tlsGridBuffers;
+
+        /// <summary>网格聚合缓冲集合：仅在 reuseBuffers=true 时按线程复用，语义与既有工作缓冲复用一致。</summary>
+        private sealed class GridBufferSet
+        {
+            public int Rows;
+            public int Cols;
+            public double[] CellValues;
+            public float[,] RawSnrGrid;
+            public bool[,] MaskedGrid;
+            public float[,] Heights;
+            public float[,] LineHeightGrid;
+            public float[,] BlobHeightGrid;
+            public float[,] LineContrastGrid;
+            public float[,] BlobContrastGrid;
+            public float[,] Cos2Grid;
+            public float[,] Sin2Grid;
+            public float[,] CoherenceGrid;
+            public float[,] SupportLengthGrid;
+            public float[,] SupportRatioGrid;
+            public float[,] LineScaleGrid;
+            public float[,] BlobScaleGrid;
+            public byte[,] DominantTypeGrid;
+            public sbyte[,] PolarityGrid;
+            public bool[,] HasStructureGrid;
+        }
+
+        private static GridBufferSet AcquireGridBuffers(int rows, int cols, bool hasStructure)
+        {
+            GridBufferSet b = tlsGridBuffers;
+            if (b == null || b.Rows != rows || b.Cols != cols)
+            {
+                b = new GridBufferSet
+                {
+                    Rows = rows,
+                    Cols = cols,
+                    CellValues = new double[rows * cols],
+                    RawSnrGrid = new float[rows, cols],
+                    MaskedGrid = new bool[rows, cols],
+                    Heights = new float[rows, cols]
+                };
+                tlsGridBuffers = b;
+            }
+            if (hasStructure && b.LineHeightGrid == null)
+            {
+                b.LineHeightGrid = new float[rows, cols];
+                b.BlobHeightGrid = new float[rows, cols];
+                b.LineContrastGrid = new float[rows, cols];
+                b.BlobContrastGrid = new float[rows, cols];
+                b.Cos2Grid = new float[rows, cols];
+                b.Sin2Grid = new float[rows, cols];
+                b.CoherenceGrid = new float[rows, cols];
+                b.SupportLengthGrid = new float[rows, cols];
+                b.SupportRatioGrid = new float[rows, cols];
+                b.LineScaleGrid = new float[rows, cols];
+                b.BlobScaleGrid = new float[rows, cols];
+                b.DominantTypeGrid = new byte[rows, cols];
+                b.PolarityGrid = new sbyte[rows, cols];
+                b.HasStructureGrid = new bool[rows, cols];
+            }
+            return b;
+        }
+
+        private static void ClearGridBuffers(GridBufferSet b, bool hasStructure)
+        {
+            Array.Clear(b.RawSnrGrid, 0, b.RawSnrGrid.Length);
+            Array.Clear(b.MaskedGrid, 0, b.MaskedGrid.Length);
+            if (!hasStructure) return;
+            Array.Clear(b.LineHeightGrid, 0, b.LineHeightGrid.Length);
+            Array.Clear(b.BlobHeightGrid, 0, b.BlobHeightGrid.Length);
+            Array.Clear(b.LineContrastGrid, 0, b.LineContrastGrid.Length);
+            Array.Clear(b.BlobContrastGrid, 0, b.BlobContrastGrid.Length);
+            Array.Clear(b.Cos2Grid, 0, b.Cos2Grid.Length);
+            Array.Clear(b.Sin2Grid, 0, b.Sin2Grid.Length);
+            Array.Clear(b.CoherenceGrid, 0, b.CoherenceGrid.Length);
+            Array.Clear(b.SupportLengthGrid, 0, b.SupportLengthGrid.Length);
+            Array.Clear(b.SupportRatioGrid, 0, b.SupportRatioGrid.Length);
+            Array.Clear(b.LineScaleGrid, 0, b.LineScaleGrid.Length);
+            Array.Clear(b.BlobScaleGrid, 0, b.BlobScaleGrid.Length);
+            Array.Clear(b.DominantTypeGrid, 0, b.DominantTypeGrid.Length);
+            Array.Clear(b.PolarityGrid, 0, b.PolarityGrid.Length);
+            Array.Clear(b.HasStructureGrid, 0, b.HasStructureGrid.Length);
+        }
 
         private static float[] RentCellBuffer(float[] current, int length)
         {
@@ -162,9 +246,14 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int featureWidth = feature.Width;
             int featureHeight = feature.Height;
             int gridCount = gridWidth * gridHeight;
-            double[] cellValues = new double[gridCount];
-            float[,] rawSnrGrid = new float[gridHeight, gridWidth];
-            bool[,] maskedGrid = new bool[gridHeight, gridWidth];
+            GrayStructureFrame structureFrame = feature.Signals == null ? null : feature.Signals.Structure;
+            bool hasStructure = structureFrame != null
+                && structureFrame.Width == featureWidth && structureFrame.Height == featureHeight;
+            GridBufferSet gridBuf = reuseBuffers ? AcquireGridBuffers(gridHeight, gridWidth, hasStructure) : null;
+            if (gridBuf != null) ClearGridBuffers(gridBuf, hasStructure);
+            double[] cellValues = gridBuf != null ? gridBuf.CellValues : new double[gridCount];
+            float[,] rawSnrGrid = gridBuf != null ? gridBuf.RawSnrGrid : new float[gridHeight, gridWidth];
+            bool[,] maskedGrid = gridBuf != null ? gridBuf.MaskedGrid : new bool[gridHeight, gridWidth];
             double maxPositive = 0;
             double maxNegative = 0;
             int maskedPixelCount = CountMaskedPixels(localMasks);
@@ -175,27 +264,40 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             float[] featureMap = feature.Feature;
             float[] heightMap = feature.HeightMap;
             bool[] outputValidMap = feature.OutputValid;
-            GrayStructureFrame structureFrame = feature.Signals == null ? null : feature.Signals.Structure;
-            bool hasStructure = structureFrame != null
-                && structureFrame.Width == featureWidth && structureFrame.Height == featureHeight;
-            float[,] lineHeightGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] blobHeightGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] lineContrastGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] blobContrastGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] cos2Grid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] sin2Grid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] coherenceGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] supportLengthGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] supportRatioGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] lineScaleGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            float[,] blobScaleGrid = hasStructure ? new float[gridHeight, gridWidth] : null;
-            byte[,] dominantTypeGrid = hasStructure ? new byte[gridHeight, gridWidth] : null;
-            sbyte[,] polarityGrid = hasStructure ? new sbyte[gridHeight, gridWidth] : null;
-            bool[,] hasStructureGrid = hasStructure ? new bool[gridHeight, gridWidth] : null;
+            float[,] lineHeightGrid = hasStructure ? (gridBuf != null ? gridBuf.LineHeightGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] blobHeightGrid = hasStructure ? (gridBuf != null ? gridBuf.BlobHeightGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] lineContrastGrid = hasStructure ? (gridBuf != null ? gridBuf.LineContrastGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] blobContrastGrid = hasStructure ? (gridBuf != null ? gridBuf.BlobContrastGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] cos2Grid = hasStructure ? (gridBuf != null ? gridBuf.Cos2Grid : new float[gridHeight, gridWidth]) : null;
+            float[,] sin2Grid = hasStructure ? (gridBuf != null ? gridBuf.Sin2Grid : new float[gridHeight, gridWidth]) : null;
+            float[,] coherenceGrid = hasStructure ? (gridBuf != null ? gridBuf.CoherenceGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] supportLengthGrid = hasStructure ? (gridBuf != null ? gridBuf.SupportLengthGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] supportRatioGrid = hasStructure ? (gridBuf != null ? gridBuf.SupportRatioGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] lineScaleGrid = hasStructure ? (gridBuf != null ? gridBuf.LineScaleGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] blobScaleGrid = hasStructure ? (gridBuf != null ? gridBuf.BlobScaleGrid : new float[gridHeight, gridWidth]) : null;
+            byte[,] dominantTypeGrid = hasStructure ? (gridBuf != null ? gridBuf.DominantTypeGrid : new byte[gridHeight, gridWidth]) : null;
+            sbyte[,] polarityGrid = hasStructure ? (gridBuf != null ? gridBuf.PolarityGrid : new sbyte[gridHeight, gridWidth]) : null;
+            bool[,] hasStructureGrid = hasStructure ? (gridBuf != null ? gridBuf.HasStructureGrid : new bool[gridHeight, gridWidth]) : null;
             double[] rowMaxPositive = new double[gridHeight];
             double[] rowMaxNegative = new double[gridHeight];
             int[] rowMaskedCells = new int[gridHeight];
 
+            float[] sLineHeight = hasStructure ? structureFrame.LineHeight : null;
+            float[] sBlobHeight = hasStructure ? structureFrame.BlobHeight : null;
+            float[] sLineContrastGray = hasStructure ? structureFrame.LineContrastGray : null;
+            float[] sBlobContrastGray = hasStructure ? structureFrame.BlobContrastGray : null;
+            float[] sOrientationCos2 = hasStructure ? structureFrame.OrientationCos2 : null;
+            float[] sOrientationSin2 = hasStructure ? structureFrame.OrientationSin2 : null;
+            float[] sCoherence = hasStructure ? structureFrame.Coherence : null;
+            float[] sSupportLength = hasStructure ? structureFrame.SupportLength : null;
+            float[] sSupportRatio = hasStructure ? structureFrame.SupportRatio : null;
+            float[] sLineZ = hasStructure ? structureFrame.LineZ : null;
+            byte[] sLineScale = hasStructure ? structureFrame.LineScale : null;
+            float[] sBlobZ = hasStructure ? structureFrame.BlobZ : null;
+            byte[] sBlobScale = hasStructure ? structureFrame.BlobScale : null;
+            float[] sCombinedZ = hasStructure ? structureFrame.CombinedZ : null;
+            byte[] sDominantType = hasStructure ? structureFrame.DominantType : null;
+            sbyte[] sPolarity = hasStructure ? structureFrame.Polarity : null;
             // 网格聚合按行并行：并行度按网格总格数动态缩放，小网格自动退回串行
             ParallelWork.RunByWork(gridHeight, gridCount, 1024, cancellationToken, gy =>
             {
@@ -253,6 +355,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                         continue;
                     }
 
+                    int cellPixelCapacity = (frEnd - frStart) * (fcEnd - fcStart);
+                    bool useCellBuffers = cellPixelCapacity > 10;
                     int nz = 0;
                     int rawNz = 0;
                     double maxAbs = 0;
@@ -292,7 +396,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                                 double rawAbs = Math.Abs(rawValue);
                                 if (rawAbs > 0 && rawNz < cellBufferLimit)
                                 {
-                                    cellRawMagBuffer[rawNz++] = (float)rawAbs;
+                                    if (useCellBuffers) cellRawMagBuffer[rawNz] = (float)rawAbs;
+                                    rawNz++;
                                     if (rawAbs > rawMaxAbs)
                                     {
                                         rawMaxAbs = rawAbs;
@@ -305,7 +410,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                             double abs = Math.Abs(value);
                             if (abs > 0 && nz < cellBufferLimit)
                             {
-                                cellMagBuffer[nz++] = (float)abs;
+                                if (useCellBuffers) cellMagBuffer[nz] = (float)abs;
+                                nz++;
                                 if (abs > maxAbs)
                                 {
                                     maxAbs = abs;
@@ -314,51 +420,53 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                             }
                             if (hasStructure)
                             {
-                                float lh = structureFrame.LineHeight[featureIndex];
+                                float lh = sLineHeight[featureIndex];
                                 double lah = Math.Abs(lh);
                                 if (lah > 0 && lineNz < cellBufferLimit)
                                 {
-                                    cellLineMagBuffer[lineNz++] = (float)lah;
+                                    if (useCellBuffers) cellLineMagBuffer[lineNz] = (float)lah;
+                                    lineNz++;
                                     if (lah > lineMaxAbs) { lineMaxAbs = lah; lineMaxSigned = lh; }
                                 }
-                                float bh = structureFrame.BlobHeight[featureIndex];
+                                float bh = sBlobHeight[featureIndex];
                                 double bah = Math.Abs(bh);
                                 if (bah > 0 && blobNz < cellBufferLimit)
                                 {
-                                    cellBlobMagBuffer[blobNz++] = (float)bah;
+                                    if (useCellBuffers) cellBlobMagBuffer[blobNz] = (float)bah;
+                                    blobNz++;
                                     if (bah > blobMaxAbs) { blobMaxAbs = bah; blobMaxSigned = bh; }
                                 }
-                                float lc = structureFrame.LineContrastGray[featureIndex];
+                                float lc = sLineContrastGray[featureIndex];
                                 double lca = Math.Abs(lc);
                                 if (lca > lineContrastAbs) { lineContrastAbs = lca; lineContrastSigned = lc; }
-                                float bc = structureFrame.BlobContrastGray[featureIndex];
+                                float bc = sBlobContrastGray[featureIndex];
                                 double bca = Math.Abs(bc);
                                 if (bca > blobContrastAbs) { blobContrastAbs = bca; blobContrastSigned = bc; }
-                                double lw = Math.Abs(structureFrame.LineZ[featureIndex]);
+                                double lw = Math.Abs(sLineZ[featureIndex]);
                                 if (lw > 0)
                                 {
-                                    double c2 = structureFrame.OrientationCos2[featureIndex];
-                                    double s2 = structureFrame.OrientationSin2[featureIndex];
+                                    double c2 = sOrientationCos2[featureIndex];
+                                    double s2 = sOrientationSin2[featureIndex];
                                     sumCos2 += c2 * lw;
                                     sumSin2 += s2 * lw;
-                                    sumCoh += structureFrame.Coherence[featureIndex] * lw;
-                                    sumSuppLen += structureFrame.SupportLength[featureIndex] * lw;
-                                    sumSuppRatio += structureFrame.SupportRatio[featureIndex] * lw;
-                                    sumLineScale += structureFrame.LineScale[featureIndex] * lw;
+                                    sumCoh += sCoherence[featureIndex] * lw;
+                                    sumSuppLen += sSupportLength[featureIndex] * lw;
+                                    sumSuppRatio += sSupportRatio[featureIndex] * lw;
+                                    sumLineScale += sLineScale[featureIndex] * lw;
                                     sumLineW += lw;
                                 }
-                                double bw = Math.Abs(structureFrame.BlobZ[featureIndex]);
+                                double bw = Math.Abs(sBlobZ[featureIndex]);
                                 if (bw > 0)
                                 {
-                                    sumBlobScale += structureFrame.BlobScale[featureIndex] * bw;
+                                    sumBlobScale += sBlobScale[featureIndex] * bw;
                                     sumBlobW += bw;
                                 }
-                                double cw = Math.Abs(structureFrame.CombinedZ[featureIndex]);
+                                double cw = Math.Abs(sCombinedZ[featureIndex]);
                                 if (cw > structMaxAbs)
                                 {
                                     structMaxAbs = cw;
-                                    cellDomType = structureFrame.DominantType[featureIndex];
-                                    cellPolarity = structureFrame.Polarity[featureIndex];
+                                    cellDomType = sDominantType[featureIndex];
+                                    cellPolarity = sPolarity[featureIndex];
                                 }
                             }
                         }
@@ -381,7 +489,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                         }
                         else
                         {
-                            Array.Sort(cellRawMagBuffer, 0, rawNz);
+                            SmallSortAscending(cellRawMagBuffer, rawNz);
                             double rawSum = 0;
                             for (int i = rawNz - rawTopCount; i < rawNz; i++) rawSum += cellRawMagBuffer[i];
                             rawMagnitude = rawSum / rawTopCount;
@@ -404,7 +512,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     }
                     else
                     {
-                        Array.Sort(cellMagBuffer, 0, nz);
+                        SmallSortAscending(cellMagBuffer, nz);
                         double sum = 0;
                         for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
                         magnitude = sum / topCount;
@@ -413,8 +521,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     cellValues[cellIndex] = signedValue;
                     if (hasStructure)
                     {
-                        lineHeightGrid[gy, gx] = AggregateTopMagnitude(cellLineMagBuffer, lineNz, lineMaxSigned);
-                        blobHeightGrid[gy, gx] = AggregateTopMagnitude(cellBlobMagBuffer, blobNz, blobMaxSigned);
+                        lineHeightGrid[gy, gx] = AggregateTopMagnitude(cellLineMagBuffer, lineNz, lineMaxSigned, lineMaxAbs);
+                        blobHeightGrid[gy, gx] = AggregateTopMagnitude(cellBlobMagBuffer, blobNz, blobMaxSigned, blobMaxAbs);
                         lineContrastGrid[gy, gx] = (float)lineContrastSigned;
                         blobContrastGrid[gy, gx] = (float)blobContrastSigned;
                         if (sumLineW > 1e-9)
@@ -456,7 +564,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 return CreateEmpty(floatGray, byteGray, source.Row0, source.Col0, width, height,
                     ignoredCount, clippedMasks.ToArray());
 
-            float[,] heights = new float[gridHeight, gridWidth];
+            float[,] heights = gridBuf != null ? gridBuf.Heights : new float[gridHeight, gridWidth];
             bool anyNonZero = false;
             for (int gy = 0; gy < gridHeight; gy++)
             {
@@ -595,24 +703,40 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         }
 
         /// <summary>按与显示网格相同的块聚合规则生成判定高度网格（对比度无关基线高度）。</summary>
-        private static float AggregateTopMagnitude(float[] magBuffer, int count, double maxSigned)
+        private static float AggregateTopMagnitude(float[] magBuffer, int count, double maxSigned, double maxAbs)
         {
             if (count <= 0) return 0f;
             int topCount = Math.Max(1, (count + 9) / 10);
             double magnitude;
             if (topCount == 1)
             {
-                Array.Sort(magBuffer, 0, count);
-                magnitude = magBuffer[count - 1];
+                // 与排序后取最大值完全等价，省去每格排序
+                magnitude = (float)maxAbs;
             }
             else
             {
-                Array.Sort(magBuffer, 0, count);
+                SmallSortAscending(magBuffer, count);
                 double sum = 0;
                 for (int i = count - topCount; i < count; i++) sum += magBuffer[i];
                 magnitude = sum / topCount;
             }
             return (float)(maxSigned >= 0 ? magnitude : -magnitude);
+        }
+
+        /// <summary>小数组升序插入排序：与 Array.Sort 产生相同升序结果，避免每格排序调用开销。</summary>
+        private static void SmallSortAscending(float[] data, int count)
+        {
+            for (int i = 1; i < count; i++)
+            {
+                float v = data[i];
+                int j = i - 1;
+                while (j >= 0 && data[j] > v)
+                {
+                    data[j + 1] = data[j];
+                    j--;
+                }
+                data[j + 1] = v;
+            }
         }
 
         private static float[,] AggregateHeightGrid(float[] heightMap, bool[] outputValidMap,

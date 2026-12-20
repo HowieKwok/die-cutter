@@ -98,7 +98,7 @@ namespace
         {
             unsigned hc = std::thread::hardware_concurrency();
             if (hc == 0) hc = 4;
-            if (hc > 12) hc = 12;
+            if (hc > 16) hc = 16;
             threadCount_ = (int)hc;
             workerCount_ = threadCount_ - 1;
             workers_.reserve(workerCount_);
@@ -601,6 +601,12 @@ namespace
     // AVX2 精确字节块求和：32 字节一批，sad_epu8 累加到 4 个 64 位通道，结果与逐字节 double 累加精确相等
     static inline unsigned long long SumBytesAvx2(const unsigned char* p, int n)
     {
+        if (n < 16)
+        {
+            unsigned long long smallSum = 0;
+            for (int i = 0; i < n; ++i) smallSum += p[i];
+            return smallSum;
+        }
         unsigned long long tailSum = 0;
         int i = 0;
         __m256i acc = _mm256_setzero_si256();
@@ -1389,8 +1395,6 @@ namespace
     };
 
     static std::vector<float> g_v2Arena;
-    static std::vector<double> g_v2PrefV;
-    static std::vector<double> g_v2PrefW;
 
     static inline int v2_mirror(int i, int n)
     {
@@ -1404,57 +1408,74 @@ namespace
     }
 
     static void v2_box_blur_weighted(const float* src, const float* weight, int w, int h, int radius,
-        float* dst, float* tmpV, float* tmpW)
+        float* dst, float* tmpV, float* tmpW, WorkPool& pool)
     {
         if (radius < 0) radius = 0;
         int r = radius;
         int maxLen = std::max(w, h) + 1;
-        if ((int)g_v2PrefV.size() < maxLen) g_v2PrefV.resize(maxLen);
-        if ((int)g_v2PrefW.size() < maxLen) g_v2PrefW.resize(maxLen);
-        double* prefV = g_v2PrefV.data();
-        double* prefW = g_v2PrefW.data();
-        for (int y = 0; y < h; ++y)
+        int grainH = std::max(1, h / (pool.Threads() * 3));
+        if (grainH > 8) grainH = 8;
+        // 行/列独立计算，每条前缀和仍按原顺序累加，结果与串行逐位一致
+        pool.ParallelFor(0, h, grainH, [&](int ys, int ye)
         {
-            int off = y * w;
-            prefV[0] = 0.0;
-            prefW[0] = 0.0;
-            for (int x = 0; x < w; ++x)
+            static thread_local std::vector<double> prefV, prefW;
+            if ((int)prefV.size() < maxLen) prefV.resize(maxLen);
+            if ((int)prefW.size() < maxLen) prefW.resize(maxLen);
+            double* pv = prefV.data();
+            double* pw = prefW.data();
+            for (int y = ys; y < ye; ++y)
             {
-                int idx = off + x;
-                double wt = (double)weight[idx];
-                prefV[x + 1] = prefV[x] + (double)src[idx] * wt;
-                prefW[x + 1] = prefW[x] + wt;
+                int off = y * w;
+                pv[0] = 0.0;
+                pw[0] = 0.0;
+                for (int x = 0; x < w; ++x)
+                {
+                    int idx = off + x;
+                    double wt = (double)weight[idx];
+                    pv[x + 1] = pv[x] + (double)src[idx] * wt;
+                    pw[x + 1] = pw[x] + wt;
+                }
+                for (int x = 0; x < w; ++x)
+                {
+                    int l = x - r;
+                    if (l < 0) l = 0;
+                    int rr = x + r + 1;
+                    if (rr > w) rr = w;
+                    tmpV[off + x] = (float)(pv[rr] - pv[l]);
+                    tmpW[off + x] = (float)(pw[rr] - pw[l]);
+                }
             }
-            for (int x = 0; x < w; ++x)
-            {
-                int l = x - r;
-                if (l < 0) l = 0;
-                int rr = x + r + 1;
-                if (rr > w) rr = w;
-                tmpV[off + x] = (float)(prefV[rr] - prefV[l]);
-                tmpW[off + x] = (float)(prefW[rr] - prefW[l]);
-            }
-        }
-        for (int x = 0; x < w; ++x)
+        });
+        int grainW = std::max(1, w / (pool.Threads() * 3));
+        if (grainW > 8) grainW = 8;
+        pool.ParallelFor(0, w, grainW, [&](int xs, int xe)
         {
-            prefV[0] = 0.0;
-            prefW[0] = 0.0;
-            for (int y = 0; y < h; ++y)
+            static thread_local std::vector<double> prefV, prefW;
+            if ((int)prefV.size() < maxLen) prefV.resize(maxLen);
+            if ((int)prefW.size() < maxLen) prefW.resize(maxLen);
+            double* pv = prefV.data();
+            double* pw = prefW.data();
+            for (int x = xs; x < xe; ++x)
             {
-                int idx = y * w + x;
-                prefV[y + 1] = prefV[y] + (double)tmpV[idx];
-                prefW[y + 1] = prefW[y] + (double)tmpW[idx];
+                pv[0] = 0.0;
+                pw[0] = 0.0;
+                for (int y = 0; y < h; ++y)
+                {
+                    int idx = y * w + x;
+                    pv[y + 1] = pv[y] + (double)tmpV[idx];
+                    pw[y + 1] = pw[y] + (double)tmpW[idx];
+                }
+                for (int y = 0; y < h; ++y)
+                {
+                    int l = y - r;
+                    if (l < 0) l = 0;
+                    int rr = y + r + 1;
+                    if (rr > h) rr = h;
+                    double sumW = pw[rr] - pw[l];
+                    dst[y * w + x] = sumW > 1e-12 ? (float)((pv[rr] - pv[l]) / sumW) : 0.0f;
+                }
             }
-            for (int y = 0; y < h; ++y)
-            {
-                int l = y - r;
-                if (l < 0) l = 0;
-                int rr = y + r + 1;
-                if (rr > h) rr = h;
-                double sumW = prefW[rr] - prefW[l];
-                dst[y * w + x] = sumW > 1e-12 ? (float)((prefV[rr] - prefV[l]) / sumW) : 0.0f;
-            }
-        }
+        });
     }
 
     static V2Kernel v2_build_kernel(double sigma)
@@ -1600,7 +1621,7 @@ namespace
     }
 
     static inline void v2_conv_row_avx2(const float* padData, float* drow, int w,
-        const float* kernel, const float* kwPad, int len, int lenPad)
+        const float* kernel, int len)
     {
         int x = 0;
         for (; x + 8 <= w; x += 8)
@@ -1614,9 +1635,10 @@ namespace
             __m256 a6 = _mm256_setzero_ps();
             __m256 a7 = _mm256_setzero_ps();
             const float* pp = padData + x;
-            for (int kk = 0; kk < lenPad; kk += 8)
+            int kk = 0;
+            for (; kk + 8 <= len; kk += 8)
             {
-                const float* kp = kwPad + kk;
+                const float* kp = kernel + kk;
                 const float* q = pp + kk;
                 a0 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 0), _mm256_loadu_ps(q + 0), a0);
                 a1 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 1), _mm256_loadu_ps(q + 1), a1);
@@ -1626,6 +1648,19 @@ namespace
                 a5 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 5), _mm256_loadu_ps(q + 5), a5);
                 a6 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 6), _mm256_loadu_ps(q + 6), a6);
                 a7 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 7), _mm256_loadu_ps(q + 7), a7);
+            }
+            int rem = len - kk;
+            if (rem > 0)
+            {
+                const float* kp = kernel + kk;
+                const float* q = pp + kk;
+                a0 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 0), _mm256_loadu_ps(q + 0), a0);
+                if (rem > 1) a1 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 1), _mm256_loadu_ps(q + 1), a1);
+                if (rem > 2) a2 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 2), _mm256_loadu_ps(q + 2), a2);
+                if (rem > 3) a3 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 3), _mm256_loadu_ps(q + 3), a3);
+                if (rem > 4) a4 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 4), _mm256_loadu_ps(q + 4), a4);
+                if (rem > 5) a5 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 5), _mm256_loadu_ps(q + 5), a5);
+                if (rem > 6) a6 = _mm256_fmadd_ps(_mm256_broadcast_ss(kp + 6), _mm256_loadu_ps(q + 6), a6);
             }
             __m256 s0 = _mm256_add_ps(_mm256_add_ps(a0, a1), _mm256_add_ps(a2, a3));
             __m256 s1 = _mm256_add_ps(_mm256_add_ps(a4, a5), _mm256_add_ps(a6, a7));
@@ -1639,7 +1674,7 @@ namespace
         }
     }
 
-    static void v2_scale_filter(const float* src, float* outIxx, float* outIyy, float* outIxy,
+    static void v2_scale_filter(const float* src,
         float* tmpA, float* tmpB, float* tmpC, int w, int h, const V2Kernel& k, WorkPool& pool,
         const float* noise, const float* residual, const unsigned char* workValid,
         float* lineZ, float* blobZ, float* lineContrast, float* blobContrast,
@@ -1649,16 +1684,10 @@ namespace
         int radius = k.radius;
         int len = 2 * radius + 1;
         int padLen = w + 2 * radius;
-        int lenPad = ((len + 7) / 8) * 8;
-        std::vector<int> mapX(padLen);
+        static thread_local std::vector<int> mapXBuf, mapYBuf;
+        if ((int)mapXBuf.size() < padLen) mapXBuf.resize(padLen);
+        int* mapX = mapXBuf.data();
         for (int p = 0; p < padLen; ++p) mapX[p] = v2_mirror(p - radius, w);
-        std::vector<float> kwG(lenPad, 0.0f), kwD1(lenPad, 0.0f), kwD2(lenPad, 0.0f);
-        for (int i = 0; i < len; ++i)
-        {
-            kwG[i] = k.g[i];
-            kwD1[i] = k.d1[i];
-            kwD2[i] = k.d2[i];
-        }
         int grain = std::max(1, h / (pool.Threads() * 3));
         if (grain > 8) grain = 8;
         pool.ParallelFor(0, h, grain, [&](int ys, int ye)
@@ -1671,15 +1700,17 @@ namespace
                 for (int p = 0; p < padLen; ++p) pad[p] = row[mapX[p]];
                 for (int p = padLen; p < padLen + 16; ++p) pad[p] = 0.0f;
                 const float* padData = pad.data();
-                v2_conv_row_avx2(padData, tmpA + (size_t)y * w, w, k.d2.data(), kwD2.data(), len, lenPad);
-                v2_conv_row_avx2(padData, tmpB + (size_t)y * w, w, k.g.data(), kwG.data(), len, lenPad);
-                v2_conv_row_avx2(padData, tmpC + (size_t)y * w, w, k.d1.data(), kwD1.data(), len, lenPad);
+                v2_conv_row_avx2(padData, tmpA + (size_t)y * w, w, k.d2.data(), len);
+                v2_conv_row_avx2(padData, tmpB + (size_t)y * w, w, k.g.data(), len);
+                v2_conv_row_avx2(padData, tmpC + (size_t)y * w, w, k.d1.data(), len);
             }
         });
-        std::vector<int> mapY((size_t)h * len);
+        size_t mapYCount = (size_t)h * len;
+        if (mapYBuf.size() < mapYCount) mapYBuf.resize(mapYCount);
+        int* mapYData = mapYBuf.data();
         for (int y = 0; y < h; ++y)
             for (int kk = 0; kk < len; ++kk)
-                mapY[(size_t)y * len + kk] = v2_mirror(y + kk - radius, h);
+                mapYData[(size_t)y * len + kk] = v2_mirror(y + kk - radius, h);
         const double sigma2 = sigma * sigma;
         const double invGain = 1.0 / (gainD2 > 1e-9 ? gainD2 : 1e-9);
         const double kBeta = 0.5;
@@ -1688,14 +1719,49 @@ namespace
             const float* kg = k.g.data();
             const float* kd1 = k.d1.data();
             const float* kd2 = k.d2.data();
-            const int* mapData = mapY.data();
+            const int* mapData = mapYData;
+            static thread_local std::vector<float> rowIxxBuf, rowIyyBuf, rowIxyBuf;
+            if ((int)rowIxxBuf.size() < w) rowIxxBuf.resize(w);
+            if ((int)rowIyyBuf.size() < w) rowIyyBuf.resize(w);
+            if ((int)rowIxyBuf.size() < w) rowIxyBuf.resize(w);
+            float* rowIxx = rowIxxBuf.data();
+            float* rowIyy = rowIyyBuf.data();
+            float* rowIxy = rowIxyBuf.data();
             for (int y = ys; y < ye; ++y)
             {
-                float* rowIxx = outIxx + (size_t)y * w;
-                float* rowIyy = outIyy + (size_t)y * w;
-                float* rowIxy = outIxy + (size_t)y * w;
                 const int* rowMap = mapData + (size_t)y * len;
                 int x = 0;
+                for (; x + 16 <= w; x += 16)
+                {
+                    __m256 sxx0 = _mm256_setzero_ps();
+                    __m256 syy0 = _mm256_setzero_ps();
+                    __m256 sxy0 = _mm256_setzero_ps();
+                    __m256 sxx1 = _mm256_setzero_ps();
+                    __m256 syy1 = _mm256_setzero_ps();
+                    __m256 sxy1 = _mm256_setzero_ps();
+                    for (int kk = 0; kk < len; ++kk)
+                    {
+                        int r = rowMap[kk];
+                        const float* ra = tmpA + (size_t)r * w + x;
+                        const float* rb = tmpB + (size_t)r * w + x;
+                        const float* rc = tmpC + (size_t)r * w + x;
+                        __m256 vkg = _mm256_broadcast_ss(kg + kk);
+                        __m256 vkd2 = _mm256_broadcast_ss(kd2 + kk);
+                        __m256 vkd1 = _mm256_broadcast_ss(kd1 + kk);
+                        sxx0 = _mm256_fmadd_ps(vkg, _mm256_loadu_ps(ra), sxx0);
+                        syy0 = _mm256_fmadd_ps(vkd2, _mm256_loadu_ps(rb), syy0);
+                        sxy0 = _mm256_fmadd_ps(vkd1, _mm256_loadu_ps(rc), sxy0);
+                        sxx1 = _mm256_fmadd_ps(vkg, _mm256_loadu_ps(ra + 8), sxx1);
+                        syy1 = _mm256_fmadd_ps(vkd2, _mm256_loadu_ps(rb + 8), syy1);
+                        sxy1 = _mm256_fmadd_ps(vkd1, _mm256_loadu_ps(rc + 8), sxy1);
+                    }
+                    _mm256_storeu_ps(rowIxx + x, sxx0);
+                    _mm256_storeu_ps(rowIyy + x, syy0);
+                    _mm256_storeu_ps(rowIxy + x, sxy0);
+                    _mm256_storeu_ps(rowIxx + x + 8, sxx1);
+                    _mm256_storeu_ps(rowIyy + x + 8, syy1);
+                    _mm256_storeu_ps(rowIxy + x + 8, sxy1);
+                }
                 for (; x + 8 <= w; x += 8)
                 {
                     __m256 sxx = _mm256_setzero_ps();
@@ -1751,35 +1817,39 @@ namespace
                     if (absA >= absB) { major = absA; minor = absB; majorAlg = lamA; }
                     else { major = absB; minor = absA; majorAlg = lamB; }
                     if (major < 1e-8) continue;
-                    double ratio = minor / (major + 1e-12);
                     int polarity = majorAlg > 0.0 ? -1 : 1;
-                    double lineMag = major * std::exp(-0.5 * (ratio / kBeta) * (ratio / kBeta));
-                    if (lineMag > 0.0)
+                    double existingLine = std::fabs((double)lineZ[idx]);
+                    if (major * structureGain > existingLine)
                     {
-                        double lz = lineMag * structureGain;
-                        if (lz > std::fabs((double)lineZ[idx]))
+                        double ratio = minor / (major + 1e-12);
+                        double lineMag = major * std::exp(-0.5 * (ratio / kBeta) * (ratio / kBeta));
+                        if (lineMag > 0.0)
                         {
-                            lineZ[idx] = (float)(polarity * lz);
-                            lineContrast[idx] = (float)(polarity * std::fabs((double)residual[idx]));
-                            lineScale[idx] = (unsigned char)scaleIndex;
-                            double theta = 0.5 * std::atan2(2.0 * hxy, hxx - hyy);
-                            double nx, ny;
-                            if (absA >= absB) { nx = std::cos(theta); ny = std::sin(theta); }
-                            else { nx = -std::sin(theta); ny = std::cos(theta); }
-                            double tx = -ny;
-                            double ty = nx;
-                            cos2[idx] = (float)(tx * tx - ty * ty);
-                            sin2[idx] = (float)(2.0 * tx * ty);
-                            coherence[idx] = (float)((major - minor) / (major + minor + 1e-12));
+                            double lz = lineMag * structureGain;
+                            if (lz > existingLine)
+                            {
+                                lineZ[idx] = (float)(polarity * lz);
+                                lineContrast[idx] = (float)(polarity * std::fabs((double)residual[idx]));
+                                lineScale[idx] = (unsigned char)scaleIndex;
+                                double theta = 0.5 * std::atan2(2.0 * hxy, hxx - hyy);
+                                double nx, ny;
+                                if (absA >= absB) { nx = std::cos(theta); ny = std::sin(theta); }
+                                else { nx = -std::sin(theta); ny = std::cos(theta); }
+                                double tx = -ny;
+                                double ty = nx;
+                                cos2[idx] = (float)(tx * tx - ty * ty);
+                                sin2[idx] = (float)(2.0 * tx * ty);
+                                coherence[idx] = (float)((major - minor) / (major + minor + 1e-12));
+                            }
                         }
                     }
-                    if (allowBlob)
+                    if (allowBlob && lamA * lamB > 0.0)
                     {
-                        double blobMag = (lamA * lamB > 0.0) ? minor : 0.0;
-                        if (blobMag > 0.0)
+                        double existingBlob = std::fabs((double)blobZ[idx]);
+                        if (minor * structureGain > existingBlob)
                         {
-                            double bz = blobMag * structureGain;
-                            if (bz > std::fabs((double)blobZ[idx]))
+                            double bz = minor * structureGain;
+                            if (bz > existingBlob)
                             {
                                 blobZ[idx] = (float)(polarity * bz);
                                 blobContrast[idx] = (float)(polarity * std::fabs((double)residual[idx]));
@@ -1831,7 +1901,7 @@ namespace
         WorkPool& pool = WorkPool::Instance();
         const int workCount = workW * workH;
         if (workCount <= 0 || workW <= 0 || workH <= 0) return 0;
-        const int floatSlots = 14;
+        const int floatSlots = 11;
         size_t arenaNeed = (size_t)workCount * floatSlots;
         if (g_v2Arena.size() < arenaNeed) g_v2Arena.resize(arenaNeed);
         if (g_validArena.size() < (size_t)workCount) g_validArena.resize(workCount);
@@ -1845,9 +1915,6 @@ namespace
         float* tempB = ap; ap += workCount;
         float* tempC = ap; ap += workCount;
         float* tempD = ap; ap += workCount;
-        float* ixx = ap; ap += workCount;
-        float* iyy = ap; ap += workCount;
-        float* ixy = ap; ap += workCount;
         float* weight = ap; ap += workCount;
         float* weight2 = ap; ap += workCount;
         unsigned char* workValid = g_validArena.data();
@@ -1870,7 +1937,9 @@ namespace
             pool.ParallelFor(0, workH, grain, [&](int wys, int wye)
             {
                 int localInvalid = 0;
-                std::vector<unsigned long long> byteSums(workW);
+                static thread_local std::vector<unsigned long long> byteSumsBuf;
+                if ((int)byteSumsBuf.size() < workW) byteSumsBuf.resize(workW);
+                unsigned long long* byteSums = byteSumsBuf.data();
                 for (int wy = wys; wy < wye; ++wy)
                 {
                     int r0 = (int)((long long)wy * srcH / workH);
@@ -1878,7 +1947,7 @@ namespace
                     if (r1 <= r0) r1 = std::min(srcH, r0 + 1);
                     if (!isFloat)
                     {
-                        std::fill(byteSums.begin(), byteSums.end(), 0ULL);
+                        std::fill(byteSums, byteSums + workW, 0ULL);
                         const unsigned char* bytes = static_cast<const unsigned char*>(gray);
                         for (int r = r0; r < r1; ++r)
                         {
@@ -1965,7 +2034,8 @@ namespace
             if (grain > 8) grain = 8;
             pool.ParallelFor(0, workW, grain, [&](int xs, int xe)
             {
-                std::vector<float> buf;
+                static thread_local std::vector<float> buf;
+                buf.clear();
                 buf.reserve(workH);
                 for (int x = xs; x < xe; ++x)
                 {
@@ -1979,36 +2049,57 @@ namespace
                 }
             });
         }
+        int grainRows = std::max(1, workH / (pool.Threads() * 3));
+        if (grainRows > 8) grainRows = 8;
 
-        // 3) 照明/列剖面基线
-        for (int y = 0; y < workH; ++y)
+        // 3) 照明/列剖面基线（逐像素独立，行并行保持原值）
+        pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
         {
-            int off = y * workW;
-            for (int x = 0; x < workW; ++x)
+            for (int y = ys; y < ye; ++y)
             {
-                int idx = off + x;
-                weight[idx] = workValid[idx] ? 1.0f : 0.0f;
-                residual[idx] = workValid[idx] ? work[idx] - colProfile[x] : 0.0f;
+                int off = y * workW;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int idx = off + x;
+                    weight[idx] = workValid[idx] ? 1.0f : 0.0f;
+                    residual[idx] = workValid[idx] ? work[idx] - colProfile[x] : 0.0f;
+                }
             }
-        }
-        v2_box_blur_weighted(residual, weight, workW, workH, 32, baseline, tempA, tempB);
+        });
+        v2_box_blur_weighted(residual, weight, workW, workH, 32, baseline, tempA, tempB, pool);
         const double invOutScale = 1.0 / (2.0 * 2.0);
-        for (int i = 0; i < workCount; ++i)
+        pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
         {
-            if (!workValid[i]) { weight2[i] = 0.0f; continue; }
-            double d = (double)residual[i] - (double)baseline[i];
-            weight2[i] = (float)(1.0 / (1.0 + d * d * invOutScale));
-        }
-        v2_box_blur_weighted(residual, weight2, workW, workH, 32, tempC, tempA, tempB);
-        for (int i = 0; i < workCount; ++i)
+            for (int y = ys; y < ye; ++y)
+            {
+                int off = y * workW;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int i = off + x;
+                    if (!workValid[i]) { weight2[i] = 0.0f; continue; }
+                    double d = (double)residual[i] - (double)baseline[i];
+                    weight2[i] = (float)(1.0 / (1.0 + d * d * invOutScale));
+                }
+            }
+        });
+        v2_box_blur_weighted(residual, weight2, workW, workH, 32, tempC, tempA, tempB, pool);
+        pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
         {
-            if (!workValid[i]) { baseline[i] = 0.0f; residual[i] = 0.0f; continue; }
-            baseline[i] = tempC[i];
-            residual[i] = residual[i] - baseline[i];
-        }
+            for (int y = ys; y < ye; ++y)
+            {
+                int off = y * workW;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int i = off + x;
+                    if (!workValid[i]) { baseline[i] = 0.0f; residual[i] = 0.0f; continue; }
+                    baseline[i] = tempC[i];
+                    residual[i] = residual[i] - baseline[i];
+                }
+            }
+        });
 
         // 4) 局部噪声
-        v2_box_blur_weighted(residual, weight, workW, workH, 1, tempC, tempA, tempB);
+        v2_box_blur_weighted(residual, weight, workW, workH, 1, tempC, tempA, tempB, pool);
         double sumAbs = 0.0;
         int validCount = 0;
         for (int i = 0; i < workCount; ++i)
@@ -2021,53 +2112,74 @@ namespace
         }
         double meanAbs = validCount > 0 ? sumAbs / validCount : 0.0;
         double clip = std::max(2.5 * meanAbs, 0.30);
-        for (int i = 0; i < workCount; ++i)
-            tempD[i] = workValid[i] ? (float)std::min((double)hp[i], clip) : 0.0f;
-        v2_box_blur_weighted(tempD, weight, workW, workH, 7, noise, tempA, tempB);
-        double floorNoise = std::max(0.05, 0.45 * brightnessFactor);
-        for (int i = 0; i < workCount; ++i)
+        pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
         {
-            if (!workValid[i]) { noise[i] = 0.0f; continue; }
-            double sigma = (double)noise[i] * 1.2533141373155;
-            if (sigma < floorNoise) sigma = floorNoise;
-            noise[i] = (float)sigma;
-        }
+            for (int y = ys; y < ye; ++y)
+            {
+                int off = y * workW;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int i = off + x;
+                    tempD[i] = workValid[i] ? (float)std::min((double)hp[i], clip) : 0.0f;
+                }
+            }
+        });
+        v2_box_blur_weighted(tempD, weight, workW, workH, 7, noise, tempA, tempB, pool);
+        double floorNoise = std::max(0.05, 0.45 * brightnessFactor);
+        pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
+        {
+            for (int y = ys; y < ye; ++y)
+            {
+                int off = y * workW;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int i = off + x;
+                    if (!workValid[i]) { noise[i] = 0.0f; continue; }
+                    double sigma = (double)noise[i] * 1.2533141373155;
+                    if (sigma < floorNoise) sigma = floorNoise;
+                    noise[i] = (float)sigma;
+                }
+            }
+        });
 
-        // 5) 清零输出结构数组
-        std::fill(out.lineZ, out.lineZ + workCount, 0.0f);
-        std::fill(out.blobZ, out.blobZ + workCount, 0.0f);
-        std::fill(out.combinedZ, out.combinedZ + workCount, 0.0f);
-        std::fill(out.lineHeight, out.lineHeight + workCount, 0.0f);
-        std::fill(out.blobHeight, out.blobHeight + workCount, 0.0f);
-        std::fill(out.combinedHeight, out.combinedHeight + workCount, 0.0f);
-        std::fill(out.lineContrast, out.lineContrast + workCount, 0.0f);
-        std::fill(out.blobContrast, out.blobContrast + workCount, 0.0f);
-        std::fill(out.cos2, out.cos2 + workCount, 0.0f);
-        std::fill(out.sin2, out.sin2 + workCount, 0.0f);
-        std::fill(out.coherence, out.coherence + workCount, 0.0f);
-        std::fill(out.supportLength, out.supportLength + workCount, 0.0f);
-        std::fill(out.supportRatio, out.supportRatio + workCount, 0.0f);
-        std::memset(out.lineScale, 0, workCount * sizeof(unsigned char));
-        std::memset(out.blobScale, 0, workCount * sizeof(unsigned char));
-        std::memset(out.dominantType, 0, workCount * sizeof(unsigned char));
-        std::memset(out.polarity, 0, workCount * sizeof(signed char));
-        std::fill(out.localNoise, out.localNoise + workCount, 0.0f);
-        for (int i = 0; i < workCount; ++i)
-            out.localNoise[i] = workValid[i] ? noise[i] : 0.0f;
+        // 5) 清零输出结构数组（仅清零条件更新数组；其余在合并阶段全量覆盖）
+        pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
+        {
+            for (int y = ys; y < ye; ++y)
+            {
+                int off = y * workW;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int i = off + x;
+                    out.lineZ[i] = 0.0f;
+                    out.blobZ[i] = 0.0f;
+                    out.lineContrast[i] = 0.0f;
+                    out.blobContrast[i] = 0.0f;
+                    out.cos2[i] = 0.0f;
+                    out.sin2[i] = 0.0f;
+                    out.coherence[i] = 0.0f;
+                    out.lineScale[i] = 0;
+                    out.blobScale[i] = 0;
+                    out.localNoise[i] = workValid[i] ? noise[i] : 0.0f;
+                }
+            }
+        });
 
         const double kScales[4] = { 1.0, 1.6, 2.6, 4.2 };
         const double kGain = 0.67;
         const double kBeta = 0.5;
-        int grainRows = std::max(1, workH / (pool.Threads() * 3));
-        if (grainRows > 8) grainRows = 8;
+        // 固定尺度核只构造一次；只读共享，数值与逐次构造完全一致
+        static const V2Kernel kCachedKernels[4] = {
+            v2_build_kernel(1.0), v2_build_kernel(1.6), v2_build_kernel(2.6), v2_build_kernel(4.2)
+        };
         for (int si = 0; si < 4; ++si)
         {
             double sigma = kScales[si];
-            V2Kernel k = v2_build_kernel(sigma);
+            const V2Kernel& k = kCachedKernels[si];
             double sigma2 = sigma * sigma;
             double invGain = 1.0 / k.gainD2;
             bool allowBlob = sigma >= 1.6 - 1e-9;
-            v2_scale_filter(residual, ixx, iyy, ixy, tempA, tempB, tempC, workW, workH, k, pool,
+            v2_scale_filter(residual, tempA, tempB, tempC, workW, workH, k, pool,
                 noise, residual, workValid, out.lineZ, out.blobZ, out.lineContrast, out.blobContrast,
                 out.cos2, out.sin2, out.coherence, out.lineScale, out.blobScale,
                 si, sigma, k.gainD2, allowBlob, kGain);
@@ -2148,50 +2260,57 @@ namespace
             }
         }
 
-        // 8) 合并线与斑为组合高度/原始 z
-        for (int i = 0; i < workCount; ++i)
+        // 8) 合并线与斑为组合高度/原始 z（逐像素独立，行并行保持结果一致）
+        pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
         {
-            if (!workValid[i])
+            for (int y = ys; y < ye; ++y)
             {
-                out.combinedZ[i] = 0.0f;
-                out.combinedHeight[i] = 0.0f;
-                out.lineHeight[i] = 0.0f;
-                out.blobHeight[i] = 0.0f;
-                out.lineContrast[i] = 0.0f;
-                out.blobContrast[i] = 0.0f;
-                out.dominantType[i] = 0;
-                out.polarity[i] = 0;
-                out.cos2[i] = 0.0f;
-                out.sin2[i] = 0.0f;
-                out.coherence[i] = 0.0f;
-                out.supportLength[i] = 0.0f;
-                out.supportRatio[i] = 0.0f;
-                continue;
+                int off = y * workW;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int i = off + x;
+                    if (!workValid[i])
+                    {
+                        out.combinedZ[i] = 0.0f;
+                        out.combinedHeight[i] = 0.0f;
+                        out.lineHeight[i] = 0.0f;
+                        out.blobHeight[i] = 0.0f;
+                        out.lineContrast[i] = 0.0f;
+                        out.blobContrast[i] = 0.0f;
+                        out.dominantType[i] = 0;
+                        out.polarity[i] = 0;
+                        out.cos2[i] = 0.0f;
+                        out.sin2[i] = 0.0f;
+                        out.coherence[i] = 0.0f;
+                        out.supportLength[i] = 0.0f;
+                        out.supportRatio[i] = 0.0f;
+                        continue;
+                    }
+                    double lz = out.lineZ[i];
+                    double bz = out.blobZ[i];
+                    double lh = std::fabs(lz) > 0.0 ? std::min(1.0, std::fabs(lz) / kZRef) : 0.0;
+                    out.lineHeight[i] = (float)(lz < 0.0 ? -lh : lh);
+                    double bh = std::fabs(bz) > 0.0 ? std::min(1.0, std::fabs(bz) / kZRef) : 0.0;
+                    out.blobHeight[i] = (float)(bz < 0.0 ? -bh : bh);
+                    double combined;
+                    if (std::fabs(lz) >= std::fabs(bz))
+                    {
+                        combined = lz;
+                        out.dominantType[i] = std::fabs(lz) > 1e-9 ? 1 : 0;
+                        out.polarity[i] = (signed char)(lz > 0.0 ? 1 : (lz < 0.0 ? -1 : 0));
+                    }
+                    else
+                    {
+                        combined = bz;
+                        out.dominantType[i] = std::fabs(bz) > 1e-9 ? 2 : 0;
+                        out.polarity[i] = (signed char)(bz > 0.0 ? 1 : (bz < 0.0 ? -1 : 0));
+                    }
+                    out.combinedZ[i] = (float)combined;
+                    double ch = std::fabs(combined) > 0.0 ? std::min(1.0, std::fabs(combined) / kZRef) : 0.0;
+                    out.combinedHeight[i] = (float)(combined < 0.0 ? -ch : ch);
+                }
             }
-            double lz = out.lineZ[i];
-            double bz = out.blobZ[i];
-            double lh = std::fabs(lz) > 0.0 ? std::min(1.0, std::fabs(lz) / kZRef) : 0.0;
-            out.lineHeight[i] = (float)(lz < 0.0 ? -lh : lh);
-            double bh = std::fabs(bz) > 0.0 ? std::min(1.0, std::fabs(bz) / kZRef) : 0.0;
-            out.blobHeight[i] = (float)(bz < 0.0 ? -bh : bh);
-            double combined;
-            if (std::fabs(lz) >= std::fabs(bz))
-            {
-                combined = lz;
-                out.dominantType[i] = std::fabs(lz) > 1e-9 ? 1 : 0;
-                out.polarity[i] = (signed char)(lz > 0.0 ? 1 : (lz < 0.0 ? -1 : 0));
-            }
-            else
-            {
-                combined = bz;
-                out.dominantType[i] = std::fabs(bz) > 1e-9 ? 2 : 0;
-                out.polarity[i] = (signed char)(bz > 0.0 ? 1 : (bz < 0.0 ? -1 : 0));
-            }
-            out.combinedZ[i] = (float)combined;
-            double ch = std::fabs(combined) > 0.0 ? std::min(1.0, std::fabs(combined) / kZRef) : 0.0;
-            out.combinedHeight[i] = (float)(combined < 0.0 ? -ch : ch);
-        }
-
+        });
         // 9) 有效掩膜/显示底图/工作灰度输出
         for (int i = 0; i < workCount; ++i) out.valid[i] = workValid[i] ? 1 : 0;
         if (out.enhanced != nullptr)

@@ -1,6 +1,7 @@
 using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace Plugin.FastDefectCoat.Core.Detection
 {
@@ -31,6 +32,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
         internal static System.IO.TextWriter DiagnosticWriter { get; set; }
         internal static string DiagnosticContext { get; set; }
 
+        private struct SearchBest
+        {
+            public float P;
+            public float U;
+            public int D2;
+            public int Row;
+            public int Col;
+            public bool Clipped;
+        }
+
         private sealed class Buffers
         {
             public int Capacity;
@@ -42,6 +53,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
             public byte[] DomainA;
             public byte[] DomainB;
             public float[] Samples;
+            public SearchBest[] SearchCandidates;
+        }
+
+        private static SearchBest[] EnsureSearchCandidates(Buffers buf, int count)
+        {
+            if (buf.SearchCandidates == null || buf.SearchCandidates.Length < count)
+                buf.SearchCandidates = new SearchBest[Math.Max(256, count)];
+            return buf.SearchCandidates;
         }
 
         [ThreadStatic]
@@ -302,59 +321,105 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int bestD2 = int.MaxValue;
             int bestRow = -1, bestCol = -1;
             bool bestClipped = false;
-            for (int y = sy0; y <= sy1; y++)
+            int searchRows = sy1 - sy0 + 1;
+            int searchCols = sx1 - sx0 + 1;
+            if (searchRows > 1 && searchCols > 1 && (long)searchRows * searchCols >= 512)
             {
-                int off = y * workW;
-                for (int x = sx0; x <= sx1; x++)
+                SearchBest[] candidates = EnsureSearchCandidates(buf, searchRows * searchCols);
+                int sxStart = sx0;
+                int peakX = raw.PeakX;
+                int peakY = raw.PeakY;
+                double nx = normalX;
+                double ny = normalY;
+                ParallelWork.RunByWork(searchRows, searchRows * searchCols, 96, CancellationToken.None, ri =>
                 {
-                    int idx = off + x;
-                    if (domB[idx] == 0 || !valid[idx]) continue;
-                    int other = labels[idx];
-                    if (other >= 0 && other < regionTotal && other != targetId && accepted[other]) continue;
-                    float uq = sSign * smooth[idx];
-                    float p;
-                    bool clipped;
-                    if (elongated)
+                    int y = sy0 + ri;
+                    EvaluateSearchRow(smooth, valid, labels, accepted, regionTotal, targetId,
+                        workW, workH, sxStart, sx1, y, peakX, peakY, sSign, elongated, nx, ny,
+                        rayLimit, edgeMargin, minSteps, domB, candidates, ri * searchCols);
+                });
+                // 并行只负责单像素评估，仍按原行主序回收，保证择优比较顺序完全一致
+                for (int ri = 0; ri < searchRows; ri++)
+                {
+                    int baseIdx = ri * searchCols;
+                    for (int ci = 0; ci < searchCols; ci++)
                     {
-                        if (!AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
-                                targetId, workW, workH, x, y, uq, normalX, normalY)) continue;
-                        p = AxisProminence(smooth, valid, labels, accepted, regionTotal,
-                            targetId, workW, workH, x, y, uq, normalX, normalY, rayLimit,
-                            edgeMargin, minSteps, out clipped);
+                        SearchBest cand = candidates[baseIdx + ci];
+                        if (cand.Row < 0) continue;
+                        float p = cand.P;
+                        float uq = cand.U;
+                        int dist = cand.D2;
+                        bool better = p > bestP + 1e-6f
+                            || (Math.Abs(p - bestP) <= 1e-6f && (uq > bestU + 1e-6f
+                                || (Math.Abs(uq - bestU) <= 1e-6f && dist < bestD2)));
+                        if (better)
+                        {
+                            bestP = p;
+                            bestU = uq;
+                            bestD2 = dist;
+                            bestRow = cand.Row;
+                            bestCol = cand.Col;
+                            bestClipped = cand.Clipped;
+                        }
                     }
-                    else
+                }
+            }
+            else
+            {
+                for (int y = sy0; y <= sy1; y++)
+                {
+                    int off = y * workW;
+                    for (int x = sx0; x <= sx1; x++)
                     {
-                        bool okX = AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
-                            targetId, workW, workH, x, y, uq, 1.0, 0.0);
-                        bool okY = AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
-                            targetId, workW, workH, x, y, uq, 0.0, 1.0);
-                        if (!okX && !okY) continue;
-                        bool clipX = false, clipY = false;
-                        float px = 0f, py = 0f;
-                        if (okX)
-                            px = AxisProminence(smooth, valid, labels, accepted, regionTotal,
-                                targetId, workW, workH, x, y, uq, 1.0, 0.0, rayLimit,
-                                edgeMargin, minSteps, out clipX);
-                        if (okY)
-                            py = AxisProminence(smooth, valid, labels, accepted, regionTotal,
-                                targetId, workW, workH, x, y, uq, 0.0, 1.0, rayLimit,
-                                edgeMargin, minSteps, out clipY);
-                        if (!okY || py <= px) { p = px; clipped = okX && clipX; }
-                        else { p = py; clipped = clipY; }
-                    }
-                    if (p < 0f) p = 0f;
-                    int dist = (x - raw.PeakX) * (x - raw.PeakX) + (y - raw.PeakY) * (y - raw.PeakY);
-                    bool better = p > bestP + 1e-6f
-                        || (Math.Abs(p - bestP) <= 1e-6f && (uq > bestU + 1e-6f
-                            || (Math.Abs(uq - bestU) <= 1e-6f && dist < bestD2)));
-                    if (better)
-                    {
-                        bestP = p;
-                        bestU = uq;
-                        bestD2 = dist;
-                        bestRow = y;
-                        bestCol = x;
-                        bestClipped = clipped;
+                        int idx = off + x;
+                        if (domB[idx] == 0 || !valid[idx]) continue;
+                        int other = labels[idx];
+                        if (other >= 0 && other < regionTotal && other != targetId && accepted[other]) continue;
+                        float uq = sSign * smooth[idx];
+                        float p;
+                        bool clipped;
+                        if (elongated)
+                        {
+                            if (!AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
+                                    targetId, workW, workH, x, y, uq, normalX, normalY)) continue;
+                            p = AxisProminence(smooth, valid, labels, accepted, regionTotal,
+                                targetId, workW, workH, x, y, uq, normalX, normalY, rayLimit,
+                                edgeMargin, minSteps, out clipped);
+                        }
+                        else
+                        {
+                            bool okX = AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
+                                targetId, workW, workH, x, y, uq, 1.0, 0.0);
+                            bool okY = AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
+                                targetId, workW, workH, x, y, uq, 0.0, 1.0);
+                            if (!okX && !okY) continue;
+                            bool clipX = false, clipY = false;
+                            float px = 0f, py = 0f;
+                            if (okX)
+                                px = AxisProminence(smooth, valid, labels, accepted, regionTotal,
+                                    targetId, workW, workH, x, y, uq, 1.0, 0.0, rayLimit,
+                                    edgeMargin, minSteps, out clipX);
+                            if (okY)
+                                py = AxisProminence(smooth, valid, labels, accepted, regionTotal,
+                                    targetId, workW, workH, x, y, uq, 0.0, 1.0, rayLimit,
+                                    edgeMargin, minSteps, out clipY);
+                            if (!okY || py <= px) { p = px; clipped = okX && clipX; }
+                            else { p = py; clipped = clipY; }
+                        }
+                        if (p < 0f) p = 0f;
+                        int dist = (x - raw.PeakX) * (x - raw.PeakX) + (y - raw.PeakY) * (y - raw.PeakY);
+                        bool better = p > bestP + 1e-6f
+                            || (Math.Abs(p - bestP) <= 1e-6f && (uq > bestU + 1e-6f
+                                || (Math.Abs(uq - bestU) <= 1e-6f && dist < bestD2)));
+                        if (better)
+                        {
+                            bestP = p;
+                            bestU = uq;
+                            bestD2 = dist;
+                            bestRow = y;
+                            bestCol = x;
+                            bestClipped = clipped;
+                        }
                     }
                 }
             }
@@ -390,6 +455,78 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 NoiseSigma = (float)noiseSigma,
                 EdgeClipped = bestClipped
             };
+        }
+
+        /// <summary>并行搜索按行评估单像素候选；不依赖全图最优状态，结果写入行段缓冲。</summary>
+        private static void EvaluateSearchRow(float[] smooth, bool[] valid, int[] labels, bool[] accepted,
+            int regionTotal, int targetId, int workW, int workH, int sx0, int sx1, int y,
+            int rawPeakX, int rawPeakY, float sSign, bool elongated, double normalX, double normalY,
+            int rayLimit, int edgeMargin, int minSteps, byte[] domB,
+            SearchBest[] output, int outputOffset)
+        {
+            int off = y * workW;
+            for (int x = sx0; x <= sx1; x++)
+            {
+                int outIdx = outputOffset + (x - sx0);
+                int idx = off + x;
+                if (domB[idx] == 0 || !valid[idx]) { output[outIdx].Row = -1; continue; }
+                int other = labels[idx];
+                if (other >= 0 && other < regionTotal && other != targetId && accepted[other])
+                {
+                    output[outIdx].Row = -1;
+                    continue;
+                }
+                float uq = sSign * smooth[idx];
+                float p;
+                bool clipped;
+                if (elongated)
+                {
+                    if (!AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
+                            targetId, workW, workH, x, y, uq, normalX, normalY))
+                    {
+                        output[outIdx].Row = -1;
+                        continue;
+                    }
+                    p = AxisProminence(smooth, valid, labels, accepted, regionTotal,
+                        targetId, workW, workH, x, y, uq, normalX, normalY, rayLimit,
+                        edgeMargin, minSteps, out clipped);
+                }
+                else
+                {
+                    bool okX = AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
+                        targetId, workW, workH, x, y, uq, 1.0, 0.0);
+                    bool okY = AxisAllowsLocalMax(smooth, valid, labels, accepted, regionTotal,
+                        targetId, workW, workH, x, y, uq, 0.0, 1.0);
+                    if (!okX && !okY)
+                    {
+                        output[outIdx].Row = -1;
+                        continue;
+                    }
+                    bool clipX = false, clipY = false;
+                    float px = 0f, py = 0f;
+                    if (okX)
+                        px = AxisProminence(smooth, valid, labels, accepted, regionTotal,
+                            targetId, workW, workH, x, y, uq, 1.0, 0.0, rayLimit,
+                            edgeMargin, minSteps, out clipX);
+                    if (okY)
+                        py = AxisProminence(smooth, valid, labels, accepted, regionTotal,
+                            targetId, workW, workH, x, y, uq, 0.0, 1.0, rayLimit,
+                            edgeMargin, minSteps, out clipY);
+                    if (!okY || py <= px) { p = px; clipped = okX && clipX; }
+                    else { p = py; clipped = clipY; }
+                }
+                if (p < 0f) p = 0f;
+                int dist = (x - rawPeakX) * (x - rawPeakX) + (y - rawPeakY) * (y - rawPeakY);
+                output[outIdx] = new SearchBest
+                {
+                    P = p,
+                    U = uq,
+                    D2 = dist,
+                    Row = y,
+                    Col = x,
+                    Clipped = clipped
+                };
+            }
         }
 
         /// <summary>快速预筛：轴上两侧紧邻有效像素不得明显高于当前值（平台允许），否则不可能是该轴局部极大。</summary>
@@ -568,8 +705,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (even) { ranks[0] = mid - 1; ranks[1] = mid; } else ranks[0] = mid;
             FastOrderStatistic.SelectBatch(values, count, minVal, maxVal, ranks, rankCount, results);
             median = even ? (results[0] + results[1]) * 0.5f : results[0];
-            float madMin = float.MaxValue, madMax = float.MinValue;
-            for (int i = 0; i < count; i++)
+            float firstMad = Math.Abs(values[0] - median);
+            values[0] = firstMad;
+            float madMin = firstMad, madMax = firstMad;
+            for (int i = 1; i < count; i++)
             {
                 float d = Math.Abs(values[i] - median);
                 values[i] = d;

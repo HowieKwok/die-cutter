@@ -26,6 +26,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public int WorkMaxCol = -1;
         /// <summary>弱斑候选的原始残差独立极值证据；其他来源为 null。</summary>
         public WeakExtremumEvidence? ExtremumEvidence;
+        /// <summary>外接框列背景残差均值缓存（配对比较时复用，避免重复扫描工作图）。</summary>
+        public double CachedResidualMean;
+        public bool HasCachedResidualMean;
 
         public GrayRefinedRegionSource Source { get { return Region.Source; } }
         public bool IsLight { get { return Region.IsLight; } }
@@ -240,12 +243,25 @@ namespace Plugin.FastDefectCoat.Core.Detection
             float[] work, bool[] workValid, int workW, int workH, float[] colProfile,
             int srcW, int srcH, int originRow, int originCol)
         {
-            double ga = GrayDefectRefiner.BboxMeanResidual(a.Region, work, workValid, colProfile,
-                workW, workH, srcW, srcH, originRow, originCol);
-            double gb = GrayDefectRefiner.BboxMeanResidual(b.Region, work, workValid, colProfile,
-                workW, workH, srcW, srcH, originRow, originCol);
+            double ga = GetCachedResidualMean(a, work, workValid, workW, workH, colProfile,
+                srcW, srcH, originRow, originCol);
+            double gb = GetCachedResidualMean(b, work, workValid, workW, workH, colProfile,
+                srcW, srcH, originRow, originCol);
             if (double.IsNaN(ga) || double.IsNaN(gb)) return true;
             return Math.Abs(ga - gb) <= GrayDefectRefiner.GrayOverlapMaxDiff;
+        }
+
+        private static double GetCachedResidualMean(DefectProposal proposal,
+            float[] work, bool[] workValid, int workW, int workH, float[] colProfile,
+            int srcW, int srcH, int originRow, int originCol)
+        {
+            if (!proposal.HasCachedResidualMean)
+            {
+                proposal.CachedResidualMean = GrayDefectRefiner.BboxMeanResidual(proposal.Region,
+                    work, workValid, colProfile, workW, workH, srcW, srcH, originRow, originCol);
+                proposal.HasCachedResidualMean = true;
+            }
+            return proposal.CachedResidualMean;
         }
 
         private static bool BboxesOverlap(GrayRefinedDefectRegion a, GrayRefinedDefectRegion b)

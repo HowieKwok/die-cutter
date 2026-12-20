@@ -59,7 +59,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 PixelToMmH = parameters.PixelToMmH,
                 PixelToMmV = parameters.PixelToMmV,
                 MinCandidateArea = parameters.MinCandidateArea,
-                HillGridSize = parameters.HillGridSize,
+                HillGridSize = GraySurfaceNormalizer.DefaultMaxGridSize,
                 DetectionScore = obviousnessThreshold,
                 HillStandardThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(obviousnessThreshold),
                 WeakSpotPeakThreshold = GrayHillDetectionParams.MapObviousnessToWeakThreshold(obviousnessThreshold),

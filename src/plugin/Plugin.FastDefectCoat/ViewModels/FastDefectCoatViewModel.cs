@@ -290,7 +290,6 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// <summary>通知主界面刷新判定标准参数绑定。</summary>
         private void NotifyDetectionParamsChanged()
         {
-            OnPropertyChanged(nameof(HillGridSize));
             OnPropertyChanged(nameof(ObviousnessThreshold));
             OnPropertyChanged(nameof(RoiBrightnessGray));
         }
@@ -445,23 +444,6 @@ namespace Plugin.FastDefectCoat.ViewModels
         public double EditRightOffsetCol { get => GetEditRoiValue(item => item.RightOffsetCol); set => SetEditRoiValue(value, (item, newValue) => item.RightOffsetCol = newValue); }
 
 
-
-        /// <summary>三维统计网格最大边格数下拉选项。</summary>
-        public int[] HillGridSizeOptions { get; } = new[] { 32, 64, 128, 192, 256 };
-
-        /// <summary>三维统计网格最大边格数（主界面配置）。</summary>
-        public int HillGridSize
-        {
-            get => Params.HillGridSize;
-            set
-            {
-                int normalized = GrayHillDetectionParams.NormalizeGridSize(value);
-                if (Params.HillGridSize == normalized) return;
-                Params.HillGridSize = normalized;
-                OnPropertyChanged();
-                RefreshGraySurface();
-            }
-        }
 
         /// <summary>检测分数（0.01~1，默认 0.15；0.5=仅留 0.5~1 明显缺陷，1=仅留分数>=0.99 的极明显缺陷）。</summary>
         public double ObviousnessThreshold
@@ -1381,7 +1363,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             Params.CurrentRow = loaded.CurrentRow;
             Params.CurrentCol = loaded.CurrentCol;
             Params.CurrentAngle = loaded.CurrentAngle;
-            Params.HillGridSize = GrayHillDetectionParams.NormalizeGridSize(loaded.HillGridSize);
+            Params.HillGridSize = GraySurfaceNormalizer.DefaultMaxGridSize;
             Params.ObviousnessThreshold = GrayHillDetectionParams.NormalizeObviousnessThreshold(
                 loaded.ObviousnessThreshold, GrayHillDetectionParams.DefaultObviousnessThreshold);
             Params.RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(loaded.RoiBrightnessGray);

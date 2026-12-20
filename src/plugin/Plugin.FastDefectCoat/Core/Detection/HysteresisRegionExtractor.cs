@@ -40,6 +40,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         [ThreadStatic]
         private static float[] tlsEstimateBuffer;
+        [ThreadStatic]
+        private static int[] tlsNegOneLabels;
 
         private static float[] EnsureEstimateBuffer(int capacity)
         {
@@ -79,13 +81,50 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 else ranks[0] = mid;
                 FastOrderStatistic.SelectBatch(buffer, count, minVal, maxVal, ranks, rankCount, results);
                 double median = even ? ((double)results[0] + results[1]) * 0.5 : results[0];
-                for (int i = 0; i < count; i++)
-                    buffer[i] = (float)Math.Abs(buffer[i] - median);
-                float madMin = buffer[0], madMax = buffer[0];
-                for (int i = 1; i < count; i++)
+                float madMin, madMax;
+                int madDegree = count >= 4096 ? ParallelWork.ResolveDegree(count, 4096) : 1;
+                if (madDegree > 1)
                 {
-                    if (buffer[i] < madMin) madMin = buffer[i];
-                    if (buffer[i] > madMax) madMax = buffer[i];
+                    float[] partMin = new float[madDegree];
+                    float[] partMax = new float[madDegree];
+                    int chunk = (count + madDegree - 1) / madDegree;
+                    ParallelWork.Run(madDegree, 1, System.Threading.CancellationToken.None, ci =>
+                    {
+                        int start = ci * chunk;
+                        int end = Math.Min(count, start + chunk);
+                        float localMin = float.PositiveInfinity;
+                        float localMax = float.NegativeInfinity;
+                        for (int i = start; i < end; i++)
+                        {
+                            float d = (float)Math.Abs((double)buffer[i] - median);
+                            buffer[i] = d;
+                            if (d < localMin) localMin = d;
+                            if (d > localMax) localMax = d;
+                        }
+                        partMin[ci] = localMin;
+                        partMax[ci] = localMax;
+                    });
+                    madMin = partMin[0];
+                    madMax = partMax[0];
+                    for (int ci = 1; ci < madDegree; ci++)
+                    {
+                        if (partMin[ci] < madMin) madMin = partMin[ci];
+                        if (partMax[ci] > madMax) madMax = partMax[ci];
+                    }
+                }
+                else
+                {
+                    float firstMad = (float)Math.Abs((double)buffer[0] - median);
+                    buffer[0] = firstMad;
+                    madMin = firstMad;
+                    madMax = firstMad;
+                    for (int i = 1; i < count; i++)
+                    {
+                        float d = (float)Math.Abs((double)buffer[i] - median);
+                        buffer[i] = d;
+                        if (d < madMin) madMin = d;
+                        if (d > madMax) madMax = d;
+                    }
                 }
                 FastOrderStatistic.SelectBatch(buffer, count, madMin, madMax, ranks, rankCount, results);
                 double mad = even ? ((double)results[0] + results[1]) * 0.5 : results[0];
@@ -115,7 +154,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     if (!valid[idx]) continue;
                     float v = response[idx];
                     if (float.IsNaN(v) || float.IsInfinity(v) || v >= upperExclusive) continue;
-                    if (count < buffer.Length) buffer[count++] = v;
+                    buffer[count++] = v;
                     if (v < minVal) minVal = v;
                     if (v > maxVal) maxVal = v;
                 }
@@ -148,10 +187,15 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (yMax > height) yMax = height;
             if (xMax <= xMin || yMax <= yMin) return result;
             int n = width * height;
+            int[] negOne = tlsNegOneLabels;
+            if (negOne == null || negOne.Length < n)
+            {
+                negOne = new int[n];
+                for (int i = 0; i < n; i++) negOne[i] = -1;
+                tlsNegOneLabels = negOne;
+            }
             int[] labels = labelsBuffer != null && labelsBuffer.Length >= n ? labelsBuffer : new int[n];
-            for (int i = 0; i < n; i++) labels[i] = -1;
-            bool[] visited = visitedBuffer != null && visitedBuffer.Length >= n ? visitedBuffer : new bool[n];
-            if (visitedBuffer != null && visitedBuffer.Length >= n) Array.Clear(visited, 0, n);
+            Array.Copy(negOne, labels, n);
             int[] queue = queueBuffer != null && queueBuffer.Length >= n ? queueBuffer : new int[n];
 
             for (int sy = yMin; sy < yMax; sy++)
@@ -160,7 +204,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 for (int sx = xMin; sx < xMax; sx++)
                 {
                     int startIdx = rowOff + sx;
-                    if (visited[startIdx] || !valid[startIdx]) continue;
+                    if (labels[startIdx] != -1 || !valid[startIdx]) continue;
                     float startResp = response[startIdx];
                     if (float.IsNaN(startResp) || startResp < highThreshold) continue;
                     sbyte seedSign = sign != null ? sign[startIdx] : (sbyte)0;
@@ -169,7 +213,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     int regionId = result.Regions.Count;
                     int head = 0, tail = 0;
                     queue[tail++] = startIdx;
-                    visited[startIdx] = true;
                     labels[startIdx] = regionId;
                     int area = 0, minX = sx, maxX = sx, minY = sy, maxY = sy;
                     float peak = 0f;
@@ -203,11 +246,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
                                 int nx = cx + dx;
                                 if (nx < xMin || nx >= xMax) continue;
                                 int nIdx = nRow + nx;
-                                if (visited[nIdx] || !valid[nIdx]) continue;
+                                if (labels[nIdx] != -1 || !valid[nIdx]) continue;
                                 float nr = response[nIdx];
                                 if (float.IsNaN(nr) || nr < lowThreshold) continue;
                                 if (requireSameSign && sign != null && sign[nIdx] != seedSign) continue;
-                                visited[nIdx] = true;
                                 labels[nIdx] = regionId;
                                 queue[tail++] = nIdx;
                             }

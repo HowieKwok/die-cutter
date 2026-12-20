@@ -2,6 +2,7 @@ using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Plugin.FastDefectCoat.Core.Detection
@@ -114,13 +115,153 @@ namespace Plugin.FastDefectCoat.Core.Detection
             public float[] BufA;
             public float[] BufB;
             public float[] Samples;
-            public bool[] Visited;
             public int[] Queue;
             public int[] HysteresisLabels;
             public float[][] BlurOutput;
             public float[][] BlurBufA;
             public float[][] BlurBufB;
             public byte[] ValidBytes;
+            // 山丘标签索引与评分复用缓冲
+            public HillLabelIndex HillIndex;
+            public int[] HillCellStamp;
+            public int[] HillCellLocal;
+            public int HillStampGeneration;
+            public int[] HillLocalFlat;
+            public double[] HillVal;
+            public double[] HillRawVal;
+            public int[] HillOrder;
+            public int[] HillParent;
+            public double[] HillCompPeak;
+            public double[] HillCompRaw;
+            public List<double> HillPeakHeights;
+            public List<double> HillPeakProminences;
+            public List<double> HillPeakRaws;
+            // 网格到工作分辨率行/列范围映射
+            public int[] HillRowFr0;
+            public int[] HillRowFr1;
+            public int[] HillColFc0;
+            public int[] HillColFc1;
+        }
+
+        /// <summary>山丘网格标签在单行内的连续列区间（按行主序保存）。</summary>
+        private struct HillGridRun
+        {
+            public int Row;
+            public int Col1;
+            public int Col2;
+        }
+
+        /// <summary>
+        /// 山丘标签索引：一次扫描 hill.Labels 生成 label→row-major 格列表与行内连续区间，
+        /// 供评分与掩码构建按标签直接遍历，避免每区域全网格扫描与分配。
+        /// </summary>
+        private sealed class HillLabelIndex
+        {
+            public int ScanWidth;
+            public int ScanHeight;
+            public int MaxLabel;
+            public int[] CellStart = new int[0];
+            public int[] CellFlat = new int[0];
+            public int[] RunStart = new int[0];
+            public HillGridRun[] Runs = new HillGridRun[0];
+            private int[] cellCount = new int[0];
+            private int[] runCount = new int[0];
+            private int[] cellWrite = new int[0];
+            private int[] runWrite = new int[0];
+
+            public void Build(GrayHillDefectResult hill, int gridW, int gridH)
+            {
+                ScanWidth = 0;
+                ScanHeight = 0;
+                MaxLabel = 0;
+                if (hill == null || hill.Labels == null || gridW <= 0 || gridH <= 0) return;
+                int maxR = Math.Min(gridH, hill.Labels.GetLength(0));
+                int maxC = Math.Min(gridW, hill.Labels.GetLength(1));
+                if (maxR <= 0 || maxC <= 0) return;
+                ScanWidth = maxC;
+                ScanHeight = maxR;
+                int maxLabel = 0;
+                for (int r = 0; r < maxR; r++)
+                {
+                    for (int c = 0; c < maxC; c++)
+                    {
+                        int label = hill.Labels[r, c];
+                        if (label > maxLabel) maxLabel = label;
+                    }
+                }
+                MaxLabel = maxLabel;
+                if (maxLabel <= 0) return;
+
+                EnsureLength(ref cellCount, maxLabel + 1);
+                EnsureLength(ref runCount, maxLabel + 1);
+                Array.Clear(cellCount, 0, maxLabel + 1);
+                Array.Clear(runCount, 0, maxLabel + 1);
+                for (int r = 0; r < maxR; r++)
+                {
+                    int c = 0;
+                    while (c < maxC)
+                    {
+                        int label = hill.Labels[r, c];
+                        if (label <= 0) { c++; continue; }
+                        int start = c;
+                        while (c + 1 < maxC && hill.Labels[r, c + 1] == label) c++;
+                        int len = c - start + 1;
+                        cellCount[label] += len;
+                        runCount[label]++;
+                        c++;
+                    }
+                }
+
+                EnsureLength(ref CellStart, maxLabel + 2);
+                EnsureLength(ref RunStart, maxLabel + 2);
+                CellStart[0] = 0;
+                RunStart[0] = 0;
+                int cellAcc = 0;
+                int runAcc = 0;
+                for (int label = 1; label <= maxLabel; label++)
+                {
+                    CellStart[label] = cellAcc;
+                    cellAcc += cellCount[label];
+                    RunStart[label] = runAcc;
+                    runAcc += runCount[label];
+                }
+                CellStart[maxLabel + 1] = cellAcc;
+                RunStart[maxLabel + 1] = runAcc;
+
+                EnsureLength(ref CellFlat, cellAcc);
+                EnsureLength(ref Runs, runAcc);
+                EnsureLength(ref cellWrite, maxLabel + 1);
+                EnsureLength(ref runWrite, maxLabel + 1);
+                for (int label = 1; label <= maxLabel; label++)
+                {
+                    cellWrite[label] = CellStart[label];
+                    runWrite[label] = RunStart[label];
+                }
+                for (int r = 0; r < maxR; r++)
+                {
+                    int c = 0;
+                    while (c < maxC)
+                    {
+                        int label = hill.Labels[r, c];
+                        if (label <= 0) { c++; continue; }
+                        int start = c;
+                        while (c + 1 < maxC && hill.Labels[r, c + 1] == label) c++;
+                        int wc = cellWrite[label];
+                        int rowBase = r * maxC;
+                        for (int x = start; x <= c; x++) CellFlat[wc++] = rowBase + x;
+                        cellWrite[label] = wc;
+                        int wr = runWrite[label]++;
+                        Runs[wr] = new HillGridRun { Row = r, Col1 = start, Col2 = c };
+                        c++;
+                    }
+                }
+            }
+        }
+
+        private static void EnsureLength<T>(ref T[] array, int length)
+        {
+            if (length < 0) length = 0;
+            if (array == null || array.Length < length) array = new T[length];
         }
 
         [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -150,7 +291,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 s.G2 = new float[n];
                 s.BufA = new float[n];
                 s.BufB = new float[n];
-                s.Visited = new bool[n];
                 s.Queue = new int[n];
                 s.HysteresisLabels = new int[n];
                 s.Samples = new float[n];
@@ -252,11 +392,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 b, weakPeakThreshold, weakLowRatio, hillStandardThreshold, scratch);
         }
 
-        /// <summary>收集通过边缘/折边阴影过滤的山丘候选并计算分数。</summary>
+        /// <summary>收集通过边缘/折边阴影过滤的山丘候选。</summary>
         private static void CollectHillRegions(GraySurfaceData data, GrayHillDefectResult hill, float[,] heights,
             int gridW, int gridH, int srcW, int srcH, int originRow, int originCol,
             float[] work, bool[] workValid, int workW, int workH, float[] colProfile, double b,
-            double hillStandardThreshold, List<GrayRefinedDefectRegion> result)
+            List<GrayRefinedDefectRegion> result)
         {
             if (hill != null && hill.Regions != null && hill.Regions.Count > 0 && gridW > 0 && gridH > 0)
             {
@@ -300,14 +440,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     result.Add(region);
                 }
             }
-
-            // 山丘候选评分：提取主丘（prominence 过滤）后取最强主丘原始响应映射为分数
-            for (int i = 0; i < result.Count; i++)
-            {
-                GrayRefinedDefectRegion hr = result[i];
-                if (hr != null && hr.Source == GrayRefinedRegionSource.Hill)
-                    hr.Score = ComputeHillScore(data, hill, heights, hr, hillStandardThreshold);
-            }
         }
 
         /// <summary>统一实例管线：山丘（含核心剖面通道来源映射）与弱斑提案统一绝对幅值过滤后进入单一合并/输出去重入口。</summary>
@@ -320,13 +452,31 @@ namespace Plugin.FastDefectCoat.Core.Detection
             List<DefectProposal> proposals = new List<DefectProposal>();
             List<GrayRefinedDefectRegion> hillRegions = new List<GrayRefinedDefectRegion>();
             CollectHillRegions(data, hill, heights, gridW, gridH, srcW, srcH, originRow, originCol,
-                work, workValid, workW, workH, colProfile, b, hillStandardThreshold, hillRegions);
+                work, workValid, workW, workH, colProfile, b, hillRegions);
             GrayProfileOwnershipArbiter.SuppressOwnedByProfile(data, hillRegions,
                 workW, workH, srcW, srcH, originRow, originCol);
+            HillLabelIndex hillIndex = null;
+            if (hill != null && hill.Labels != null && gridW > 0 && gridH > 0 && hillRegions.Count > 0)
+            {
+                if (scratch.HillIndex == null) scratch.HillIndex = new HillLabelIndex();
+                hillIndex = scratch.HillIndex;
+                hillIndex.Build(hill, gridW, gridH);
+            }
+            // 山丘候选评分：提取主丘（prominence 过滤）后取最强主丘原始响应映射为分数
+            if (hillIndex != null)
+            {
+                EnsureHillAxisMaps(scratch, gridW, gridH, srcW, srcH, workW, workH);
+                for (int i = 0; i < hillRegions.Count; i++)
+                {
+                    GrayRefinedDefectRegion hr = hillRegions[i];
+                    if (hr != null && hr.Source == GrayRefinedRegionSource.Hill)
+                        hr.Score = ComputeHillScore(data, hill, hillIndex, heights, hr, hillStandardThreshold, scratch);
+                }
+            }
             foreach (GrayRefinedDefectRegion hr in hillRegions)
             {
                 if (hr == null) continue;
-                MaskRun[] runs = BuildHillMaskRuns(hill, hr.HillLabel, gridW, gridH, workW, workH, srcW, srcH);
+                MaskRun[] runs = BuildHillMaskRuns(hill, hillIndex, hr.HillLabel, gridW, gridH, workW, workH, srcW, srcH, scratch);
                 proposals.Add(CreateProposal(hr, hr.HillLabel, runs, proposals.Count));
             }
             float p5 = 0f, p75 = 0f, p95 = 0f;
@@ -479,17 +629,15 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return proposal;
         }
 
-        /// <summary>将山丘网格标签直接映射为工作分辨率行游程掩码，避免每候选分配整幅 bool 掩码。</summary>
-        private static MaskRun[] BuildHillMaskRuns(GrayHillDefectResult hill, int label,
-            int gridW, int gridH, int workW, int workH, int srcW, int srcH)
+        /// <summary>预计算网格行列到工作分辨率的裁剪范围，避免每个山丘候选重复除法与映射。</summary>
+        private static void EnsureHillAxisMaps(Scratch scratch, int gridW, int gridH,
+            int srcW, int srcH, int workW, int workH)
         {
-            if (hill == null || hill.Labels == null || label <= 0 || gridW <= 0 || gridH <= 0
-                || workW <= 0 || workH <= 0 || srcW <= 0 || srcH <= 0)
-                return new MaskRun[0];
-            int maxR = Math.Min(gridH, hill.Labels.GetLength(0));
-            int maxC = Math.Min(gridW, hill.Labels.GetLength(1));
-            List<MaskRun> runs = null;
-            for (int gy = 0; gy < maxR; gy++)
+            EnsureLength(ref scratch.HillRowFr0, gridH);
+            EnsureLength(ref scratch.HillRowFr1, gridH);
+            EnsureLength(ref scratch.HillColFc0, gridW);
+            EnsureLength(ref scratch.HillColFc1, gridW);
+            for (int gy = 0; gy < gridH; gy++)
             {
                 int localR1 = (int)((long)gy * srcH / gridH);
                 int localR2 = (int)((long)(gy + 1) * srcH / gridH) - 1;
@@ -497,57 +645,87 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 if (localR2 >= srcH) localR2 = srcH - 1;
                 int fr0 = Math.Max(0, Math.Min(workH - 1, (int)((long)localR1 * workH / srcH)));
                 int fr1 = Math.Max(fr0, Math.Min(workH - 1, (int)((long)(localR2 + 1) * workH / srcH) - 1));
-                int gx = 0;
-                List<int> colStarts = null;
-                List<int> colEnds = null;
-                while (gx < maxC)
-                {
-                    if (hill.Labels[gy, gx] != label) { gx++; continue; }
-                    int start = gx;
-                    while (gx + 1 < maxC && hill.Labels[gy, gx + 1] == label) gx++;
-                    int end = gx;
-                    int localC1 = (int)((long)start * srcW / gridW);
-                    int localC2 = (int)((long)(end + 1) * srcW / gridW) - 1;
-                    if (localC2 < localC1) localC2 = localC1;
-                    if (localC2 >= srcW) localC2 = srcW - 1;
-                    int fc0 = Math.Max(0, Math.Min(workW - 1, (int)((long)localC1 * workW / srcW)));
-                    int fc1 = Math.Max(fc0, Math.Min(workW - 1, (int)((long)(localC2 + 1) * workW / srcW) - 1));
-                    if (colStarts == null) { colStarts = new List<int>(); colEnds = new List<int>(); }
-                    colStarts.Add(fc0);
-                    colEnds.Add(fc1);
-                    gx++;
-                }
-                if (colStarts == null) continue;
+                scratch.HillRowFr0[gy] = fr0;
+                scratch.HillRowFr1[gy] = fr1;
+            }
+            for (int gx = 0; gx < gridW; gx++)
+            {
+                int localC1 = (int)((long)gx * srcW / gridW);
+                int localC2 = (int)((long)(gx + 1) * srcW / gridW) - 1;
+                if (localC2 < localC1) localC2 = localC1;
+                if (localC2 >= srcW) localC2 = srcW - 1;
+                int fc0 = Math.Max(0, Math.Min(workW - 1, (int)((long)localC1 * workW / srcW)));
+                int fc1 = Math.Max(fc0, Math.Min(workW - 1, (int)((long)(localC2 + 1) * workW / srcW) - 1));
+                scratch.HillColFc0[gx] = fc0;
+                scratch.HillColFc1[gx] = fc1;
+            }
+        }
+
+        /// <summary>将山丘网格标签直接映射为工作分辨率行游程掩码，避免每候选分配整幅 bool 掩码。</summary>
+        private static MaskRun[] BuildHillMaskRuns(GrayHillDefectResult hill, HillLabelIndex index, int label,
+            int gridW, int gridH, int workW, int workH, int srcW, int srcH, Scratch scratch)
+        {
+            if (hill == null || hill.Labels == null || label <= 0 || gridW <= 0 || gridH <= 0
+                || workW <= 0 || workH <= 0 || srcW <= 0 || srcH <= 0
+                || index == null || label > index.MaxLabel || scratch == null)
+                return new MaskRun[0];
+            int runStart = index.RunStart[label];
+            int runEnd = index.RunStart[label + 1];
+            if (runEnd <= runStart) return new MaskRun[0];
+            HillGridRun[] gridRuns = index.Runs;
+            int[] rowFr0 = scratch.HillRowFr0;
+            int[] rowFr1 = scratch.HillRowFr1;
+            int[] colFc0 = scratch.HillColFc0;
+            int[] colFc1 = scratch.HillColFc1;
+            if (rowFr0 == null || rowFr1 == null || colFc0 == null || colFc1 == null)
+                return new MaskRun[0];
+            List<MaskRun> runs = null;
+            int idx = runStart;
+            while (idx < runEnd)
+            {
+                int gy = gridRuns[idx].Row;
+                int groupEnd = idx + 1;
+                while (groupEnd < runEnd && gridRuns[groupEnd].Row == gy) groupEnd++;
+                if (gy >= rowFr0.Length) { idx = groupEnd; continue; }
+                int fr0 = rowFr0[gy];
+                int fr1 = rowFr1[gy];
                 // 行主序输出：同一网格行内所有列段按 y 展开，保证 runs 按 Row 非降序
                 for (int y = fr0; y <= fr1; y++)
                 {
-                    for (int r = 0; r < colStarts.Count; r++)
+                    for (int r = idx; r < groupEnd; r++)
                     {
+                        HillGridRun gr = gridRuns[r];
+                        int c1 = gr.Col1 < colFc0.Length ? gr.Col1 : colFc0.Length - 1;
+                        int c2 = gr.Col2 < colFc0.Length ? gr.Col2 : colFc0.Length - 1;
+                        if (c1 < 0) c1 = 0;
+                        if (c2 < 0) c2 = 0;
                         if (runs == null) runs = new List<MaskRun>();
-                        runs.Add(new MaskRun { Row = y, Col1 = colStarts[r], Col2 = colEnds[r] });
+                        runs.Add(new MaskRun { Row = y, Col1 = colFc0[c1], Col2 = colFc1[c2] });
                     }
                 }
+                idx = groupEnd;
             }
             return runs == null ? new MaskRun[0] : runs.ToArray();
         }
 
         private static Dictionary<int, MaskRun[]> BuildWeakRunsByRoot(int[] labels, int workW, int workH,
+            int xMin, int xMax, int yMin, int yMax,
             bool[] accepted, int[] parent, int regionTotal)
         {
             Dictionary<int, List<MaskRun>> lists = new Dictionary<int, List<MaskRun>>();
             if (labels == null) return new Dictionary<int, MaskRun[]>();
-            for (int y = 0; y < workH; y++)
+            for (int y = yMin; y < yMax; y++)
             {
                 int off = y * workW;
-                int x = 0;
-                while (x < workW)
+                int x = xMin;
+                while (x < xMax)
                 {
                     int id = labels[off + x];
                     int root = RootOfAccepted(id, accepted, parent, regionTotal);
                     if (root < 0) { x++; continue; }
                     int start = x;
                     x++;
-                    while (x < workW && RootOfAccepted(labels[off + x], accepted, parent, regionTotal) == root) x++;
+                    while (x < xMax && RootOfAccepted(labels[off + x], accepted, parent, regionTotal) == root) x++;
                     List<MaskRun> list;
                     if (!lists.TryGetValue(root, out list))
                     {
@@ -841,86 +1019,128 @@ namespace Plugin.FastDefectCoat.Core.Detection
         }
 
         private const double HillScoreMinProminence = 0.05;
+        private static readonly int[] HillNeighborDr = { -1, -1, -1, 0, 0, 1, 1, 1 };
+        private static readonly int[] HillNeighborDc = { -1, 0, 1, -1, 1, -1, 0, 1 };
 
         /// <summary>
         /// 山丘候选分数：在候选区 DetectHeights 上按极性提取局部极大，用并查集计算 prominence，
         /// 主丘峰位置取未饱和原始响应 z（DetectRawSnr），取最强主丘原始响应经渐近曲线映射为分数。
         /// </summary>
         private static double ComputeHillScore(GraySurfaceData data, GrayHillDefectResult hill,
-            float[,] heights, GrayRefinedDefectRegion region, double hillThreshold)
+            HillLabelIndex index, float[,] heights, GrayRefinedDefectRegion region, double hillThreshold,
+            Scratch scratch)
         {
             double fallbackRaw = HeightToRawResponse(region == null ? 0 : region.PeakHeight);
             double fallback = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(fallbackRaw);
             if (data == null || hill == null || hill.Labels == null || heights == null
                 || region == null || region.HillLabel <= 0)
                 return fallback;
+            if (index == null || scratch == null || region.HillLabel > index.MaxLabel)
+                return fallback;
             float[,] rawSnr = data.DetectRawSnr;
-            int gw = Math.Min(data.GridWidth, hill.Labels.GetLength(1));
-            int gh = Math.Min(data.GridHeight, hill.Labels.GetLength(0));
+            int gw = index.ScanWidth;
+            int gh = index.ScanHeight;
             if (gw <= 0 || gh <= 0 || heights.GetLength(0) < gh || heights.GetLength(1) < gw)
                 return fallback;
             int label = region.HillLabel;
             int sign = region.IsLight ? 1 : -1;
+            int cellStart = index.CellStart[label];
+            int cellEnd = index.CellStart[label + 1];
+            int maxCells = cellEnd - cellStart;
+            if (maxCells <= 0) return fallback;
+
+            EnsureLength(ref scratch.HillLocalFlat, maxCells);
+            EnsureLength(ref scratch.HillVal, maxCells);
+            EnsureLength(ref scratch.HillRawVal, maxCells);
+            EnsureLength(ref scratch.HillOrder, maxCells);
+            EnsureLength(ref scratch.HillParent, maxCells);
+            EnsureLength(ref scratch.HillCompPeak, maxCells);
+            EnsureLength(ref scratch.HillCompRaw, maxCells);
             int gridCount = gw * gh;
-            int[] localOf = new int[gridCount];
-            for (int i = 0; i < gridCount; i++) localOf[i] = -1;
-            List<int> flatCells = new List<int>(64);
-            List<double> cellVals = new List<double>(64);
-            List<double> cellRaws = new List<double>(64);
-            for (int gr = 0; gr < gh; gr++)
+            EnsureLength(ref scratch.HillCellStamp, gridCount);
+            EnsureLength(ref scratch.HillCellLocal, gridCount);
+            int[] localFlat = scratch.HillLocalFlat;
+            double[] val = scratch.HillVal;
+            double[] rawVal = scratch.HillRawVal;
+            int[] flatCells = index.CellFlat;
+
+            int m = 0;
+            for (int ci = cellStart; ci < cellEnd; ci++)
             {
-                int row = gr * gw;
-                for (int gc = 0; gc < gw; gc++)
-                {
-                    if (hill.Labels[gr, gc] != label) continue;
-                    float hv = heights[gr, gc];
-                    if (float.IsNaN(hv) || float.IsInfinity(hv)) continue;
-                    double v = sign * (double)hv;
-                    if (v <= 0) continue;
-                    double raw = 0;
-                    if (rawSnr != null && gr < rawSnr.GetLength(0) && gc < rawSnr.GetLength(1))
-                        raw = Math.Abs((double)rawSnr[gr, gc]);
-                    if (double.IsNaN(raw) || double.IsInfinity(raw) || raw <= 0)
-                        raw = HeightToRawResponse(v);
-                    int flat = row + gc;
-                    localOf[flat] = flatCells.Count;
-                    flatCells.Add(flat);
-                    cellVals.Add(v);
-                    cellRaws.Add(raw);
-                }
+                int flat = flatCells[ci];
+                int gr = flat / gw;
+                int gc = flat - gr * gw;
+                if (gr < 0 || gr >= gh || gc < 0 || gc >= gw) continue;
+                float hv = heights[gr, gc];
+                if (float.IsNaN(hv) || float.IsInfinity(hv)) continue;
+                double v = sign * (double)hv;
+                if (v <= 0) continue;
+                double raw = 0;
+                if (rawSnr != null && gr < rawSnr.GetLength(0) && gc < rawSnr.GetLength(1))
+                    raw = Math.Abs((double)rawSnr[gr, gc]);
+                if (double.IsNaN(raw) || double.IsInfinity(raw) || raw <= 0)
+                    raw = HeightToRawResponse(v);
+                localFlat[m] = flat;
+                val[m] = v;
+                rawVal[m] = raw;
+                m++;
             }
-            int m = flatCells.Count;
             if (m <= 0) return fallback;
-            double[] val = cellVals.ToArray();
-            double[] rawVal = cellRaws.ToArray();
-            int[] order = new int[m];
+
+            int generation = scratch.HillStampGeneration + 1;
+            if (generation <= 0)
+            {
+                Array.Clear(scratch.HillCellStamp, 0, scratch.HillCellStamp.Length);
+                generation = 1;
+            }
+            scratch.HillStampGeneration = generation;
+            int[] stamp = scratch.HillCellStamp;
+            int[] localOf = scratch.HillCellLocal;
+            for (int i = 0; i < m; i++)
+            {
+                int flat = localFlat[i];
+                stamp[flat] = generation;
+                localOf[flat] = i;
+            }
+
+            int[] order = scratch.HillOrder;
             for (int i = 0; i < m; i++) order[i] = i;
-            Array.Sort(order, (a, b) => val[b].CompareTo(val[a]));
-            int[] parent = new int[m];
-            double[] compPeak = new double[m];
-            double[] compRaw = new double[m];
+            Array.Sort(order, 0, m, Comparer<int>.Create((a, b) => val[b].CompareTo(val[a])));
+            int[] parent = scratch.HillParent;
+            double[] compPeak = scratch.HillCompPeak;
+            double[] compRaw = scratch.HillCompRaw;
             for (int i = 0; i < m; i++) parent[i] = -1;
-            List<double> peakHeights = new List<double>();
-            List<double> peakProminences = new List<double>();
-            List<double> peakRaws = new List<double>();
-            int[] dr = { -1, -1, -1, 0, 0, 1, 1, 1 };
-            int[] dc = { -1, 0, 1, -1, 1, -1, 0, 1 };
+            if (scratch.HillPeakHeights == null)
+            {
+                scratch.HillPeakHeights = new List<double>();
+                scratch.HillPeakProminences = new List<double>();
+                scratch.HillPeakRaws = new List<double>();
+            }
+            List<double> peakHeights = scratch.HillPeakHeights;
+            List<double> peakProminences = scratch.HillPeakProminences;
+            List<double> peakRaws = scratch.HillPeakRaws;
+            peakHeights.Clear();
+            peakProminences.Clear();
+            peakRaws.Clear();
+
             for (int oi = 0; oi < m; oi++)
             {
                 int idx = order[oi];
                 parent[idx] = idx;
                 compPeak[idx] = val[idx];
                 compRaw[idx] = rawVal[idx];
-                int flat = flatCells[idx];
+                int flat = localFlat[idx];
                 int gr = flat / gw;
                 int gc = flat - gr * gw;
                 double level = val[idx];
                 for (int k = 0; k < 8; k++)
                 {
-                    int nr = gr + dr[k], nc = gc + dc[k];
+                    int nr = gr + HillNeighborDr[k], nc = gc + HillNeighborDc[k];
                     if (nr < 0 || nr >= gh || nc < 0 || nc >= gw) continue;
-                    int nlocal = localOf[nr * gw + nc];
-                    if (nlocal < 0 || parent[nlocal] < 0) continue;
+                    int nflat = nr * gw + nc;
+                    if (stamp[nflat] != generation) continue;
+                    int nlocal = localOf[nflat];
+                    if (parent[nlocal] < 0) continue;
                     int ra = FindHillRoot(parent, idx);
                     int rb = FindHillRoot(parent, nlocal);
                     if (ra == rb) continue;
@@ -1086,12 +1306,37 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (double.IsNaN(lowRatio) || double.IsInfinity(lowRatio)) lowRatio = 0.5;
             if (lowRatio < 0.1) lowRatio = 0.1;
             if (lowRatio > 0.95) lowRatio = 0.95;
-            double lowThreshold = HysteresisRegionExtractor.EstimateLowThreshold(
-                resp, workValid, workW, workH, xMin, xMax, yMin, yMax, peakThreshold, lowRatio);
-            HysteresisExtractResult extracted = HysteresisRegionExtractor.Extract(
-                resp, peakSign, workValid, workW, workH, xMin, xMax, yMin, yMax,
-                peakThreshold, lowThreshold, true,
-                scratch.HysteresisLabels, scratch.Visited, scratch.Queue);
+            // 先确认存在满足高阈值与同极性条件的种子；无种子时提取结果必为空，可跳过阈值估计与全图扫描
+            bool hasSeed = false;
+            for (int y = yMin; y < yMax && !hasSeed; y++)
+            {
+                int off = y * workW;
+                for (int x = xMin; x < xMax; x++)
+                {
+                    int idx = off + x;
+                    if (!workValid[idx]) continue;
+                    float sr = resp[idx];
+                    if (float.IsNaN(sr) || sr < peakThreshold) continue;
+                    if (peakSign[idx] == 0) continue;
+                    hasSeed = true;
+                    break;
+                }
+            }
+            HysteresisExtractResult extracted;
+            double lowThreshold = 0;
+            if (!hasSeed)
+            {
+                extracted = new HysteresisExtractResult { HighThreshold = peakThreshold, LowThreshold = 0 };
+            }
+            else
+            {
+                lowThreshold = HysteresisRegionExtractor.EstimateLowThreshold(
+                    resp, workValid, workW, workH, xMin, xMax, yMin, yMax, peakThreshold, lowRatio);
+                extracted = HysteresisRegionExtractor.Extract(
+                    resp, peakSign, workValid, workW, workH, xMin, xMax, yMin, yMax,
+                    peakThreshold, lowThreshold, true,
+                    scratch.HysteresisLabels, null, scratch.Queue);
+            }
             List<HysteresisRegion> raws = extracted.Regions;
             int regionTotal = raws.Count;
             bool[] accepted = new bool[regionTotal];
@@ -1223,7 +1468,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 }
             }
 
-            Dictionary<int, MaskRun[]> weakRunsByRoot = BuildWeakRunsByRoot(labels, workW, workH, accepted, parent, regionTotal);
+            Dictionary<int, MaskRun[]> weakRunsByRoot = null;
+            for (int i = 0; i < regionTotal; i++)
+            {
+                if (!accepted[i]) continue;
+                weakRunsByRoot = BuildWeakRunsByRoot(labels, workW, workH, xMin, xMax, yMin, yMax,
+                    accepted, parent, regionTotal);
+                break;
+            }
             for (int i = 0; i < regionTotal; i++)
             {
                 if (!accepted[i] || FindWeakRoot(parent, i) != i) continue;
@@ -1359,37 +1611,47 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int half = size / 2;
             int addOffset = size - half;
             double inv = 1.0 / size;
-            for (int y = 0; y < h; y++)
+            if ((long)w * h >= 32768 && h > 1)
             {
-                int off = y * w;
-                double sum = 0;
-                for (int k = 0; k < size; k++)
-                {
-                    int idx = k - half;
-                    if (idx < 0) idx = 0;
-                    else if (idx >= w) idx = w - 1;
-                    sum += src[off + idx];
-                }
-                int x = 0;
-                int leftEnd = half < w ? half : w;
-                for (; x < leftEnd; x++)
-                {
-                    dst[off + x] = (float)(sum * inv);
-                    int addIdx = x + addOffset;
-                    if (addIdx >= w) addIdx = w - 1;
-                    sum += src[off + addIdx] - src[off];
-                }
-                int upper = w - 1 - addOffset;
-                for (; x <= upper; x++)
-                {
-                    dst[off + x] = (float)(sum * inv);
-                    sum += src[off + x + addOffset] - src[off + x - half];
-                }
-                for (; x < w; x++)
-                {
-                    dst[off + x] = (float)(sum * inv);
-                    sum += src[off + w - 1] - src[off + x - half];
-                }
+                ParallelWork.Run(h, 8, CancellationToken.None,
+                    y => BoxHorizontalRow(src, dst, w, size, half, addOffset, inv, y));
+                return;
+            }
+            for (int y = 0; y < h; y++)
+                BoxHorizontalRow(src, dst, w, size, half, addOffset, inv, y);
+        }
+
+        private static void BoxHorizontalRow(float[] src, float[] dst, int w, int size,
+            int half, int addOffset, double inv, int y)
+        {
+            int off = y * w;
+            double sum = 0;
+            for (int k = 0; k < size; k++)
+            {
+                int idx = k - half;
+                if (idx < 0) idx = 0;
+                else if (idx >= w) idx = w - 1;
+                sum += src[off + idx];
+            }
+            int x = 0;
+            int leftEnd = half < w ? half : w;
+            for (; x < leftEnd; x++)
+            {
+                dst[off + x] = (float)(sum * inv);
+                int addIdx = x + addOffset;
+                if (addIdx >= w) addIdx = w - 1;
+                sum += src[off + addIdx] - src[off];
+            }
+            int upper = w - 1 - addOffset;
+            for (; x <= upper; x++)
+            {
+                dst[off + x] = (float)(sum * inv);
+                sum += src[off + x + addOffset] - src[off + x - half];
+            }
+            for (; x < w; x++)
+            {
+                dst[off + x] = (float)(sum * inv);
+                sum += src[off + w - 1] - src[off + x - half];
             }
         }
 
@@ -1398,36 +1660,46 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int half = size / 2;
             int addOffset = size - half;
             double inv = 1.0 / size;
-            for (int x = 0; x < w; x++)
+            if ((long)w * h >= 32768 && w > 1)
             {
-                double sum = 0;
-                for (int k = 0; k < size; k++)
-                {
-                    int idx = k - half;
-                    if (idx < 0) idx = 0;
-                    else if (idx >= h) idx = h - 1;
-                    sum += src[idx * w + x];
-                }
-                int y = 0;
-                int topEnd = half < h ? half : h;
-                for (; y < topEnd; y++)
-                {
-                    dst[y * w + x] = (float)(sum * inv);
-                    int addIdx = y + addOffset;
-                    if (addIdx >= h) addIdx = h - 1;
-                    sum += src[addIdx * w + x] - src[x];
-                }
-                int upper = h - 1 - addOffset;
-                for (; y <= upper; y++)
-                {
-                    dst[y * w + x] = (float)(sum * inv);
-                    sum += src[(y + addOffset) * w + x] - src[(y - half) * w + x];
-                }
-                for (; y < h; y++)
-                {
-                    dst[y * w + x] = (float)(sum * inv);
-                    sum += src[(h - 1) * w + x] - src[(y - half) * w + x];
-                }
+                ParallelWork.Run(w, 8, CancellationToken.None,
+                    x => BoxVerticalColumn(src, dst, w, h, size, half, addOffset, inv, x));
+                return;
+            }
+            for (int x = 0; x < w; x++)
+                BoxVerticalColumn(src, dst, w, h, size, half, addOffset, inv, x);
+        }
+
+        private static void BoxVerticalColumn(float[] src, float[] dst, int w, int h, int size,
+            int half, int addOffset, double inv, int x)
+        {
+            double sum = 0;
+            for (int k = 0; k < size; k++)
+            {
+                int idx = k - half;
+                if (idx < 0) idx = 0;
+                else if (idx >= h) idx = h - 1;
+                sum += src[idx * w + x];
+            }
+            int y = 0;
+            int topEnd = half < h ? half : h;
+            for (; y < topEnd; y++)
+            {
+                dst[y * w + x] = (float)(sum * inv);
+                int addIdx = y + addOffset;
+                if (addIdx >= h) addIdx = h - 1;
+                sum += src[addIdx * w + x] - src[x];
+            }
+            int upper = h - 1 - addOffset;
+            for (; y <= upper; y++)
+            {
+                dst[y * w + x] = (float)(sum * inv);
+                sum += src[(y + addOffset) * w + x] - src[(y - half) * w + x];
+            }
+            for (; y < h; y++)
+            {
+                dst[y * w + x] = (float)(sum * inv);
+                sum += src[(h - 1) * w + x] - src[(y - half) * w + x];
             }
         }
     }
