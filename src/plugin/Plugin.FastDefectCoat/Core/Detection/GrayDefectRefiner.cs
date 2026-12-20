@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 
 namespace Plugin.FastDefectCoat.Core.Detection
 {
-    /// <summary>三维山丘检测后的离线式补充判定参数（边缘抑制、竖向条带与弱斑匹配滤波）。</summary>
+    /// <summary>三维山丘检测后的精修参数（统一绝对幅值/平坦保护、弱斑匹配滤波与统一实例合并；剖面异常由核心特征层剖面通道统一计算）。</summary>
     public sealed class GrayDefectRefineOptions
     {
         /// <summary>弱斑匹配滤波峰值阈值（归一化 0.01~1，默认 0.15，1=关闭；内部映射为工作尺度响应阈值并按 ROI 灰度/73 缩放）。</summary>
@@ -23,10 +23,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double DarkRoiBrightnessThreshold { get; set; } = 15.0;
         /// <summary>弱斑滞回低阈值相对峰值阈值上限（0.1~0.95，默认 0.5），用于弱斑响应场高阈值种子/低阈值生长。</summary>
         public double WeakHysteresisLowRatio { get; set; } = 0.5;
-        /// <summary>边缘暗带检测：ROI 贴边暗条带宽度占对应 ROI 边长超过该比例时输出边缘暗带缺陷；0 表示关闭。</summary>
-        public double EdgeDarkBandMinRatio { get; set; } = 0.013;
-        /// <summary>边缘暗带检测：低于 ROI 主体亮度（P75）该灰度级数的像素视为暗区像素。</summary>
-        public double EdgeDarkBandGrayDrop { get; set; } = 30.0;
         /// <summary>统一合并：同极性/跨路径掩码较小面积覆盖率阈值。</summary>
         public double ConsolidationMaskCoverageMin { get; set; } = 0.30;
         /// <summary>统一合并：跨路径（含山丘）掩码占山丘面积覆盖率阈值。</summary>
@@ -75,9 +71,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
     /// <summary>
     /// 山丘检测后处理（纯算法，不依赖 HALCON）：
-    /// 1) 左右最外列网格候选按边缘残差筛选，抑制自然边缘起伏与贴边大面积低对比折边阴影；
-    /// 2) 列中值剖面偏差恢复贴左右边缘/近边竖向漏箔条带；
-    /// 3) 箱式高斯差分匹配滤波补充面内低对比弱暗斑/弱亮斑，峰值阈值由 WeakSpotPeakThreshold 独立控制（归一化 1=关闭）。
+    /// 1) 山丘边缘残差过滤与统一分数计算；
+    /// 2) 核心剖面通道区段映射（竖向条带/边缘暗带由核心特征层计算，这里只映射来源、精确范围与分数）；
+    /// 3) 箱式高斯差分匹配滤波补充面内低对比弱暗斑/弱亮斑，峰值阈值由 WeakSpotPeakThreshold 独立控制（归一化 1=关闭）；
+    /// 4) 统一绝对幅值/平坦 ROI 保护后由 DefectInstanceConsolidator 合并输出。
     /// </summary>
     public static class GrayDefectRefiner
     {
@@ -313,7 +310,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
         }
 
-        /// <summary>统一实例管线：四路证据产出提案，统一绝对幅值过滤后进入单一合并/输出去重入口。</summary>
+        /// <summary>统一实例管线：山丘（含核心剖面通道来源映射）与弱斑提案统一绝对幅值过滤后进入单一合并/输出去重入口。</summary>
         private static List<GrayRefinedDefectRegion> RefineUnified(
             GraySurfaceData data, GrayHillDefectResult hill, GrayDefectRefineOptions options,
             float[] work, bool[] workValid, float[] colProfile, int srcW, int srcH, int workW, int workH,
@@ -331,15 +328,22 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 proposals.Add(CreateProposal(hr, hr.HillLabel, runs, proposals.Count));
             }
             float p5 = 0f, p75 = 0f, p95 = 0f;
-            bool hasStats = TryComputeRoiGrayPercentiles(work, workValid, workW, workH, scratch, out p5, out p75, out p95);
-            bool roiUsable = hasStats && IsRoiGrayStatsUsable(p5, p75, p95, options);
-            EdgeEvidenceResult edge = EdgeEvidenceExtractor.Collect(work, workValid, workW, workH, colProfile,
-                srcW, srcH, originRow, originCol, b, options, roiUsable, p75);
-            foreach (DefectProposal sliver in edge.Slivers)
+            bool hasStats;
+            if (data.HasRoiGrayStats)
             {
-                sliver.Order = proposals.Count;
-                proposals.Add(sliver);
+                p5 = data.RoiGrayP5;
+                p75 = data.RoiGrayP75;
+                p95 = data.RoiGrayP95;
+                hasStats = true;
             }
+            else
+            {
+                hasStats = TryComputeRoiGrayPercentiles(work, workValid, workW, workH, scratch, out p5, out p75, out p95);
+            }
+            bool roiUsable = hasStats && IsRoiGrayStatsUsable(p5, p75, p95, options);
+            // 剖面通道区段与旧边缘证据一致，受 ROI 可用性保护；绝对幅值过滤交由统一过滤入口
+            if (roiUsable)
+                AddCoreProfileProposals(data, workW, workH, srcW, srcH, originRow, originCol, proposals);
             if (!GrayHillDetectionParams.IsWeakSpotDisabled(weakPeakThreshold))
             {
                 double weakResponseThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeakThreshold, b);
@@ -348,19 +352,106 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
             FilterProposalsByAbsoluteAmplitude(proposals, work, workValid, workW, workH, srcW, srcH,
                 originRow, originCol, options, hasStats, p5, p75, p95, roiUsable);
-            if (roiUsable && edge.DarkBands.Count > 0)
-            {
-                int nextOrder = proposals.Count;
-                for (int i = 0; i < proposals.Count; i++)
-                    if (proposals[i].Order >= nextOrder) nextOrder = proposals[i].Order + 1;
-                foreach (DefectProposal darkBand in edge.DarkBands)
-                {
-                    darkBand.Order = nextOrder++;
-                    proposals.Add(darkBand);
-                }
-            }
             return DefectInstanceConsolidator.Consolidate(proposals, options,
                 work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol);
+        }
+
+        /// <summary>
+        /// 将核心剖面通道输出的竖向条带与贴边背景溢出暗带区段映射为统一候选提案（工作尺度掩码、来源与补充强度分数）。
+        /// 区段由核心特征层一次性计算，精修阶段不再重复阈值扫描。
+        /// </summary>
+        private static void AddCoreProfileProposals(GraySurfaceData data,
+            int workW, int workH, int srcW, int srcH, int originRow, int originCol, List<DefectProposal> proposals)
+        {
+            if (data == null || proposals == null) return;
+            if (data.ProfileSliverRuns != null)
+            {
+                for (int i = 0; i < data.ProfileSliverRuns.Count; i++)
+                {
+                    GrayProfileSliverRun run = data.ProfileSliverRuns[i];
+                    WorkRangeToSource(run.StartCol, run.EndCol, workW, srcW, out int lc1, out int lc2);
+                    GrayRefinedDefectRegion region = new GrayRefinedDefectRegion
+                    {
+                        HillLabel = 0,
+                        Source = GrayRefinedRegionSource.VerticalSliver,
+                        HillCells = Math.Max(1, run.EndCol - run.StartCol + 1),
+                        Row1 = originRow,
+                        Row2 = originRow + srcH - 1,
+                        Col1 = originCol + lc1,
+                        Col2 = originCol + lc2,
+                        PeakRow = originRow + srcH / 2,
+                        PeakHeight = run.PeakHeight,
+                        SignedPeak = run.SignedPeak,
+                        IsLight = run.IsLight,
+                        Score = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(run.StrengthRatio)
+                    };
+                    region.PeakCol = region.Col1 + (region.Col2 - region.Col1) / 2;
+                    MaskRun[] runs = DefectInstanceConsolidator.BuildRectRuns(0, workH - 1, run.StartCol, run.EndCol);
+                    proposals.Add(CreateProposal(region, 0, runs, proposals.Count));
+                }
+            }
+            if (data.ProfileBackgroundBandRuns != null)
+            {
+                for (int i = 0; i < data.ProfileBackgroundBandRuns.Count; i++)
+                {
+                    GrayProfileBandRun run = data.ProfileBackgroundBandRuns[i];
+                    int row1, row2, col1, col2, wx0, wx1, wy0, wy1, cells;
+                    if (run.IsColumn)
+                    {
+                        WorkRangeToSource(run.Start, run.End, workW, srcW, out int lc1, out int lc2);
+                        row1 = originRow;
+                        row2 = originRow + srcH - 1;
+                        col1 = originCol + lc1;
+                        col2 = originCol + lc2;
+                        wx0 = run.Start;
+                        wx1 = run.End;
+                        wy0 = 0;
+                        wy1 = workH - 1;
+                        cells = run.End - run.Start + 1;
+                    }
+                    else
+                    {
+                        WorkRangeToSource(run.Start, run.End, workH, srcH, out int lr1, out int lr2);
+                        row1 = originRow + lr1;
+                        row2 = originRow + lr2;
+                        col1 = originCol;
+                        col2 = originCol + srcW - 1;
+                        wx0 = 0;
+                        wx1 = workW - 1;
+                        wy0 = run.Start;
+                        wy1 = run.End;
+                        cells = run.End - run.Start + 1;
+                    }
+                    int peakRow = row1 + (row2 - row1) / 2;
+                    int peakCol = col1 + (col2 - col1) / 2;
+                    GrayRefinedDefectRegion region = new GrayRefinedDefectRegion
+                    {
+                        HillLabel = 0,
+                        Source = GrayRefinedRegionSource.EdgeDarkBand,
+                        HillCells = Math.Max(1, cells),
+                        Row1 = row1,
+                        Row2 = row2,
+                        Col1 = col1,
+                        Col2 = col2,
+                        PeakRow = peakRow,
+                        PeakCol = peakCol,
+                        PeakHeight = 1.0,
+                        SignedPeak = -1.0,
+                        IsLight = false,
+                        Score = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(run.StrengthRatio)
+                    };
+                    MaskRun[] runs = DefectInstanceConsolidator.BuildRectRuns(wy0, wy1, wx0, wx1);
+                    proposals.Add(CreateProposal(region, 0, runs, proposals.Count));
+                }
+            }
+        }
+
+        private static void WorkRangeToSource(int w0, int w1, int workLen, int srcLen, out int s0, out int s1)
+        {
+            s0 = (int)((long)w0 * srcLen / workLen);
+            s1 = (int)((long)(w1 + 1) * srcLen / workLen) - 1;
+            if (s1 < s0) s1 = s0;
+            if (s1 >= srcLen) s1 = srcLen - 1;
         }
 
         private static DefectProposal CreateProposal(GrayRefinedDefectRegion region, int hillLabel,
@@ -519,8 +610,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (proposals == null || options == null) return;
             double absThreshold = options.AbsoluteAmplitudeThreshold;
             double flatRangeThreshold = options.FlatRoiDynamicRangeThreshold;
-            double edgeRatio = options.EdgeDarkBandMinRatio;
-            if (absThreshold <= 0 && flatRangeThreshold <= 0 && edgeRatio <= 0) return;
+            if (absThreshold <= 0 && flatRangeThreshold <= 0) return;
             if (work == null || workValid == null || workW <= 0 || workH <= 0 || srcW <= 0 || srcH <= 0) return;
             int workCount = workW * workH;
             if (work.Length < workCount || workValid.Length < workCount) return;

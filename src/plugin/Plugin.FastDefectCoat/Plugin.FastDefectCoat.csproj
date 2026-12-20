@@ -99,7 +99,6 @@
     <Compile Include="Core\Detection\HysteresisRegionExtractor.cs" />
     <Compile Include="Core\Detection\WeakExtremumValidator.cs" />
     <Compile Include="Core\Detection\DefectInstanceConsolidator.cs" />
-    <Compile Include="Core\Detection\EdgeEvidenceExtractor.cs" />
     <Compile Include="Core\Detection\GrayHillDetectionParams.cs" />
     <Compile Include="Core\Detection\GrayHillInputPlanner.cs" />
     <Compile Include="Core\Detection\IDefectDetector.cs" />
@@ -110,6 +109,8 @@
     <Compile Include="Core\Rules\FastRuleConfig.cs" />
     <Compile Include="Core\Visualization\GrayFeatureEnhancer.cs" />
     <Compile Include="Core\Visualization\GrayAnomalyEnhancer.cs" />
+    <Compile Include="Core\Visualization\GrayProfileChannelAnalyzer.cs" />
+    <Compile Include="Core\Visualization\FastOrderStatistic.cs" />
     <Compile Include="Core\Visualization\GrayHillDefectAnalyzer.cs" />
     <Compile Include="Core\Visualization\GrayRoiSource.cs" />
     <Compile Include="Core\Visualization\GraySurfaceData.cs" />

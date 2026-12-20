@@ -60,9 +60,6 @@
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\DefectInstanceConsolidator.cs">
       <Link>Algo\DefectInstanceConsolidator.cs</Link>
     </Compile>
-    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\EdgeEvidenceExtractor.cs">
-      <Link>Algo\EdgeEvidenceExtractor.cs</Link>
-    </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayHillDetectionParams.cs">
       <Link>Algo\GrayHillDetectionParams.cs</Link>
     </Compile>
@@ -83,6 +80,12 @@
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayAnomalyEnhancer.cs">
       <Link>Algo\GrayAnomalyEnhancer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayProfileChannelAnalyzer.cs">
+      <Link>Algo\GrayProfileChannelAnalyzer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\FastOrderStatistic.cs">
+      <Link>Algo\FastOrderStatistic.cs</Link>
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayHillDefectAnalyzer.cs">
       <Link>Algo\GrayHillDefectAnalyzer.cs</Link>

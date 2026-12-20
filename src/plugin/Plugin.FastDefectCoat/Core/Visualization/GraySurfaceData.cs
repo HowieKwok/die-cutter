@@ -46,6 +46,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public float[] SourceWorkGray { get; set; }
         /// <summary>工作尺度列中值剖面。</summary>
         public float[] SourceColumnProfile { get; set; }
+        /// <summary>ROI 工作灰度分位（核心剖面通道统计口径，供精修复用）。</summary>
+        public bool HasRoiGrayStats { get; set; }
+        public float RoiGrayP5 { get; set; }
+        public float RoiGrayP75 { get; set; }
+        public float RoiGrayP95 { get; set; }
+        /// <summary>核心剖面通道：竖向条带工作尺度列区段（无则 null）。</summary>
+        internal System.Collections.Generic.List<GrayProfileSliverRun> ProfileSliverRuns { get; set; }
+        /// <summary>核心剖面通道：ROI 贴边背景溢出暗带工作尺度区段（无则 null）。</summary>
+        internal System.Collections.Generic.List<GrayProfileBandRun> ProfileBackgroundBandRuns { get; set; }
         /// <summary>局部统计参数场。</summary>
         public GrayLocalField FeatureLocalField { get; set; }
         /// <summary>特征图工作宽度（可能小于 ROI 原始宽度）。</summary>

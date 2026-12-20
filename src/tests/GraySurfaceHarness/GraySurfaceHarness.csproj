@@ -47,5 +47,9 @@
     <Compile Include="$(PluginDir)\Core\Visualization\GraySurfaceNormalizer.cs" Link="Plugin\GraySurfaceNormalizer.cs" />
     <Compile Include="$(PluginDir)\Core\Visualization\GrayHillDefectAnalyzer.cs" Link="Plugin\GrayHillDefectAnalyzer.cs" />
   </ItemGroup>
+  <ItemGroup Condition=" '$(PluginName)' == 'FastDefectCoat' ">
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayProfileChannelAnalyzer.cs" Link="Plugin\GrayProfileChannelAnalyzer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\FastOrderStatistic.cs" Link="Plugin\FastOrderStatistic.cs" />
+  </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

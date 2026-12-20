@@ -29,12 +29,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public const double MinRoiBrightnessGray = 19.0;
         /// <summary>灰度均值上限。</summary>
         public const double MaxRoiBrightnessGray = 255.0;
-        /// <summary>边界列剖面死区与缩放（灰度级）。</summary>
-        private const double VBoundDead = 10.0;
-        private const double VBoundScale = 1.0;
+        /// <summary>边界列剖面死区与缩放（灰度级），核心剖面通道分析器共用。</summary>
+        internal const double VBoundDead = 10.0;
+        internal const double VBoundScale = 1.0;
         /// <summary>内部列剖面死区与缩放（仅保留明显竖向缺陷，避免自然照明曲率产生整列弱响应）。</summary>
-        private const double VIntDead = 2.5;
-        private const double VIntScale = 0.25;
+        internal const double VIntDead = 2.5;
+        internal const double VIntScale = 0.25;
 
         private static readonly double SqrtPiOver2 = Math.Sqrt(Math.PI / 2.0);
 
@@ -119,6 +119,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                         reuseBuffers, computeEnhanced);
                     if (nativeResult != null)
                     {
+                        GrayProfileChannelAnalyzer.Apply(nativeResult, roiBrightnessGray);
                         cancellationToken.ThrowIfCancellationRequested();
                         return nativeResult;
                     }
@@ -129,7 +130,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             }
             // 原生不可用或入口缺失时，指针模式先落托管缓冲再走旧实现
             GrayRoiSource managedSource = pointerMode ? source.MaterializeCopy() : source;
-            return AnalyzeManaged(managedSource, localMasks, cancellationToken, contrast, roiBrightnessGray);
+            GrayFeatureResult managedResult = AnalyzeManaged(managedSource, localMasks, cancellationToken, contrast, roiBrightnessGray);
+            GrayProfileChannelAnalyzer.Apply(managedResult, roiBrightnessGray);
+            return managedResult;
         }
 
         /// <summary>是否为仅有原生指针、无托管像素数组的 ROI 视图。</summary>
@@ -718,40 +721,11 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private static float[] ComputeVerticalChannel(float[] colProfile, int w, double roiBrightnessGray)
         {
             double b = NormalizeRoiBrightnessGray(roiBrightnessGray) / DefaultRoiBrightnessGray;
-            double boundDead = VBoundDead * b;
-            double boundScale = VBoundScale * b;
-            double intDead = VIntDead * b;
-            double intScale = VIntScale * b;
             float[] dev = new float[w];
-            float[] window = new float[21];
-            for (int x = 0; x < w; x++)
-            {
-                for (int k = -10; k <= 10; k++)
-                {
-                    int idx = ReflectIndex(x + k, w);
-                    window[k + 10] = colProfile[idx];
-                }
-                float trend = Median(window, window.Length);
-                dev[x] = colProfile[x] - trend;
-            }
             float[] z = new float[w];
-            for (int x = 0; x < w; x++)
-            {
-                double d = dev[x];
-                double abs = Math.Abs(d);
-                double val = 0;
-                if (x < 3 || x >= w - 5)
-                {
-                    // 左右边缘列：自然滚降偏差约 ≤10 灰度基准，去掉死区后按 1 灰度/z 基准放大
-                    if (abs > boundDead) val = Math.Sign(d) * (abs - boundDead) / boundScale;
-                }
-                else
-                {
-                    // 内部列：仅显著竖向缺陷（如全高亮线）超过死区，按 0.25 灰度/z 基准映射
-                    if (abs > intDead) val = Math.Sign(d) * (abs - intDead) / intScale;
-                }
-                z[x] = (float)val;
-            }
+            float[] window = new float[21];
+            // 与核心剖面通道共用同一列剖面局部趋势偏差/z 实现，避免阈值或亮度缩放口径漂移
+            GrayProfileChannelAnalyzer.ComputeColumnProfileZ(colProfile, w, b, dev, z, window);
             return z;
         }
 

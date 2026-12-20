@@ -35,6 +35,12 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 # --sorting-check       人工分拣归档服务自检（误判/漏判目录、文件名保留、覆盖、同路径与错误提示）
 ```
 
+## 核心剖面异常通道（`--adaptive-check` 自检）
+
+- `GrayProfileChannelAnalyzer` 在核心特征层统一计算 ROI 贴边黑带（边缘暗带/溢出黑区）与列剖面竖向条带：一次统计 ROI P5/P75/P95，输出工作尺度剖面区段记录与强度；剖面区段不注入山丘高度场，经 `GrayDefectRefiner` 映射为统一候选并受 ROI 可用性/绝对幅值保护后由 `DefectInstanceConsolidator` 合并。原 `EdgeEvidenceExtractor` 独立扫描已删除。
+- 自检用例：`core-profile-dark-band-proposal-score`（右侧贴边黑带输出 `EdgeDarkBand` 暗缺陷且分数不显示 1.000）、`core-profile-edge-sliver-proposal`（左右贴边弱暗条带输出 `VerticalSliver`）、`core-profile-adjacent-bands-separate`（相邻双边暗带分别输出不合并为整 ROI 框）、`core-profile-narrow-edge-not-dark-band`（极窄纯黑暗边按竖向条带输出）、`core-profile-masked-band-excluded`（屏蔽 ROI 覆盖暗带时不输出边缘暗带）。
+- 全量回归（`--root D:/Code/项目代码/模切/测试`）：136 图指标保持 OK 误检 0/48、缺陷检出 88/88、GT 命中 220/232；候选集合与 `regions.csv`（含顺序）与改动前基线完全一致。
+
 ## 弱斑独立同极性极值校验（`--weak-extremum-check`）
 
 - 判据：缺陷存在性与极性由原始列背景残差 `work - colProfile` 上的同极性独立极值决定；DoG 响应仅提供候选掩码、匹配尺度、峰值定位与分数。

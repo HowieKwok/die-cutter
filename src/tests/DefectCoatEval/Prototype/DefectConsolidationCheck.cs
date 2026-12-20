@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Plugin.FastDefectCoat.Core.Detection;
+using Plugin.FastDefectCoat.Core.Visualization;
 
 namespace DefectCoatEval
 {
@@ -117,29 +118,129 @@ namespace DefectCoatEval
                     && GrayHillDetectionParams.FormatCandidateScore(double.NaN) == "-";
             }, ref failures);
 
-            CheckAdaptiveCase("edge-dark-band-proposal-score", () =>
+            CheckAdaptiveCase("core-profile-dark-band-proposal-score", () =>
             {
-                int w = 40, h = 20;
-                float[] work = MakeUniformWork(w, h, 100f);
-                for (int y = 0; y < h; y++)
-                    for (int x = 0; x < 5; x++) work[y * w + x] = 10f;
-                bool[] valid = MakeAllValid(w * h);
-                float[] col = new float[w];
-                for (int i = 0; i < w; i++) col[i] = 100f;
-                EdgeEvidenceResult edge = EdgeEvidenceExtractor.Collect(work, valid, w, h, col, w, h,
-                    0, 0, 1.0, new GrayDefectRefineOptions(), true, 100f);
-                if (edge.DarkBands.Count == 0) return false;
-                for (int i = 0; i < edge.DarkBands.Count; i++)
+                // 核心背景剖面通道：右侧贴边黑带（强暗降与中等暗降）均输出精确范围的边缘暗带暗缺陷
+                int w = 400, h = 200;
+                foreach (byte bandGray in new byte[] { 10, 65 })
                 {
-                    GrayRefinedDefectRegion region = edge.DarkBands[i].Region;
-                    if (region == null || region.Source != GrayRefinedRegionSource.EdgeDarkBand) return false;
-                    if (region.Score > GrayHillDetectionParams.MaxCandidateScore + 1e-12) return false;
-                    if (GrayHillDetectionParams.FormatCandidateScore(region.Score) == "1.000") return false;
+                    List<GrayRefinedDefectRegion> regions = RunCoreProfileSynthetic(w, h,
+                        (x, y) => x >= w - 20 ? bandGray : (byte)(110 + x * 10 / w));
+                    bool found = false;
+                    foreach (GrayRefinedDefectRegion region in regions)
+                    {
+                        if (region == null || region.Source != GrayRefinedRegionSource.EdgeDarkBand) continue;
+                        if (region.IsLight) return false;
+                        if (region.Col1 != w - 20 || region.Col2 != w - 1 || region.Row1 != 0 || region.Row2 != h - 1)
+                            return false;
+                        if (region.Score > GrayHillDetectionParams.MaxCandidateScore + 1e-12) return false;
+                        if (GrayHillDetectionParams.FormatCandidateScore(region.Score) == "1.000") return false;
+                        found = true;
+                    }
+                    if (!found) return false;
                 }
                 return true;
             }, ref failures);
 
+            CheckAdaptiveCase("core-profile-edge-sliver-proposal", () =>
+            {
+                // 核心列剖面局部趋势通道：左右贴边弱暗条带（暗降未达背景暗带门限）均输出竖向条带
+                int w = 400, h = 200;
+                List<GrayRefinedDefectRegion> left = RunCoreProfileSynthetic(w, h,
+                    (x, y) => x < 3 ? (byte)90 : (byte)(110 + x * 10 / w));
+                bool leftOk = false;
+                foreach (GrayRefinedDefectRegion region in left)
+                {
+                    if (region == null || region.Source != GrayRefinedRegionSource.VerticalSliver) continue;
+                    if (region.IsLight || region.Col1 > 2 || region.Row1 != 0 || region.Row2 != h - 1) continue;
+                    if (region.Score <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
+                        && GrayHillDetectionParams.FormatCandidateScore(region.Score) != "1.000")
+                        leftOk = true;
+                }
+                List<GrayRefinedDefectRegion> right = RunCoreProfileSynthetic(w, h,
+                    (x, y) => x >= w - 3 ? (byte)90 : (byte)(110 + y * 10 / h));
+                bool rightOk = false;
+                foreach (GrayRefinedDefectRegion region in right)
+                {
+                    if (region == null || region.Source != GrayRefinedRegionSource.VerticalSliver) continue;
+                    if (region.IsLight || region.Col2 < w - 4 || region.Row1 != 0 || region.Row2 != h - 1) continue;
+                    if (region.Score <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
+                        && GrayHillDetectionParams.FormatCandidateScore(region.Score) != "1.000")
+                        rightOk = true;
+                }
+                return leftOk && rightOk;
+            }, ref failures);
+
+            CheckAdaptiveCase("core-profile-adjacent-bands-separate", () =>
+            {
+                // 相邻边（右 + 下）同时存在暗带：应按边段分别输出暗带候选，不能合并成整 ROI 外接框
+                int w = 400, h = 200;
+                List<GrayRefinedDefectRegion> regions = RunCoreProfileSynthetic(w, h,
+                    (x, y) => (x >= w - 20 || y >= h - 20) ? (byte)10 : (byte)(110 + x * 10 / w));
+                int count = 0;
+                foreach (GrayRefinedDefectRegion region in regions)
+                {
+                    if (region == null || region.Source != GrayRefinedRegionSource.EdgeDarkBand || region.IsLight) continue;
+                    bool isWholeRoi = region.Col1 <= 0 && region.Col2 >= w - 1
+                        && region.Row1 <= 0 && region.Row2 >= h - 1;
+                    if (isWholeRoi) return false;
+                    count++;
+                }
+                return count == 2;
+            }, ref failures);
+
+            CheckAdaptiveCase("core-profile-narrow-edge-not-dark-band", () =>
+            {
+                // 宽 ROI 上极窄纯黑暗边：低于背景暗带最小宽度比例，仍应按竖向条带通道输出
+                int w = 800, h = 200;
+                List<GrayRefinedDefectRegion> regions = RunCoreProfileSynthetic(w, h,
+                    (x, y) => (x >= w - 4) ? (byte)10 : (byte)(110 + x * 10 / w));
+                bool hasSliver = false;
+                foreach (GrayRefinedDefectRegion region in regions)
+                {
+                    if (region == null) continue;
+                    if (region.Source == GrayRefinedRegionSource.EdgeDarkBand) return false;
+                    if (region.Source == GrayRefinedRegionSource.VerticalSliver && !region.IsLight) hasSliver = true;
+                }
+                return hasSliver;
+            }, ref failures);
+
+            CheckAdaptiveCase("core-profile-masked-band-excluded", () =>
+            {
+                // 贴边黑带被屏蔽 ROI 覆盖时不输出边缘暗带候选
+                int w = 400, h = 200;
+                byte[] gray = new byte[w * h];
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                        gray[y * w + x] = (byte)(x >= w - 40 ? 10 : 110 + y * 10 / h);
+                GrayRoiSource source = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = gray };
+                List<RoiRect> masks = new List<RoiRect> { new RoiRect(0, w - 40, h - 1, w - 1) };
+                GraySurfaceData data = GraySurfaceNormalizer.Build(source, masks, 128, System.Threading.CancellationToken.None,
+                    GrayFeatureEnhancer.DefaultContrast, GrayAnomalyEnhancer.DefaultRoiBrightnessGray, false, false);
+                GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data,
+                    new GrayHillDefectOptions { StandardThreshold = 0.5, MinAreaPx2 = 0 }, System.Threading.CancellationToken.None);
+                List<GrayRefinedDefectRegion> regions = GrayDefectRefiner.Refine(data, hill, source,
+                    new GrayDefectRefineOptions { WeakSpotPeakThreshold = 1.0 });
+                foreach (GrayRefinedDefectRegion region in regions)
+                    if (region != null && region.Source == GrayRefinedRegionSource.EdgeDarkBand) return false;
+                return true;
+            }, ref failures);
+
             return failures;
+        }
+
+        private static List<GrayRefinedDefectRegion> RunCoreProfileSynthetic(int w, int h, Func<int, int, byte> pixel)
+        {
+            byte[] gray = new byte[w * h];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    gray[y * w + x] = pixel(x, y);
+            GrayRoiSource source = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = gray };
+            GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, 128, System.Threading.CancellationToken.None,
+                GrayFeatureEnhancer.DefaultContrast, GrayAnomalyEnhancer.DefaultRoiBrightnessGray, false, false);
+            GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data,
+                new GrayHillDefectOptions { StandardThreshold = 0.5, MinAreaPx2 = 0 }, System.Threading.CancellationToken.None);
+            return GrayDefectRefiner.Refine(data, hill, source, new GrayDefectRefineOptions { WeakSpotPeakThreshold = 1.0 });
         }
 
         private static float[] MakeUniformWork(int w, int h, float value)

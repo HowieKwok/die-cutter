@@ -267,8 +267,7 @@ namespace DefectCoatEval
                 RoiBrightnessGray = 73.0,
                 AbsoluteAmplitudeThreshold = 0,
                 FlatRoiDynamicRangeThreshold = 0,
-                DarkRoiBrightnessThreshold = 0,
-                EdgeDarkBandMinRatio = 0
+                DarkRoiBrightnessThreshold = 0
             };
             return GrayDefectRefiner.Refine(data, hill, source, options);
         }
