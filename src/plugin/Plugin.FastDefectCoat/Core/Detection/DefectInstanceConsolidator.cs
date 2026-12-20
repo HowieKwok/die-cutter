@@ -24,6 +24,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public int WorkMaxRow = -1;
         public int WorkMinCol = int.MaxValue;
         public int WorkMaxCol = -1;
+        /// <summary>弱斑候选的原始残差独立极值证据；其他来源为 null。</summary>
+        public WeakExtremumEvidence? ExtremumEvidence;
 
         public GrayRefinedRegionSource Source { get { return Region.Source; } }
         public bool IsLight { get { return Region.IsLight; } }
@@ -91,6 +93,18 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     if (b == null || b.Region == null) continue;
                     if (Find(parent, i) == Find(parent, j)) continue;
                     if (!BboxesOverlap(a.Region, b.Region)) continue;
+                    // 均带独立极值证据的弱斑：仅同一原始极值坐标视为重复并合并，其余保持独立实例
+                    if (a.Source == GrayRefinedRegionSource.WeakBlob
+                        && b.Source == GrayRefinedRegionSource.WeakBlob
+                        && a.ExtremumEvidence.HasValue && b.ExtremumEvidence.HasValue)
+                    {
+                        WeakExtremumEvidence ea = a.ExtremumEvidence.Value;
+                        WeakExtremumEvidence eb = b.ExtremumEvidence.Value;
+                        if (a.IsLight == b.IsLight && ea.Sign == eb.Sign
+                            && ea.PeakRow == eb.PeakRow && ea.PeakCol == eb.PeakCol)
+                            Union(parent, i, j);
+                        continue;
+                    }
                     if (GrayDefectRefiner.OrientationConflict(a.Region, b.Region)) continue;
                     if (IsProtectedNested(a, b, nestedPeakRatio)) continue;
                     bool samePol = a.IsLight == b.IsLight;

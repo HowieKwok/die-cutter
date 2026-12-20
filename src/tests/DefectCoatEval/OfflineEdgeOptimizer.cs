@@ -25,7 +25,8 @@ namespace DefectCoatEval
             {
                 WeakSpotPeakThreshold = weakPeak,
                 HillStandardThreshold = opt == null ? GrayHillDetectionParams.ObviousnessReferenceThreshold : opt.TStd,
-                RoiBrightnessGray = opt == null ? GrayAnomalyEnhancer.DefaultRoiBrightnessGray : opt.Brightness
+                RoiBrightnessGray = opt == null ? GrayAnomalyEnhancer.DefaultRoiBrightnessGray : opt.Brightness,
+                EnableWeakExtremumValidation = opt == null || opt.WeakExtremumEnabled
             };
             List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, hill, source, options);
             if (refined == null) return list;

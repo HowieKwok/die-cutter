@@ -58,6 +58,9 @@ namespace DefectCoatEval
             public bool WeakImages = false;
             public bool HillScoreCheck = false;
             public bool OverlapCheck = false;
+            public bool WeakExtremumCheck = false;
+            public bool WeakExtremumEnabled = true;
+            public string WeakExtremumDiag = null;
             public string Diag = null;
             public string Only = null;
             public int MaxImages = 0;
@@ -201,7 +204,12 @@ namespace DefectCoatEval
                 int weakSpotFailures = RunWeakSpotThresholdCheck();
                 int hillScoreFailures = RunHillScoreSelfCheck();
                 int consolidationFailures = RunDefectConsolidationSelfCheck();
-                return (adaptiveFailures | mergeFailures | weakSpotFailures | hillScoreFailures | consolidationFailures) == 0 ? 0 : 1;
+                int weakExtremumFailures = RunWeakExtremumSelfCheck();
+                return (adaptiveFailures | mergeFailures | weakSpotFailures | hillScoreFailures | consolidationFailures | weakExtremumFailures) == 0 ? 0 : 1;
+            }
+            if (opt.WeakExtremumCheck)
+            {
+                return RunWeakExtremumSelfCheck();
             }
             if (opt.SortingCheck)
             {
@@ -240,7 +248,26 @@ namespace DefectCoatEval
 
             Stopwatch total = Stopwatch.StartNew();
             List<EvalRecord> records = new List<EvalRecord>();
-            RunDataset(opt, records);
+            StreamWriter diagWriter = null;
+            if (!string.IsNullOrEmpty(opt.WeakExtremumDiag))
+            {
+                diagWriter = new StreamWriter(opt.WeakExtremumDiag, false, new UTF8Encoding(false));
+                diagWriter.AutoFlush = true;
+                WeakExtremumValidator.DiagnosticWriter = diagWriter;
+            }
+            try
+            {
+                RunDataset(opt, records);
+            }
+            finally
+            {
+                if (diagWriter != null)
+                {
+                    WeakExtremumValidator.DiagnosticWriter = null;
+                    WeakExtremumValidator.DiagnosticContext = null;
+                    diagWriter.Dispose();
+                }
+            }
             double seconds = total.Elapsed.TotalSeconds;
 
             WriteResultsCsv(Path.Combine(opt.OutDir, "results.csv"), records);
@@ -375,7 +402,7 @@ namespace DefectCoatEval
             {
                 GrayFeatureResult fr0 = GrayAnomalyEnhancer.Analyze(source, null, CancellationToken.None,
                     GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
-                GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
+                GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false);
                 GrayHillDefectResult h0 = GrayHillDefectAnalyzer.Detect(d0, hillOpt, CancellationToken.None);
                 GC.KeepAlive(fr0); GC.KeepAlive(d0); GC.KeepAlive(h0);
             }
@@ -385,7 +412,7 @@ namespace DefectCoatEval
             {
                 Stopwatch total = Stopwatch.StartNew();
                 Stopwatch sw = Stopwatch.StartNew();
-                GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
+                GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false);
                 sw.Stop(); double bMs = sw.Elapsed.TotalMilliseconds;
                 sw.Restart();
                 GrayHillDefectResult res = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
@@ -500,6 +527,19 @@ namespace DefectCoatEval
                         break;
                     case "--overlap-check":
                         opt.OverlapCheck = true;
+                        break;
+                    case "--weak-extremum-check":
+                        opt.WeakExtremumCheck = true;
+                        break;
+                    case "--weak-extremum":
+                        if (i + 1 < args.Length)
+                        {
+                            string v = args[++i];
+                            opt.WeakExtremumEnabled = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
+                        }
+                        break;
+                    case "--weak-extremum-diag":
+                        if (i + 1 < args.Length) opt.WeakExtremumDiag = args[++i];
                         break;
                     case "--sorting-check":
                         opt.SortingCheck = true;
@@ -1681,7 +1721,8 @@ namespace DefectCoatEval
                 GrayBytes = crop
             };
             GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid,
-                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
+                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false);
+            WeakExtremumValidator.DiagnosticContext = group + "/" + name;
             GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
             {
                 StandardThreshold = opt.TStd,

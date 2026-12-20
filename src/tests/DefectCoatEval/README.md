@@ -29,8 +29,19 @@ src/tests/DefectCoatEval/bin/Release/DefectCoatEval.exe \
 # --weak-hysteresis-check 迁移后弱斑滞回/山丘紧挨暗亮合并自检与全量回归（--weak-low 低阈值倍率上限，--weak-sweep 多档扫描，--weak-images 导出标注图）
 # --hill-score-check     山丘评分离线对比（baseline/fixed05/rel50/rel60/rel70/max/rawTerrain/fixed05_rel60/fixed05_rel70/fixed05_rel80/fixed05_max × 多档检测分数，含自检与基线一致性门禁）
 # --overlap-check       候选重复/重叠离线诊断（默认 s=0.15 来源分布、bbox 重叠对、极性组合与验收指标）
+# --weak-extremum-check 弱斑独立同极性原始极值自检（旁瓣抑制、相邻独立亮暗弱斑保留、证据保护合并）
+# --weak-extremum <0|1> 默认评测开关弱斑独立极值校验（默认 1；0=旧异极性邻接合并路径 A/B）
+# --weak-extremum-diag <文件> 输出被拒弱斑的原始极值 prominence/noise/threshold 诊断行
 # --sorting-check       人工分拣归档服务自检（误判/漏判目录、文件名保留、覆盖、同路径与错误提示）
 ```
+
+## 弱斑独立同极性极值校验（`--weak-extremum-check`）
+
+- 判据：缺陷存在性与极性由原始列背景残差 `work - colProfile` 上的同极性独立极值决定；DoG 响应仅提供候选掩码、匹配尺度、峰值定位与分数。
+- 弱斑形状门限通过后按 `peakScale` 做有效像素归一化平滑，检查双向 prominence（长条沿 PCA 短轴、紧凑斑点检查 x/y），`prominence >= max(WeakExtremumMinProminence, WeakExtremumNoiseSigmaMultiple * noiseSigma)` 才保留；默认 1.0 灰度级与 2.0σ，兼顾 961 亮旁瓣抑制与弱斑 GT 保留。
+- 验证开启时不再执行弱斑阶段“异极性直接 8 邻接成对合并”；统一合并器对均带独立极值证据的 WeakBlob 仅合并同极性同原始极值坐标的重复提案，相邻独立亮/暗弱斑保持 2 个候选；Hill/边缘证据旧合并规则不变。
+- 回归口径：`暗痕-03-14-24-961.jpg` 由 3 候选（Hill 暗 + WeakBlob 亮 + WeakBlob 暗）收敛为 2 候选（Hill 暗不变 + WeakBlob 暗不变）；带标注测试集 GT 命中保持 220/232，OK 误检不变；数据集耗时增量约 +0.8 ms/图。
+- 被拒候选诊断：`--weak-extremum-diag <文件>` 输出 `REJECT context=... mask=... doGPeak=... sign=... scale=... prominence=... noiseSigma=... threshold=... rawPeak=...`。
 
 ## 山丘评分离线对比（`--hill-score-check`）
 

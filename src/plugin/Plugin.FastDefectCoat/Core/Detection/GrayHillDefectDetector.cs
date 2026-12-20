@@ -101,7 +101,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     WeakSpotPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
                         request.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold),
                     HillStandardThreshold = hillOptions.StandardThreshold,
-                    RoiBrightnessGray = request.RoiBrightnessGray
+                    RoiBrightnessGray = request.RoiBrightnessGray,
+                    EnableWeakExtremumValidation = true
                 };
                 List<GrayRefinedDefectRegion> refinedRegions = GrayDefectRefiner.Refine(data, hill, source, refineOptions);
                 double detectionScoreThreshold = GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(

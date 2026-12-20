@@ -37,6 +37,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public int ConsolidationMaskGapMax { get; set; } = 2;
         /// <summary>统一合并：大块内小缺陷峰值高于大块该倍数时保持独立（大吞小保护）。</summary>
         public double ConsolidationNestedPeakRatio { get; set; } = 1.05;
+        /// <summary>弱斑独立极值校验：在原始残差上验证同极性独立极值，抑制卷积旁瓣并保留独立亮/暗弱斑。</summary>
+        public bool EnableWeakExtremumValidation { get; set; } = true;
+        /// <summary>弱斑独立极值校验：最小原始残差 prominence（灰度级）。</summary>
+        public double WeakExtremumMinProminence { get; set; } = 1.0;
+        /// <summary>弱斑独立极值校验：prominence 相对局部噪声 sigma 的最小倍数。</summary>
+        public double WeakExtremumNoiseSigmaMultiple { get; set; } = 2.0;
     }
 
     /// <summary>优化后候选来源，用于区分山丘与各类补充候选。</summary>
@@ -81,7 +87,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         // 重叠补充候选与已有区域灰度残差均值差阈值（工作尺度灰度级），超过才视为不同缺陷保留
         internal const double GrayOverlapMaxDiff = 8.0;
 
-        private static readonly double[] BlobScales = { 3.0, 6.5, 9.0, 12.0 };
+        internal static readonly double[] BlobScales = { 3.0, 6.5, 9.0, 12.0 };
         private const double BlobComponentThreshold = 0.5;
         private const double BlobPeakThreshold = 0.75;
         private const int BlobInteriorLeft = 15;
@@ -113,6 +119,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             public float[] Samples;
             public bool[] Visited;
             public int[] Queue;
+            public int[] HysteresisLabels;
             public float[][] BlurOutput;
             public float[][] BlurBufA;
             public float[][] BlurBufB;
@@ -148,6 +155,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 s.BufB = new float[n];
                 s.Visited = new bool[n];
                 s.Queue = new int[n];
+                s.HysteresisLabels = new int[n];
                 s.Samples = new float[n];
             }
             if (s.ColumnSort == null || s.ColumnSort.Length < columnSortLength)
@@ -322,7 +330,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 MaskRun[] runs = BuildHillMaskRuns(hill, hr.HillLabel, gridW, gridH, workW, workH, srcW, srcH);
                 proposals.Add(CreateProposal(hr, hr.HillLabel, runs, proposals.Count));
             }
-
             float p5 = 0f, p75 = 0f, p95 = 0f;
             bool hasStats = TryComputeRoiGrayPercentiles(work, workValid, workW, workH, scratch, out p5, out p75, out p95);
             bool roiUsable = hasStats && IsRoiGrayStatsUsable(p5, p75, p95, options);
@@ -337,7 +344,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             {
                 double weakResponseThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeakThreshold, b);
                 AddBlobRegions(work, workValid, workW, workH, colProfile, srcW, srcH,
-                    originRow, originCol, b, weakResponseThreshold, weakLowRatio, scratch, proposals);
+                    originRow, originCol, b, weakResponseThreshold, weakLowRatio, options, scratch, proposals);
             }
             FilterProposalsByAbsoluteAmplitude(proposals, work, workValid, workW, workH, srcW, srcH,
                 originRow, originCol, options, hasStats, p5, p75, p95, roiUsable);
@@ -370,60 +377,56 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return proposal;
         }
 
-        /// <summary>将山丘网格标签映射到工作分辨率并生成行游程掩码。</summary>
+        /// <summary>将山丘网格标签直接映射为工作分辨率行游程掩码，避免每候选分配整幅 bool 掩码。</summary>
         private static MaskRun[] BuildHillMaskRuns(GrayHillDefectResult hill, int label,
             int gridW, int gridH, int workW, int workH, int srcW, int srcH)
         {
             if (hill == null || hill.Labels == null || label <= 0 || gridW <= 0 || gridH <= 0
                 || workW <= 0 || workH <= 0 || srcW <= 0 || srcH <= 0)
                 return new MaskRun[0];
-            bool[] mask = new bool[workW * workH];
             int maxR = Math.Min(gridH, hill.Labels.GetLength(0));
             int maxC = Math.Min(gridW, hill.Labels.GetLength(1));
+            List<MaskRun> runs = null;
             for (int gy = 0; gy < maxR; gy++)
             {
-                if (hill.Labels.GetLength(0) <= gy) continue;
                 int localR1 = (int)((long)gy * srcH / gridH);
                 int localR2 = (int)((long)(gy + 1) * srcH / gridH) - 1;
                 if (localR2 < localR1) localR2 = localR1;
                 if (localR2 >= srcH) localR2 = srcH - 1;
                 int fr0 = Math.Max(0, Math.Min(workH - 1, (int)((long)localR1 * workH / srcH)));
                 int fr1 = Math.Max(fr0, Math.Min(workH - 1, (int)((long)(localR2 + 1) * workH / srcH) - 1));
-                for (int gx = 0; gx < maxC; gx++)
+                int gx = 0;
+                List<int> colStarts = null;
+                List<int> colEnds = null;
+                while (gx < maxC)
                 {
-                    if (hill.Labels[gy, gx] != label) continue;
-                    int localC1 = (int)((long)gx * srcW / gridW);
-                    int localC2 = (int)((long)(gx + 1) * srcW / gridW) - 1;
+                    if (hill.Labels[gy, gx] != label) { gx++; continue; }
+                    int start = gx;
+                    while (gx + 1 < maxC && hill.Labels[gy, gx + 1] == label) gx++;
+                    int end = gx;
+                    int localC1 = (int)((long)start * srcW / gridW);
+                    int localC2 = (int)((long)(end + 1) * srcW / gridW) - 1;
                     if (localC2 < localC1) localC2 = localC1;
                     if (localC2 >= srcW) localC2 = srcW - 1;
                     int fc0 = Math.Max(0, Math.Min(workW - 1, (int)((long)localC1 * workW / srcW)));
                     int fc1 = Math.Max(fc0, Math.Min(workW - 1, (int)((long)(localC2 + 1) * workW / srcW) - 1));
-                    for (int y = fr0; y <= fr1; y++)
+                    if (colStarts == null) { colStarts = new List<int>(); colEnds = new List<int>(); }
+                    colStarts.Add(fc0);
+                    colEnds.Add(fc1);
+                    gx++;
+                }
+                if (colStarts == null) continue;
+                // 行主序输出：同一网格行内所有列段按 y 展开，保证 runs 按 Row 非降序
+                for (int y = fr0; y <= fr1; y++)
+                {
+                    for (int r = 0; r < colStarts.Count; r++)
                     {
-                        int off = y * workW;
-                        for (int x = fc0; x <= fc1; x++) mask[off + x] = true;
+                        if (runs == null) runs = new List<MaskRun>();
+                        runs.Add(new MaskRun { Row = y, Col1 = colStarts[r], Col2 = colEnds[r] });
                     }
                 }
             }
-            return BuildRunsFromMask(mask, workW, workH);
-        }
-
-        private static MaskRun[] BuildRunsFromMask(bool[] mask, int workW, int workH)
-        {
-            List<MaskRun> runs = new List<MaskRun>();
-            for (int y = 0; y < workH; y++)
-            {
-                int off = y * workW;
-                int x = 0;
-                while (x < workW)
-                {
-                    if (!mask[off + x]) { x++; continue; }
-                    int start = x;
-                    while (x < workW && mask[off + x]) x++;
-                    runs.Add(new MaskRun { Row = y, Col1 = start, Col2 = x - 1 });
-                }
-            }
-            return runs.ToArray();
+            return runs == null ? new MaskRun[0] : runs.ToArray();
         }
 
         private static Dictionary<int, MaskRun[]> BuildWeakRunsByRoot(int[] labels, int workW, int workH,
@@ -474,12 +477,26 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (work.Length < workCount || workValid.Length < workCount) return false;
             float[] samples = scratch.Samples;
             int sampleCount = 0;
+            float minVal = float.MaxValue, maxVal = float.MinValue;
             for (int i = 0; i < workCount; i++)
-                if (workValid[i]) samples[sampleCount++] = work[i];
+            {
+                if (!workValid[i]) continue;
+                float v = work[i];
+                samples[sampleCount++] = v;
+                if (v < minVal) minVal = v;
+                if (v > maxVal) maxVal = v;
+            }
             if (sampleCount == 0) return false;
-            p5 = OrderStatistic(samples, sampleCount, 0.05);
-            p75 = OrderStatistic(samples, sampleCount, 0.75);
-            p95 = OrderStatistic(samples, sampleCount, 0.95);
+            int i5 = QuantileIndex(sampleCount, 0.05);
+            int i75 = QuantileIndex(sampleCount, 0.75);
+            int i95 = QuantileIndex(sampleCount, 0.95);
+            int[] ranks = FastOrderStatistic.TlsRanks(3);
+            float[] results = FastOrderStatistic.TlsResults(3);
+            ranks[0] = i5; ranks[1] = i75; ranks[2] = i95;
+            FastOrderStatistic.SelectBatch(samples, sampleCount, minVal, maxVal, ranks, 3, results);
+            p5 = results[0];
+            p75 = results[1];
+            p95 = results[2];
             return true;
         }
 
@@ -555,41 +572,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return amplitude < absThreshold;
         }
 
-        /// <summary>取数组前 count 个元素中 q 分位的顺序统计值（原地部分划分，结果与先排序取同一下标一致）。</summary>
-        private static float OrderStatistic(float[] data, int count, double q)
+        private static int QuantileIndex(int count, double q)
         {
-            if (data == null || count <= 0) return 0f;
             int index = (int)Math.Round((count - 1) * q);
             if (index < 0) index = 0;
             if (index >= count) index = count - 1;
-            return SelectKthRange(data, 0, count - 1, index);
-        }
-
-        /// <summary>Hoare 快速选择：使 data[k] 为 [left,right] 区间第 k 小值，返回该值。</summary>
-        private static float SelectKthRange(float[] data, int left, int right, int k)
-        {
-            while (left < right)
-            {
-                float pivot = data[(left + right) >> 1];
-                int i = left, j = right;
-                while (i <= j)
-                {
-                    while (data[i] < pivot) i++;
-                    while (data[j] > pivot) j--;
-                    if (i <= j)
-                    {
-                        float tmp = data[i];
-                        data[i] = data[j];
-                        data[j] = tmp;
-                        i++;
-                        j--;
-                    }
-                }
-                if (k <= j) right = j;
-                else if (k >= i) left = i;
-                else break;
-            }
-            return data[k];
+            return index;
         }
 
         private static float WorkPercentile(float[] sorted, double q)
@@ -889,8 +877,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         private static void AddBlobRegions(float[] work, bool[] workValid,
             int workW, int workH, float[] colProfile, int srcW, int srcH, int originRow, int originCol,
-            double b, double peakThreshold, double weakLowRatio, Scratch scratch,
-            List<DefectProposal> proposals)
+            double b, double peakThreshold, double weakLowRatio, GrayDefectRefineOptions options,
+            Scratch scratch, List<DefectProposal> proposals)
         {
             int n = workW * workH;
             float[] residual = scratch.Residual;
@@ -1001,7 +989,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 resp, workValid, workW, workH, xMin, xMax, yMin, yMax, peakThreshold, lowRatio);
             HysteresisExtractResult extracted = HysteresisRegionExtractor.Extract(
                 resp, peakSign, workValid, workW, workH, xMin, xMax, yMin, yMax,
-                peakThreshold, lowThreshold, true);
+                peakThreshold, lowThreshold, true,
+                scratch.HysteresisLabels, scratch.Visited, scratch.Queue);
             List<HysteresisRegion> raws = extracted.Regions;
             int regionTotal = raws.Count;
             bool[] accepted = new bool[regionTotal];
@@ -1031,10 +1020,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 accepted[i] = true;
             }
 
-            // 紧挨暗亮成对合并：仅标签掩膜直接 8 邻接的异极性区域成对合并，不跨第三个区域
+            // 先收集通过形状门限区域的元数据，再按开关执行独立极值校验，或保留旧邻接合并路径（离线 A/B）
             int[] parent = new int[regionTotal];
             for (int i = 0; i < regionTotal; i++) parent[i] = i;
-            bool[] mixed = new bool[regionTotal];
             int[] mArea = new int[regionTotal];
             int[] mMinX = new int[regionTotal];
             int[] mMaxX = new int[regionTotal];
@@ -1058,64 +1046,79 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 mPeakY[i] = raw.PeakY;
                 mSign[i] = raw.PeakSign;
             }
-            HashSet<long> adjacentPairs = new HashSet<long>();
             int[] labels = extracted.Labels;
-            if (labels != null)
+            WeakExtremumEvidence?[] extremumEvidence = null;
+            if (options != null && options.EnableWeakExtremumValidation)
             {
-                int[] nbrDr = { -1, -1, -1, 0, 0, 1, 1, 1 };
-                int[] nbrDc = { -1, 0, 1, -1, 1, -1, 0, 1 };
-                for (int y = yMin; y < yMax; y++)
+                // 独立同极性原始极值校验：旁瓣无独立极值被拒绝，亮/暗独立弱斑均保留
+                extremumEvidence = new WeakExtremumEvidence?[regionTotal];
+                WeakExtremumValidator.Filter(raws, accepted, labels, residual, workValid,
+                    workW, workH, peakSign, peakScale, b,
+                    options.WeakExtremumMinProminence, options.WeakExtremumNoiseSigmaMultiple,
+                    extremumEvidence);
+            }
+            else
+            {
+                // 旧路径：紧挨暗亮成对合并，仅标签掩膜直接 8 邻接的异极性区域成对合并，不跨第三个区域
+                bool[] mixed = new bool[regionTotal];
+                HashSet<long> adjacentPairs = new HashSet<long>();
+                if (labels != null)
                 {
-                    int off = y * workW;
-                    for (int x = xMin; x < xMax; x++)
+                    int[] nbrDr = { -1, -1, -1, 0, 0, 1, 1, 1 };
+                    int[] nbrDc = { -1, 0, 1, -1, 1, -1, 0, 1 };
+                    for (int y = yMin; y < yMax; y++)
                     {
-                        int a = labels[off + x];
-                        if (a < 0 || a >= regionTotal || !accepted[a]) continue;
-                        for (int k = 0; k < 8; k++)
+                        int off = y * workW;
+                        for (int x = xMin; x < xMax; x++)
                         {
-                            int ny = y + nbrDr[k];
-                            int nx = x + nbrDc[k];
-                            if (ny < yMin || ny >= yMax || nx < xMin || nx >= xMax) continue;
-                            int nb = labels[ny * workW + nx];
-                            if (nb < 0 || nb >= regionTotal || nb == a || !accepted[nb]) continue;
-                            if (raws[a].PeakSign == raws[nb].PeakSign) continue;
-                            int lo = a < nb ? a : nb;
-                            int hi = a < nb ? nb : a;
-                            adjacentPairs.Add(((long)lo << 32) | (uint)hi);
+                            int a = labels[off + x];
+                            if (a < 0 || a >= regionTotal || !accepted[a]) continue;
+                            for (int k = 0; k < 8; k++)
+                            {
+                                int ny = y + nbrDr[k];
+                                int nx = x + nbrDc[k];
+                                if (ny < yMin || ny >= yMax || nx < xMin || nx >= xMax) continue;
+                                int nb = labels[ny * workW + nx];
+                                if (nb < 0 || nb >= regionTotal || nb == a || !accepted[nb]) continue;
+                                if (raws[a].PeakSign == raws[nb].PeakSign) continue;
+                                int lo = a < nb ? a : nb;
+                                int hi = a < nb ? nb : a;
+                                adjacentPairs.Add(((long)lo << 32) | (uint)hi);
+                            }
                         }
                     }
                 }
-            }
-            long[] edges = new long[adjacentPairs.Count];
-            adjacentPairs.CopyTo(edges);
-            Array.Sort(edges);
-            for (int ei = 0; ei < edges.Length; ei++)
-            {
-                int ea = (int)(edges[ei] >> 32);
-                int eb = (int)(edges[ei] & 0xFFFFFFFFL);
-                int ra = FindWeakRoot(parent, ea);
-                int rb = FindWeakRoot(parent, eb);
-                if (ra == rb || mixed[ra] || mixed[rb]) continue;
-                if (mSign[ra] == mSign[rb]) continue;
-                if (ra > rb)
+                long[] edges = new long[adjacentPairs.Count];
+                adjacentPairs.CopyTo(edges);
+                Array.Sort(edges);
+                for (int ei = 0; ei < edges.Length; ei++)
                 {
-                    int tmp = ra;
-                    ra = rb;
-                    rb = tmp;
-                }
-                parent[rb] = ra;
-                mixed[ra] = true;
-                mArea[ra] += mArea[rb];
-                if (mMinX[rb] < mMinX[ra]) mMinX[ra] = mMinX[rb];
-                if (mMaxX[rb] > mMaxX[ra]) mMaxX[ra] = mMaxX[rb];
-                if (mMinY[rb] < mMinY[ra]) mMinY[ra] = mMinY[rb];
-                if (mMaxY[rb] > mMaxY[ra]) mMaxY[ra] = mMaxY[rb];
-                if (mPeak[rb] > mPeak[ra])
-                {
-                    mPeak[ra] = mPeak[rb];
-                    mPeakX[ra] = mPeakX[rb];
-                    mPeakY[ra] = mPeakY[rb];
-                    mSign[ra] = mSign[rb];
+                    int ea = (int)(edges[ei] >> 32);
+                    int eb = (int)(edges[ei] & 0xFFFFFFFFL);
+                    int ra = FindWeakRoot(parent, ea);
+                    int rb = FindWeakRoot(parent, eb);
+                    if (ra == rb || mixed[ra] || mixed[rb]) continue;
+                    if (mSign[ra] == mSign[rb]) continue;
+                    if (ra > rb)
+                    {
+                        int tmp = ra;
+                        ra = rb;
+                        rb = tmp;
+                    }
+                    parent[rb] = ra;
+                    mixed[ra] = true;
+                    mArea[ra] += mArea[rb];
+                    if (mMinX[rb] < mMinX[ra]) mMinX[ra] = mMinX[rb];
+                    if (mMaxX[rb] > mMaxX[ra]) mMaxX[ra] = mMaxX[rb];
+                    if (mMinY[rb] < mMinY[ra]) mMinY[ra] = mMinY[rb];
+                    if (mMaxY[rb] > mMaxY[ra]) mMaxY[ra] = mMaxY[rb];
+                    if (mPeak[rb] > mPeak[ra])
+                    {
+                        mPeak[ra] = mPeak[rb];
+                        mPeakX[ra] = mPeakX[rb];
+                        mPeakY[ra] = mPeakY[rb];
+                        mSign[ra] = mSign[rb];
+                    }
                 }
             }
 
@@ -1162,7 +1165,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 {
                     runs = DefectInstanceConsolidator.BuildRectRuns(minY, maxY, minX, maxX);
                 }
-                proposals.Add(CreateProposal(nr, 0, runs, proposals.Count));
+                DefectProposal weakProposal = CreateProposal(nr, 0, runs, proposals.Count);
+                if (extremumEvidence != null) weakProposal.ExtremumEvidence = extremumEvidence[i];
+                proposals.Add(weakProposal);
             }
         }
 
@@ -1232,7 +1237,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return size;
         }
 
-        private static void BoxBlur3(float[] src, float[] dst, float[] bufA, float[] bufB,
+        internal static void BoxBlur3(float[] src, float[] dst, float[] bufA, float[] bufB,
             int w, int h, int size)
         {
             if (size <= 1)
