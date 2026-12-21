@@ -118,13 +118,19 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         public static int[] Detect(GraySurfaceData data, float[] signedH, bool[] blocked,
             int gw, int gh, double low, double tstd, CancellationToken cancellationToken,
-            GrayHillMergeDiagnostics diagnostics)
+            GrayHillMergeDiagnostics diagnostics, GrayHillDefectOptions hillOptions = null)
         {
             int n = gw * gh;
             int[] labels = new int[n];
             GrayStructureGrid grid = data == null ? null : data.StructureGrid;
             if (grid == null || signedH == null || gw <= 0 || gh <= 0)
                 return labels;
+            double minLineSeedContrast = hillOptions == null ? MinLineSeedContrastGray : hillOptions.MinLineSeedContrastGray;
+            if (double.IsNaN(minLineSeedContrast) || double.IsInfinity(minLineSeedContrast) || minLineSeedContrast < 0)
+                minLineSeedContrast = MinLineSeedContrastGray;
+            double minBlobSeedContrast = hillOptions == null ? MinBlobSeedContrastGray : hillOptions.MinBlobSeedContrastGray;
+            if (double.IsNaN(minBlobSeedContrast) || double.IsInfinity(minBlobSeedContrast) || minBlobSeedContrast < 0)
+                minBlobSeedContrast = MinBlobSeedContrastGray;
 
             sbyte[] polarity = new sbyte[n];
             float[] absH = new float[n];
@@ -257,13 +263,13 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         // 上下贴边：保留强局部贴边缺陷；与边界平行的长横带在显著性不足时判为照明/边缘滚降
                         bool strongEdge = contrast >= BorderLineSeedContrastGray;
                         bool longBand = support >= BorderLineSeedMinSupport
-                            && contrast >= MinLineSeedContrastGray;
+                            && contrast >= minLineSeedContrast;
                         if (!strongEdge && !longBand) continue;
                         if (!strongEdge && IsBorderAlignedLongRidge(grid, pr, pc, gw, gh)
                             && peakRawZ < BorderLineSeedMinRawZ)
                             continue;
                     }
-                    else if (contrast < MinLineSeedContrastGray)
+                    else if (contrast < minLineSeedContrast)
                     {
                         continue;
                     }
@@ -276,7 +282,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 }
                 else
                 {
-                    if (Math.Abs(grid.BlobContrast[pr, pc]) < MinBlobSeedContrastGray) continue;
+                    if (Math.Abs(grid.BlobContrast[pr, pc]) < minBlobSeedContrast) continue;
                 }
                 seedCount++;
                 seedPolarity.Add(pol);

@@ -416,7 +416,10 @@ namespace Plugin.FastDefectCoat.ViewModels
                 SyncUiParamsForFolderSnapshot();
                 string error;
                 if (FolderParamsService.Save(folderPath, Params, out error))
+                {
                     AddDebug("已保存文件夹参数配置：" + FolderParamsService.GetConfigFilePath(folderPath));
+                    MarkAdvancedSettingsSaved();
+                }
                 else
                     AddDebug("文件夹参数配置保存失败：" + error);
             }

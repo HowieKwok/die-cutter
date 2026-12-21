@@ -14,6 +14,14 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public double StandardThreshold { get; set; } = 0.5;
         /// <summary>最小面积（源像素²），区域总面积严格大于该值才判定为缺陷；0=不限制。</summary>
         public long MinAreaPx2 { get; set; } = 0;
+        /// <summary>山丘分块相似合并的灰度残差均值差上限（工作灰度级）。</summary>
+        public double GrayMergeMaxDiff { get; set; } = 8.0;
+        /// <summary>自适应低阈值背景σ倍数（低阈值=中值+倍数×1.4826×MAD）。</summary>
+        public double BackgroundSigmaMultiplier { get; set; } = 3.0;
+        /// <summary>结构区域：线状种子最小跨截面灰度落差。</summary>
+        public double MinLineSeedContrastGray { get; set; } = 2.0;
+        /// <summary>结构区域：斑种子最小灰度落差。</summary>
+        public double MinBlobSeedContrastGray { get; set; } = 2.5;
     }
 
     /// <summary>单个山丘缺陷区域元数据。</summary>
@@ -160,14 +168,16 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 }
             }
 
-            double low = EstimateBackgroundLow(flatH, blocked, tstd, cancellationToken);
+            double sigmaMultiplier = options == null ? BackgroundSigmaMultiplier : options.BackgroundSigmaMultiplier;
+            double grayMergeMaxDiff = options == null ? GrayMergeMaxDiff : options.GrayMergeMaxDiff;
+            double low = EstimateBackgroundLow(flatH, blocked, tstd, sigmaMultiplier, cancellationToken);
             sbyte[] blockPolarity;
             int[] labelsFlat;
             if (data.StructureGrid != null)
             {
                 // 方向无关结构证据可用：按结构类型/方向/真实灰度落差产生种子与生长
                 labelsFlat = GrayStructureRegionAnalyzer.Detect(data, signedH, blocked, gw, gh, low, tstd,
-                    cancellationToken, diagnostics);
+                    cancellationToken, diagnostics, options);
                 int maxSeedLabel = 0;
                 for (int i = 0; i < labelsFlat.Length; i++)
                     if (labelsFlat[i] > maxSeedLabel) maxSeedLabel = labelsFlat[i];
@@ -178,13 +188,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     if (label <= 0 || blockPolarity[label] != 0) continue;
                     blockPolarity[label] = signedH[i] >= 0 ? (sbyte)1 : (sbyte)-1;
                 }
-                MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics, false);
+                MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics, false,
+                    grayMergeMaxDiff);
             }
             else
             {
                 labelsFlat = BuildSeedBlocks(signedH, blocked, gw, gh, low, tstd, cancellationToken,
                     out blockPolarity);
-                MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics, true);
+                MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics, true,
+                    grayMergeMaxDiff);
             }
             GrayHillDefectResult result = BuildResult(data, flatH, labelsFlat, gw, gh, minAreaPx2, cancellationToken);
             result.AdaptiveLowThreshold = low;
@@ -327,8 +339,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// </summary>
         private static bool MergeSimilarBlocks(GraySurfaceData data, int[] labelsFlat, sbyte[] blockPolarity,
             int gw, int gh, CancellationToken cancellationToken, GrayHillMergeDiagnostics diagnostics = null,
-            bool allowOppositePolarityMerge = true)
+            bool allowOppositePolarityMerge = true, double grayMaxDiff = GrayMergeMaxDiff)
         {
+            if (double.IsNaN(grayMaxDiff) || double.IsInfinity(grayMaxDiff) || grayMaxDiff < 0)
+                grayMaxDiff = GrayMergeMaxDiff;
             int n = gw * gh;
             int maxLabel = 0;
             for (int i = 0; i < n; i++)
@@ -481,7 +495,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     int rb = FindRoot(parent, b);
                     if (ra == rb) continue;
                     int veto = GetMergeVeto(ra, rb, clusterPolarity, nested, gridEdgeRegion, cellCount, grayCount, graySum,
-                        sumX, sumY, sumXX, sumXY, sumYY, allowOppositePolarityMerge);
+                        sumX, sumY, sumXX, sumXY, sumYY, allowOppositePolarityMerge, grayMaxDiff);
                     if (veto != 0)
                     {
                         if (diagnostics != null && !countedFirstPass)
@@ -538,7 +552,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// <summary>返回合并否决原因：0=允许，1=异极性/混合簇贴左右边界保护，2=内部小缺陷保护，3=走向冲突，4=灰度差异过大。</summary>
         private static int GetMergeVeto(int ra, int rb, sbyte[] clusterPolarity, bool[] nested, bool[] gridEdgeRegion,
             int[] cellCount, int[] grayCount, double[] graySum, double[] sumX, double[] sumY,
-            double[] sumXX, double[] sumXY, double[] sumYY, bool allowOppositePolarityMerge)
+            double[] sumXX, double[] sumXY, double[] sumYY, bool allowOppositePolarityMerge, double grayMaxDiff)
         {
             if (!allowOppositePolarityMerge && clusterPolarity[ra] != clusterPolarity[rb]) return 1;
             sbyte pa = clusterPolarity[ra];
@@ -563,7 +577,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             {
                 double ga = graySum[ra] / grayCount[ra];
                 double gb = graySum[rb] / grayCount[rb];
-                if (Math.Abs(ga - gb) > GrayMergeMaxDiff) return 4;
+                if (Math.Abs(ga - gb) > grayMaxDiff) return 4;
             }
             return 0;
         }
@@ -690,7 +704,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// 取中值 + 3×1.4826×MAD，限制在 (0, 标准阈值) 内。
         /// </summary>
         private static double EstimateBackgroundLow(float[] flatH, bool[] blocked, double tstd,
-            CancellationToken cancellationToken)
+            double sigmaMultiplier, CancellationToken cancellationToken)
         {
             int n = flatH.Length;
             List<float> values = new List<float>(n);
@@ -718,9 +732,11 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             double mad = MedianOf(deviations);
             double sigma = 1.4826 * mad;
             if (tstd <= 0) return 0;
+            if (double.IsNaN(sigmaMultiplier) || double.IsInfinity(sigmaMultiplier) || sigmaMultiplier < 0)
+                sigmaMultiplier = BackgroundSigmaMultiplier;
             double floor = Math.Min(MinBackgroundFloor, 0.5 * tstd);
             double cap = BackgroundCapRatio * tstd;
-            double low = median + BackgroundSigmaMultiplier * sigma;
+            double low = median + sigmaMultiplier * sigma;
             if (low < floor) low = floor;
             if (low > cap) low = cap;
             if (low >= tstd) low = 0.5 * tstd;

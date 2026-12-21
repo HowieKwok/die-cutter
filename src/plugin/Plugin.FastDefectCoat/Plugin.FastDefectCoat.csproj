@@ -91,6 +91,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Controls\NumericBox.cs" />
+    <Compile Include="Core\Detection\AdvancedDetectionParams.cs" />
     <Compile Include="Core\Detection\DefectDetectRequest.cs" />
     <Compile Include="Core\Detection\DefectDetectResult.cs" />
     <Compile Include="Core\Detection\DefectRoiFollowTransformer.cs" />
@@ -151,10 +152,14 @@
     <Compile Include="ViewModels\FastDefectCoatViewModel.cs" />
     <Compile Include="ViewModels\FastDefectCoatViewModel.Batch.cs" />
     <Compile Include="ViewModels\FastDefectCoatViewModel.Sorting.cs" />
+    <Compile Include="ViewModels\AdvancedSettingsViewModel.cs" />
     <Compile Include="ViewModels\FastRuleSettingsViewModel.cs" />
     <Compile Include="ViewModels\RelayCommand.cs" />
     <Compile Include="Views\ClassifyResultWindow.xaml.cs">
       <DependentUpon>ClassifyResultWindow.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\AdvancedSettingsWindow.xaml.cs">
+      <DependentUpon>AdvancedSettingsWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\FastRuleSettingsWindow.xaml.cs">
       <DependentUpon>FastRuleSettingsWindow.xaml</DependentUpon>
@@ -168,6 +173,10 @@
   </ItemGroup>
   <ItemGroup>
     <Page Include="Views\ClassifyResultWindow.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="Views\AdvancedSettingsWindow.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>

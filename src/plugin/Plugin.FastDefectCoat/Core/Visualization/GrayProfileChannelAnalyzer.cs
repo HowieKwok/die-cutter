@@ -25,6 +25,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public double StrengthRatio;
     }
 
+    /// <summary>核心剖面通道可调选项（默认值与生产常量一致）。</summary>
+    public sealed class GrayProfileChannelOptions
+    {
+        /// <summary>竖向条带：列剖面局部趋势偏差门限（灰度级）。</summary>
+        public double VerticalSliverDeviationThreshold { get; set; } = GrayProfileChannelAnalyzer.VerticalSliverDeviationThreshold;
+        /// <summary>贴边背景暗带：相对 ROI 主体亮度（P75）的平均暗降门限（灰度级）。</summary>
+        public double BackgroundBandGrayDrop { get; set; } = GrayProfileChannelAnalyzer.BackgroundBandGrayDrop;
+    }
+
     /// <summary>
     /// 核心剖面异常通道分析器：
     /// 将原精修阶段的“ROI 越界黑带（边缘暗带/溢出黑区）”与“列剖面竖向条带”统一为核心特征层的剖面通道。
@@ -96,9 +105,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// 识别竖向条带与贴边背景溢出暗带工作尺度区段并输出强度，不修改山丘高度场与原始特征。
         /// 仅使用线程本地工作缓冲，不分配整幅工作/网格数组；结果仅携带少量区段记录。
         /// </summary>
-        public static void Apply(GrayFeatureResult result, double roiBrightnessGray)
+        public static void Apply(GrayFeatureResult result, double roiBrightnessGray, GrayProfileChannelOptions options = null)
         {
             if (result == null) return;
+            double sliverDeviation = options == null ? VerticalSliverDeviationThreshold : options.VerticalSliverDeviationThreshold;
+            if (double.IsNaN(sliverDeviation) || double.IsInfinity(sliverDeviation) || sliverDeviation <= 0)
+                sliverDeviation = VerticalSliverDeviationThreshold;
+            double backgroundBandGrayDrop = options == null ? BackgroundBandGrayDrop : options.BackgroundBandGrayDrop;
+            if (double.IsNaN(backgroundBandGrayDrop) || double.IsInfinity(backgroundBandGrayDrop) || backgroundBandGrayDrop <= 0)
+                backgroundBandGrayDrop = BackgroundBandGrayDrop;
             int w = result.Width;
             int h = result.Height;
             if (w <= 0 || h <= 0) return;
@@ -167,7 +182,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
             // 3) 竖向条带区段：与原列剖面偏差门限扫描口径一致（gap<=2 合并、整高条带）
             List<GrayProfileSliverRun> sliverRuns = null;
-            double devThreshold = VerticalSliverDeviationThreshold * brightnessScale;
+            double devThreshold = sliverDeviation * brightnessScale;
             // ROI 主体列剖面中位数：用于识别 ROI 边缘切入暗背景（边界列灰度显著低于主体）导致的边界过渡条带
             double materialMedian = 0;
             if (colProfile != null && colProfile.Length >= w)
@@ -242,7 +257,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
             // 4) 背景溢出暗带区段：ROI 贴边连续多数暗列/暗行相对主体亮度 P75 的平均暗降
             List<GrayProfileBandRun> bandRuns = null;
-            double darkLimit = p75 - BackgroundBandGrayDrop;
+            double darkLimit = p75 - backgroundBandGrayDrop;
             if (darkLimit > 0)
             {
                 byte[] darkCol = scratch.DarkCol;
@@ -276,19 +291,19 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 int run = 0;
                 while (run < w && darkCol[run] != 0) run++;
                 if (run >= minCols)
-                    CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, true, 0, run - 1);
+                    CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, backgroundBandGrayDrop, true, 0, run - 1);
                 run = 0;
                 while (run < w && darkCol[w - 1 - run] != 0) run++;
                 if (run >= minCols)
-                    CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, true, w - run, w - 1);
+                    CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, backgroundBandGrayDrop, true, w - run, w - 1);
                 run = 0;
                 while (run < h && darkRow[run] != 0) run++;
                 if (run >= minRows)
-                    CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, false, 0, run - 1);
+                    CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, backgroundBandGrayDrop, false, 0, run - 1);
                 run = 0;
                 while (run < h && darkRow[h - 1 - run] != 0) run++;
                 if (run >= minRows)
-                    CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, false, h - run, h - 1);
+                    CollectBackgroundBandRun(ref bandRuns, work, valid, w, h, p75, darkLimit, backgroundBandGrayDrop, false, h - run, h - 1);
             }
 
             profile.SliverRuns = sliverRuns;
@@ -297,7 +312,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
         /// <summary>记录一条贴边背景暗带区段与补充强度，不修改山丘高度场/原始特征，避免与山丘来源竞争。</summary>
         private static void CollectBackgroundBandRun(ref List<GrayProfileBandRun> runs,
-            float[] work, bool[] valid, int w, int h, float p75, double darkLimit,
+            float[] work, bool[] valid, int w, int h, float p75, double darkLimit, double grayDrop,
             bool isColumn, int from, int to)
         {
             double dropSum = 0;
@@ -328,7 +343,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 }
             }
             double ratio = darkCount > 0
-                ? (dropSum / darkCount) / BackgroundBandGrayDrop : 1.0;
+                ? (dropSum / darkCount) / grayDrop : 1.0;
             if (runs == null) runs = new List<GrayProfileBandRun>();
             runs.Add(new GrayProfileBandRun
             {

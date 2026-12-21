@@ -42,6 +42,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
             featureConfig = featureConfig ?? new FastRuleConfig();
             double obviousnessThreshold = GrayHillDetectionParams.NormalizeObviousnessThreshold(
                 parameters.ObviousnessThreshold, GrayHillDetectionParams.DefaultObviousnessThreshold);
+            AdvancedDetectionParams advanced = AdvancedDetectionParams.From(parameters.AdvancedDetection);
             return new DefectDetectRequest
             {
                 Image = parameters.ho_Image,
@@ -62,10 +63,9 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 MinCandidateArea = featureConfig.MinCandidateArea,
                 HillGridSize = GraySurfaceNormalizer.DefaultMaxGridSize,
                 DetectionScore = obviousnessThreshold,
-                // 内部检测阈值固定为召回基线，界面判定分数 S 仅用于最终 score 切点
-                HillStandardThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold,
-                WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
-                // 生产检测固定按 ROI 自动估计灰度基准；阈值缩放使用 ROI 噪声σ基准
+                // 高级参数快照：默认值为内部召回基线，界面判定分数 S 仅用于最终 score 切点
+                Advanced = advanced,
+                // 生产检测默认按 ROI 自动估计灰度基准，阈值缩放固定启用噪声σ基准
                 RoiBrightnessGray = GrayAnomalyEnhancer.AutoRoiBrightnessGray,
                 UseNoiseThresholdScale = true,
                 EnableCandidateCountLimit = featureConfig.EnableCandidateCountLimit,

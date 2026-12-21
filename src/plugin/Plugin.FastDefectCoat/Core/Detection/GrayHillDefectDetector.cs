@@ -66,8 +66,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 result.MaskRoiRegion = CopyHObject(plan.MaskRegion);
 
                 int gridSize = GrayHillDetectionParams.NormalizeGridSize(request.HillGridSize);
-                GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(
-                    request.HillStandardThreshold);
+                AdvancedDetectionParams advanced = request.Advanced ?? AdvancedDetectionParams.CreateDefault();
+                GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(advanced);
                 result.PreprocessInfo = string.Format(
                     "三维检测：网格={0}，标准阈值={1:F3}",
                     gridSize, hillOptions.StandardThreshold);
@@ -91,7 +91,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     request.RoiBrightnessGray,
                     true,   // 检测热路径复用线程本地工作缓冲
                     false,  // 检测阶段不需要显示底图
-                    request.UseNoiseThresholdScale);
+                    request.UseNoiseThresholdScale,
+                    advanced.NoiseReferenceSigma,
+                    GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
+                    advanced.CreateProfileChannelOptions());
                 if (data == null || data.IsEmpty)
                 {
                     result.Success = true;
@@ -115,19 +118,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     effectiveBrightness, brightnessReason,
                     GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
                     thresholdScale, thresholdReason, data.RoiNoiseSigma,
-                    GrayAnomalyEnhancer.DefaultRoiNoiseSigma));
+                    advanced.NoiseReferenceSigma));
 
                 GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(
                     data, hillOptions, System.Threading.CancellationToken.None);
-                GrayDefectRefineOptions refineOptions = new GrayDefectRefineOptions
-                {
-                    WeakSpotPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
-                        request.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold),
-                    HillStandardThreshold = hillOptions.StandardThreshold,
-                    RoiBrightnessGray = effectiveBrightness,
-                    ThresholdScale = thresholdScale,
-                    EnableWeakExtremumValidation = true
-                };
+                GrayDefectRefineOptions refineOptions = advanced.CreateRefineOptions();
+                refineOptions.HillStandardThreshold = hillOptions.StandardThreshold;
+                refineOptions.RoiBrightnessGray = effectiveBrightness;
+                refineOptions.ThresholdScale = thresholdScale;
                 List<GrayRefinedDefectRegion> refinedRegions = GrayDefectRefiner.Refine(data, hill, source, refineOptions);
                 double detectionScoreThreshold = GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(
                     request.DetectionScore);

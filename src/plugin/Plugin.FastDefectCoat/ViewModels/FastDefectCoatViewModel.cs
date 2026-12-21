@@ -75,6 +75,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         private CoatRoiParamViewModel selectedMaskRoi;
         /// <summary>Fast 分类规则设置窗口实例缓存，避免重复打开多个规则窗口。</summary>
         private FastRuleSettingsWindow ruleSettingsWindow;
+        /// <summary>高级检测参数设置窗口实例缓存，避免重复打开多个设置窗口。</summary>
+        private AdvancedSettingsWindow advancedSettingsWindow;
         /// <summary>分类结果窗口实例缓存，重复点击时复用窗口并刷新 DataContext。</summary>
         private ClassifyResultWindow classifyResultWindow;
         /// <summary>界面调试用的最近一次手动加载图像路径，不写入 ParamsDefectCoat，正式插件运行只依赖 Params.ho_Image。</summary>
@@ -104,6 +106,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             DetectCommand = new RelayCommand(Detect, () => IsUiEditable);
             ShowClassifyCommand = new RelayCommand(ShowClassifyResult);
             ShowRuleSettingsCommand = new RelayCommand(ShowRuleSettings, () => IsUiEditable);
+            ShowAdvancedSettingsCommand = new RelayCommand(ShowAdvancedSettings, () => IsUiEditable);
             SortFeatureRowsCommand = new RelayCommand(SortFeatureRows);
             GetAllFeaturesCommand = new RelayCommand(GetAllFeaturesForSelected, () => SelectedResult != null);
             ClearResultsCommand = new RelayCommand(ClearResults);
@@ -323,6 +326,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         public ICommand ShowClassifyCommand { set; get; }
         /// <summary>打开规则配置窗口命令，规则保存后会重新初始化分类对象。</summary>
         public ICommand ShowRuleSettingsCommand { set; get; }
+        /// <summary>打开高级检测参数设置窗口命令（开发调试）。</summary>
+        public ICommand ShowAdvancedSettingsCommand { set; get; }
         /// <summary>按面积降序重排特征摘要显示命令，不改变 Params.NgResults 原始顺序。</summary>
         public ICommand SortFeatureRowsCommand { set; get; }
         /// <summary>为当前选中缺陷补算完整特征命令，用于规则选型调试。</summary>
@@ -605,6 +610,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                 {
                     MarkOwnConfigFilesSaved();
                     RefreshWatcherTargets();
+                    MarkAdvancedSettingsSaved();
                 }
                 AfterSave(success);
                 watch.Stop();
@@ -752,6 +758,12 @@ namespace Plugin.FastDefectCoat.ViewModels
             DetectCommand = null;
             ShowClassifyCommand = null;
             ShowRuleSettingsCommand = null;
+            ShowAdvancedSettingsCommand = null;
+            if (advancedSettingsWindow != null)
+            {
+                advancedSettingsWindow.Close();
+                advancedSettingsWindow = null;
+            }
             SortFeatureRowsCommand = null;
             GetAllFeaturesCommand = null;
             ClearResultsCommand = null;
@@ -951,6 +963,95 @@ namespace Plugin.FastDefectCoat.ViewModels
                 AddDebug("分类规则设置窗口已关闭。");
             };
             ruleSettingsWindow.Show();
+        }
+
+        /// <summary>
+        /// 打开高级检测参数设置窗口（开发调试）。
+        /// 参数修改即时写回 Params 并刷新三维统计图；保存按钮写插件参数文件，关闭时提示未保存。
+        /// </summary>
+        private void ShowAdvancedSettings()
+        {
+            if (!IsUiEditable) return;
+            if (advancedSettingsWindow != null)
+            {
+                advancedSettingsWindow.Activate();
+                return;
+            }
+            if (Params.AdvancedDetection == null)
+                Params.AdvancedDetection = new AdvancedDetectionParams();
+            var advancedVm = new AdvancedSettingsViewModel(Params.AdvancedDetection);
+            advancedVm.ValuesChanged += OnAdvancedSettingsChanged;
+            advancedVm.SaveRequested += OnAdvancedSettingsSaveRequested;
+            advancedVm.ChangesDiscarded += OnAdvancedSettingsDiscarded;
+            advancedSettingsWindow = new AdvancedSettingsWindow
+            {
+                DataContext = advancedVm
+            };
+            SetSafeOwner(advancedSettingsWindow);
+            advancedSettingsWindow.Closed += (s, e) =>
+            {
+                advancedVm.ValuesChanged -= OnAdvancedSettingsChanged;
+                advancedVm.SaveRequested -= OnAdvancedSettingsSaveRequested;
+                advancedVm.ChangesDiscarded -= OnAdvancedSettingsDiscarded;
+                advancedSettingsWindow = null;
+                AddDebug("高级参数设置窗口已关闭。");
+            };
+            advancedSettingsWindow.Show();
+        }
+
+        /// <summary>高级参数实时变化回调：立即应用到当前参数并刷新三维统计图，无需点击保存。</summary>
+        private void OnAdvancedSettingsChanged(object sender, EventArgs e)
+        {
+            AdvancedSettingsViewModel vm = sender as AdvancedSettingsViewModel;
+            if (vm == null) return;
+            Params.AdvancedDetection = vm.Values.CloneNormalized();
+            OnPropertyChanged(nameof(Params));
+            RefreshGraySurface();
+            StatusText = "高级参数已生效（尚未保存到参数文件）。";
+        }
+
+        /// <summary>高级参数放弃未保存修改后回调：运行参数已回滚，更新状态提示。</summary>
+        private void OnAdvancedSettingsDiscarded(object sender, EventArgs e)
+        {
+            StatusText = "已恢复为上次保存的高级参数。";
+            AddDebug(StatusText);
+        }
+
+        /// <summary>主界面保存参数成功后，同步刷新已打开高级窗口的已保存基线。</summary>
+        private void MarkAdvancedSettingsSaved()
+        {
+            AdvancedSettingsViewModel vm = advancedSettingsWindow == null
+                ? null : advancedSettingsWindow.DataContext as AdvancedSettingsViewModel;
+            vm?.MarkSaved();
+        }
+
+        /// <summary>高级参数保存回调：写入插件参数文件并刷新配置监听状态。</summary>
+        private void OnAdvancedSettingsSaveRequested(object sender, AdvancedSettingsSaveRequestedEventArgs e)
+        {
+            if (e == null) return;
+            Params.AdvancedDetection = e.Values.CloneNormalized();
+            OnPropertyChanged(nameof(Params));
+            RefreshGraySurface();
+            try
+            {
+                string basePath = !string.IsNullOrWhiteSpace(plugin.moduleInfo.filePath)
+                    ? plugin.moduleInfo.filePath
+                    : Params.filePath;
+                if (!plugin.SaveParams(string.IsNullOrWhiteSpace(basePath) ? "" : basePath))
+                {
+                    e.ErrorMessage = "插件参数文件写入失败";
+                    return;
+                }
+                e.Success = true;
+                MarkOwnConfigFilesSaved();
+                RefreshWatcherTargets();
+                StatusText = "高级参数已保存到参数文件。";
+                AddDebug(StatusText + "：" + DefaultConfigPathService.ResolveParamsXmlFile(Params.filePath));
+            }
+            catch (Exception ex)
+            {
+                e.ErrorMessage = ex.Message;
+            }
         }
 
         /// <summary>
@@ -1191,6 +1292,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             {
                 MarkOwnConfigFilesSaved();
                 RefreshWatcherTargets();
+                MarkAdvancedSettingsSaved();
             }
         }
 
@@ -1331,6 +1433,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             Params.ObviousnessThreshold = GrayHillDetectionParams.NormalizeObviousnessThreshold(
                 loaded.ObviousnessThreshold, GrayHillDetectionParams.DefaultObviousnessThreshold);
             Params.ScoreCurveVersion = loaded.ScoreCurveVersion;
+            Params.AdvancedDetection = (loaded.AdvancedDetection ?? new AdvancedDetectionParams()).CloneNormalized();
             Params.RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(loaded.RoiBrightnessGray);
             Params.MinCandidateArea = loaded.MinCandidateArea > 0 ? loaded.MinCandidateArea : 0;
             Params.MaskRois.Clear();

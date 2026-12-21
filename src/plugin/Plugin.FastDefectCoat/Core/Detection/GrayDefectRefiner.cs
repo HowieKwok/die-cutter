@@ -36,6 +36,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public int ConsolidationMaskGapMax { get; set; } = 2;
         /// <summary>统一合并：大块内小缺陷峰值高于大块该倍数时保持独立（大吞小保护）。</summary>
         public double ConsolidationNestedPeakRatio { get; set; } = 1.05;
+        /// <summary>统一合并/山丘合并：同极性候选灰度残差均值差上限（工作灰度级）。</summary>
+        public double GrayMergeMaxDiff { get; set; } = 8.0;
+        /// <summary>边界强结构保护带宽度（工作像素）。</summary>
+        public double BoundaryBackgroundMarginWork { get; set; } = 20.0;
         /// <summary>弱斑独立极值校验：在原始残差上验证同极性独立极值，抑制卷积旁瓣并保留独立亮/暗弱斑。</summary>
         public bool EnableWeakExtremumValidation { get; set; } = true;
         /// <summary>弱斑独立极值校验：最小原始残差 prominence（灰度级）。</summary>
@@ -88,7 +92,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         private const double EdgeOuterMinResidual = 19.5;
         private const double EdgeOuterMaxResidual = 30.0;
         private const double EdgeShadowMaxResidual = 22.0;
-        // 重叠补充候选与已有区域灰度残差均值差阈值（工作尺度灰度级），超过才视为不同缺陷保留
+        // 重叠补充候选与已有区域灰度残差均值差默认阈值（工作尺度灰度级），可由 GrayDefectRefineOptions 覆盖
         internal const double GrayOverlapMaxDiff = 8.0;
 
         internal static readonly double[] BlobScales = { 3.0, 6.5, 9.0, 12.0 };
@@ -474,8 +478,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
             List<GrayRefinedDefectRegion> hillRegions = new List<GrayRefinedDefectRegion>();
             CollectHillRegions(data, hill, heights, gridW, gridH, srcW, srcH, originRow, originCol,
                 work, workValid, workW, workH, colProfile, b, hillRegions);
+            double boundaryMarginWork = options == null ? 20.0 : options.BoundaryBackgroundMarginWork;
             GrayProfileOwnershipArbiter.SuppressOwnedByProfile(data, hillRegions,
-                workW, workH, srcW, srcH, originRow, originCol);
+                workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork);
             HillLabelIndex hillIndex = null;
             if (hill != null && hill.Labels != null && gridW > 0 && gridH > 0 && hillRegions.Count > 0)
             {
@@ -542,7 +547,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     continue;
                 }
                 if (GrayProfileOwnershipArbiter.IsInBoundaryBackgroundProtection(data, proposal.Region,
-                        workW, workH, srcW, srcH, originRow, originCol))
+                        workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork))
                     proposals.RemoveAt(i);
             }
             List<GrayRefinedDefectRegion> consolidated = DefectInstanceConsolidator.Consolidate(proposals, options,
@@ -551,7 +556,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             for (int i = consolidated.Count - 1; i >= 0; i--)
             {
                 if (GrayProfileOwnershipArbiter.IsInBoundaryBackgroundProtection(data, consolidated[i],
-                        workW, workH, srcW, srcH, originRow, originCol))
+                        workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork))
                     consolidated.RemoveAt(i);
             }
             return consolidated;

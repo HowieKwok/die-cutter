@@ -66,6 +66,9 @@
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\DefectInstanceConsolidator.cs">
       <Link>Algo\DefectInstanceConsolidator.cs</Link>
     </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\AdvancedDetectionParams.cs">
+      <Link>Algo\AdvancedDetectionParams.cs</Link>
+    </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayHillDetectionParams.cs">
       <Link>Algo\GrayHillDetectionParams.cs</Link>
     </Compile>

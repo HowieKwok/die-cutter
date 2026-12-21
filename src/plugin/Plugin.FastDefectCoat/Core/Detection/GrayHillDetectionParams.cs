@@ -158,6 +158,21 @@ namespace Plugin.FastDefectCoat.Core.Detection
             };
         }
 
+        /// <summary>按高级检测参数构建山丘判定选项（含结构区域生长与自适应低阈值参数）。</summary>
+        public static GrayHillDefectOptions BuildOptions(AdvancedDetectionParams advanced)
+        {
+            AdvancedDetectionParams p = AdvancedDetectionParams.From(advanced);
+            return new GrayHillDefectOptions
+            {
+                StandardThreshold = NormalizeThreshold(p.HillStandardThreshold, ObviousnessReferenceThreshold),
+                MinAreaPx2 = 0,
+                GrayMergeMaxDiff = p.GrayMergeMaxDiff,
+                BackgroundSigmaMultiplier = p.BackgroundSigmaMultiplier,
+                MinLineSeedContrastGray = p.MinLineSeedContrastGray,
+                MinBlobSeedContrastGray = p.MinBlobSeedContrastGray
+            };
+        }
+
         public static double NormalizeThreshold(double value, double fallback)
         {
             if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;

@@ -507,7 +507,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             CancellationToken cancellationToken = default(CancellationToken), double contrast = GrayFeatureEnhancer.DefaultContrast,
             double roiBrightnessGray = DefaultRoiBrightnessGray, bool reuseBuffers = false, bool computeEnhanced = true,
             bool useNoiseThresholdScale = false, double noiseReferenceSigma = DefaultRoiNoiseSigma,
-            double noiseCalibrationBandRatio = RoiNoiseCalibrationBandRatio)
+            double noiseCalibrationBandRatio = RoiNoiseCalibrationBandRatio,
+            GrayProfileChannelOptions profileOptions = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
@@ -541,7 +542,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                             reuseBuffers, computeEnhanced);
                     if (nativeResult != null)
                     {
-                        GrayProfileChannelAnalyzer.Apply(nativeResult, thresholdBrightnessGray);
+                        GrayProfileChannelAnalyzer.Apply(nativeResult, thresholdBrightnessGray, profileOptions);
                         nativeResult.RoiBrightnessGray = brightnessGray;
                         nativeResult.RoiBrightnessGrayReason = brightnessReason;
                         nativeResult.ThresholdScale = thresholdScale;
@@ -558,7 +559,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             // 原生不可用或入口缺失时，指针模式先落托管缓冲再走旧实现
             GrayRoiSource managedSource = pointerMode ? source.MaterializeCopy() : source;
             GrayFeatureResult managedResult = AnalyzeManaged(managedSource, localMasks, cancellationToken, contrast, thresholdBrightnessGray);
-            GrayProfileChannelAnalyzer.Apply(managedResult, thresholdBrightnessGray);
+            GrayProfileChannelAnalyzer.Apply(managedResult, thresholdBrightnessGray, profileOptions);
             managedResult.RoiBrightnessGray = brightnessGray;
             managedResult.RoiBrightnessGrayReason = brightnessReason;
             managedResult.ThresholdScale = thresholdScale;

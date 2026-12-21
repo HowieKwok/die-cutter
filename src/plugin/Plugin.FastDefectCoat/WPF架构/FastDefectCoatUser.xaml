@@ -302,6 +302,9 @@
                                     <TextBlock Text="检测分数：范围0.01~1，默认0.10（对应检测门限V=1处score≈0.111，保留全部通过内部阈值的候选）；内部山丘标准固定0.5、弱斑阈值固定0.15，不随本值变化；分数为显著性曲线 score=V³/(V³+2³)（幅值/噪声相对检测门限倍数，0=灰度极度均匀，1=极度尖锐，0.5≈明显缺陷，0~0.999不出现1，与面积/长宽无关），本值只做最终 score 切点，1=只保留分数≥0.99的极尖锐缺陷；旧XML的0.50/0.15旧默认值自动迁移为0.10；最小候选面积在“分类规则设置”窗口中配置；灰度均值按当前 ROI 典型灰度自动估计，阈值缩放按 ROI 噪声σ自动校准，无需手工设置"
                                                TextWrapping="Wrap" Margin="0,0,0,4" Opacity="0.82"/>
 
+                                    <Button Content="高级参数设置..." Command="{Binding ShowAdvancedSettingsCommand}" HorizontalAlignment="Left" Margin="0,6,0,10"
+                                            ToolTip="开发调试用：噪声σ基准、山丘与弱斑阈值、ROI保护、剖面通道、实例合并、结构生长等高级参数" />
+
                                     <GroupBox Header="分类操作" Style="{StaticResource GroupBoxStyle}">
                                         <StackPanel>
                                             <Button Content="分类规则设置" Command="{Binding ShowRuleSettingsCommand}" HorizontalAlignment="Left" Margin="0,6,0,0"/>

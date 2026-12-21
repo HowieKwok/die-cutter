@@ -159,7 +159,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             bool reuseBuffers = false, bool computeEnhanced = true,
             bool useNoiseThresholdScale = false,
             double noiseReferenceSigma = GrayAnomalyEnhancer.DefaultRoiNoiseSigma,
-            double noiseCalibrationBandRatio = GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio)
+            double noiseCalibrationBandRatio = GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
+            GrayProfileChannelOptions profileOptions = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (maxGrid < 1) maxGrid = DefaultMaxGridSize;
@@ -222,7 +223,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
             return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
                 clippedMasks, gridWidth, gridHeight, contrast, roiBrightnessGray, cancellationToken,
-                reuseBuffers, computeEnhanced, useNoiseThresholdScale, noiseReferenceSigma, noiseCalibrationBandRatio);
+                reuseBuffers, computeEnhanced, useNoiseThresholdScale, noiseReferenceSigma, noiseCalibrationBandRatio,
+                profileOptions);
         }
 
         /// <summary>
@@ -233,14 +235,15 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
             int gridWidth, int gridHeight, double contrast, double roiBrightnessGray, CancellationToken cancellationToken,
             bool reuseBuffers, bool computeEnhanced,
-            bool useNoiseThresholdScale, double noiseReferenceSigma, double noiseCalibrationBandRatio)
+            bool useNoiseThresholdScale, double noiseReferenceSigma, double noiseCalibrationBandRatio,
+            GrayProfileChannelOptions profileOptions = null)
         {
             int width = source.Width;
             int height = source.Height;
             int pixelCount = width * height;
             GrayFeatureResult feature = GrayAnomalyEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast,
                 roiBrightnessGray, reuseBuffers, computeEnhanced, useNoiseThresholdScale,
-                noiseReferenceSigma, noiseCalibrationBandRatio);
+                noiseReferenceSigma, noiseCalibrationBandRatio, profileOptions);
             if (feature == null || feature.Feature == null || feature.HeightMap == null
                 || feature.Width <= 0 || feature.Height <= 0
                 || feature.Feature.Length < feature.Width * feature.Height

@@ -77,6 +77,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
             double oppositeBoxCoverageMin = options == null ? 0.50 : options.ConsolidationOppositeBoxCoverageMin;
             int maskGapMax = options == null ? 2 : Math.Max(0, options.ConsolidationMaskGapMax);
             double nestedPeakRatio = options == null ? 1.05 : options.ConsolidationNestedPeakRatio;
+            double grayMaxDiff = options == null ? GrayDefectRefiner.GrayOverlapMaxDiff : options.GrayMergeMaxDiff;
+            if (double.IsNaN(grayMaxDiff) || double.IsInfinity(grayMaxDiff) || grayMaxDiff < 0)
+                grayMaxDiff = GrayDefectRefiner.GrayOverlapMaxDiff;
 
             int n = proposals.Count;
             int[] parent = new int[n];
@@ -124,7 +127,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         if (coverageMin >= maskCoverageMin || hillCoverage)
                         {
                             if (!samePol || GraySimilar(a, b, work, workValid, workW, workH, colProfile,
-                                    srcW, srcH, originRow, originCol))
+                                    srcW, srcH, originRow, originCol, grayMaxDiff))
                                 merge = true;
                         }
                     }
@@ -144,7 +147,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                             {
                                 // 同源同极性且掩码相邻的碎片合并，仍需灰度相似
                                 if (GraySimilar(a, b, work, workValid, workW, workH, colProfile,
-                                        srcW, srcH, originRow, originCol))
+                                        srcW, srcH, originRow, originCol, grayMaxDiff))
                                     merge = true;
                             }
                         }
@@ -285,14 +288,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         private static bool GraySimilar(DefectProposal a, DefectProposal b,
             float[] work, bool[] workValid, int workW, int workH, float[] colProfile,
-            int srcW, int srcH, int originRow, int originCol)
+            int srcW, int srcH, int originRow, int originCol, double grayMaxDiff)
         {
             double ga = GetCachedResidualMean(a, work, workValid, workW, workH, colProfile,
                 srcW, srcH, originRow, originCol);
             double gb = GetCachedResidualMean(b, work, workValid, workW, workH, colProfile,
                 srcW, srcH, originRow, originCol);
             if (double.IsNaN(ga) || double.IsNaN(gb)) return true;
-            return Math.Abs(ga - gb) <= GrayDefectRefiner.GrayOverlapMaxDiff;
+            return Math.Abs(ga - gb) <= grayMaxDiff;
         }
 
         private static double GetCachedResidualMean(DefectProposal proposal,

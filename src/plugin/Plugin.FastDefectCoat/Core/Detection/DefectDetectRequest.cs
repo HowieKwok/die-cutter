@@ -66,11 +66,22 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>判定分数 S（0.01~1，默认 0.10）：只做候选显著性分数下限过滤，不改写内部检测阈值。</summary>
         public double DetectionScore { get; set; } = GrayHillDetectionParams.DefaultObviousnessThreshold;
 
-        /// <summary>内部山丘缺陷标准阈值（固定 0.5，不随判定分数 S 变化），范围 [0,1]。</summary>
-        public double HillStandardThreshold { get; set; } = 0.5;
+        /// <summary>高级检测参数快照（开发调试）；默认值为生产标定口径。</summary>
+        public AdvancedDetectionParams Advanced { get; set; } = AdvancedDetectionParams.CreateDefault();
 
-        /// <summary>内部弱斑匹配滤波峰值阈值（固定 0.15，不随判定分数 S 变化；归一化 0.01~1，1=关闭弱斑）。</summary>
-        public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
+        /// <summary>山丘缺陷标准阈值（默认 0.5），范围 [0,1]；代理到 Advanced 保持单一来源。</summary>
+        public double HillStandardThreshold
+        {
+            get => Advanced.HillStandardThreshold;
+            set => Advanced.HillStandardThreshold = value;
+        }
+
+        /// <summary>弱斑匹配滤波峰值阈值（默认 0.15；归一化 0.01~1，1=关闭弱斑）；代理到 Advanced。</summary>
+        public double WeakSpotPeakThreshold
+        {
+            get => Advanced.WeakSpotPeakThreshold;
+            set => Advanced.WeakSpotPeakThreshold = value;
+        }
 
         /// <summary>
         /// 灰度均值：代表 ROI 典型灰度（19~255，默认 73=标定基准），用于 gray_contrast 特征与暗区/平坦保护。
@@ -79,7 +90,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// </summary>
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
 
-        /// <summary>是否使用 ROI 噪声σ阈值缩放基准（生产检测固定启用；关闭时回退亮度基准缩放）。</summary>
+        /// <summary>是否使用 ROI 噪声σ阈值缩放基准（生产固定启用；关闭时回退亮度基准缩放）。</summary>
         public bool UseNoiseThresholdScale { get; set; }
 
         /// <summary>是否启用检测阶段候选数量硬上限。</summary>

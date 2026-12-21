@@ -17,7 +17,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         public static void SuppressOwnedByProfile(GraySurfaceData data,
             List<GrayRefinedDefectRegion> hillRegions,
-            int workW, int workH, int srcW, int srcH, int originRow, int originCol)
+            int workW, int workH, int srcW, int srcH, int originRow, int originCol,
+            double boundaryMarginWork = BoundaryBackgroundMarginWork)
         {
             if (data == null || hillRegions == null || hillRegions.Count == 0) return;
             GrayProfileEvidence profile = data.ProfileEvidence;
@@ -81,7 +82,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         }
                     }
                 }
-                if (!owned && IsInBoundaryBackgroundProtection(data, region, workW, workH, srcW, srcH, originRow, originCol))
+                if (!owned && IsInBoundaryBackgroundProtection(data, region, workW, workH, srcW, srcH, originRow, originCol,
+                        boundaryMarginWork))
                     owned = true;
                 if (owned) hillRegions.RemoveAt(i);
             }
@@ -94,15 +96,18 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// 剖面通道的边界结构候选（EdgeDarkBand 等）不受此限制。
         /// </summary>
         internal static bool IsInBoundaryBackgroundProtection(GraySurfaceData data, GrayRefinedDefectRegion region,
-            int workW, int workH, int srcW, int srcH, int originRow, int originCol)
+            int workW, int workH, int srcW, int srcH, int originRow, int originCol,
+            double boundaryMarginWork = BoundaryBackgroundMarginWork)
         {
             if (data == null || region == null || srcW <= 0 || srcH <= 0 || workW <= 0 || workH <= 0) return false;
+            if (double.IsNaN(boundaryMarginWork) || double.IsInfinity(boundaryMarginWork) || boundaryMarginWork < 0)
+                boundaryMarginWork = BoundaryBackgroundMarginWork;
             if (region.Source != GrayRefinedRegionSource.Hill && region.Source != GrayRefinedRegionSource.WeakBlob)
                 return false;
             GrayProfileEvidence profile = data.ProfileEvidence;
             if (profile == null) return false;
-            int marginCols = Math.Max(4, (int)Math.Ceiling(BoundaryBackgroundMarginWork * srcW / workW));
-            int marginRows = Math.Max(4, (int)Math.Ceiling(BoundaryBackgroundMarginWork * srcH / workH));
+            int marginCols = Math.Max(4, (int)Math.Ceiling(boundaryMarginWork * srcW / workW));
+            int marginRows = Math.Max(4, (int)Math.Ceiling(boundaryMarginWork * srcH / workH));
             int relPeakCol = region.PeakCol - originCol;
             int relPeakRow = region.PeakRow - originRow;
             if (profile.LeftBoundaryBackground && relPeakCol <= marginCols) return true;

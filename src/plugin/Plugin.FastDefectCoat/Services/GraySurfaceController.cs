@@ -427,11 +427,13 @@ namespace Plugin.FastDefectCoat.Services
                             token.ThrowIfCancellationRequested();
                             source = GrayHillInputPlanner.ApplyPixelValidityMask(source, request, plan);
                             int gridSize = GrayHillDetectionParams.NormalizeGridSize(request.HillGridSize);
-                            GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(
-                                request.HillStandardThreshold);
+                            AdvancedDetectionParams advanced = request.Advanced ?? AdvancedDetectionParams.CreateDefault();
+                            GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(advanced);
                             data = GraySurfaceNormalizer.Build(source, plan.MaskRects, gridSize, token,
                                 GrayFeatureEnhancer.DefaultContrast, request.RoiBrightnessGray,
-                                false, true, request.UseNoiseThresholdScale);
+                                false, true, request.UseNoiseThresholdScale,
+                                advanced.NoiseReferenceSigma, GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
+                                advanced.CreateProfileChannelOptions());
                             token.ThrowIfCancellationRequested();
                             if (data != null && !data.IsEmpty)
                             {

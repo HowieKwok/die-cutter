@@ -595,6 +595,10 @@ namespace Plugin.FastDefectCoat.Models
             if (Params == null)
                 PluginParams = new ParamsFastDefectCoat();
             Params.MigrateLegacyScoreCurve();
+            if (Params.AdvancedDetection == null)
+                Params.AdvancedDetection = new AdvancedDetectionParams();
+            else
+                Params.AdvancedDetection.Normalize();
         }
 
         /// <summary>将运行结果发布到宿主流程输出参数。</summary>

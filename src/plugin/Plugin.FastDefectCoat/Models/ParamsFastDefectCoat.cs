@@ -248,6 +248,12 @@ namespace Plugin.FastDefectCoat.Models
         [Description("评分曲线版本（自动维护）")]
         public int ScoreCurveVersion { get; set; }
 
+        /// <summary>
+        /// 高级检测参数（开发调试）：随主参数 XML 一并保存；旧 XML 缺省该节点时保持默认值。
+        /// </summary>
+        [Description("高级检测参数（开发调试）")]
+        public AdvancedDetectionParams AdvancedDetection { get; set; } = new AdvancedDetectionParams();
+
         /// <summary>旧评分曲线 XML 的检测分数迁移（旧默认 0.50/0.15→0.10；幂等）。</summary>
         public void MigrateLegacyScoreCurve()
         {

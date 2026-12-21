@@ -1,0 +1,333 @@
+<Window
+    x:Class="Plugin.FastDefectCoat.Views.AdvancedSettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:sys="clr-namespace:System;assembly=mscorlib"
+    xmlns:ctrl="clr-namespace:FrameCommunity.UserControls;assembly=FrameCommunity"
+    Title="高级参数设置（快速缺陷检测）"
+    Width="1040"
+    Height="780"
+    MinWidth="900"
+    MinHeight="600"
+    Background="{DynamicResource Surface.Canvas}"
+    FontFamily="{DynamicResource Font.Family}"
+    Foreground="{DynamicResource Text.Primary}"
+    WindowStartupLocation="CenterOwner">
+    <Window.Resources>
+        <SolidColorBrush x:Key="PanelBg" Color="{DynamicResource Surface.Panel.Color}" />
+        <SolidColorBrush x:Key="PanelBg2" Color="{DynamicResource Surface.PanelDeep.Color}" />
+        <SolidColorBrush x:Key="LineCyan" Color="{DynamicResource Accent.Primary.Color}" />
+        <SolidColorBrush x:Key="LinePink" Color="{DynamicResource Accent.Secondary.Color}" />
+        <Style x:Key="GroupBoxStyle" TargetType="GroupBox">
+            <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Line.Normal}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10" />
+            <Setter Property="Margin" Value="0,0,0,10" />
+        </Style>
+
+        <!-- 参数说明文案：集中定义，标签与输入控件共用同一份 Tooltip 资源 -->
+        <sys:String x:Key="TipNoiseReferenceSigma">衡量图片本身噪点大小的基准（默认 0.26）。换相机、换材料或噪点明显变化时调整：调大检测更宽松，调小更严格、误检更少。</sys:String>
+        <sys:String x:Key="TipHillStandardThreshold">山丘类缺陷的入门门槛（默认 0.50）。调低更容易发现弱缺陷但误检增多，调高只保留明显缺陷。注意修改它会改变“检测分数”的基准。</sys:String>
+        <sys:String x:Key="TipWeakSpotPeakThreshold">控制小面积低对比“弱斑”的灵敏度（默认 0.15）。数值越小越敏感，调大只保留更明显的弱斑，设为 1 表示关闭弱斑检测。</sys:String>
+        <sys:String x:Key="TipAbsoluteAmplitudeThreshold">候选缺陷与检测区域正常亮度至少要差多少灰度才算缺陷（默认 4.0）。调大过滤暗噪声，调小更容易检出低对比缺陷；0 表示关闭。</sys:String>
+        <sys:String x:Key="TipVerticalSliverDeviationThreshold">检测整列明暗条带的灵敏度（默认 15 灰度级）。某一列亮度比附近列偏离超过该值时作为竖向条带缺陷报出；调小更容易检出淡竖纹。</sys:String>
+        <sys:String x:Key="TipBackgroundBandGrayDrop">检测图像边缘黑色区域的灵敏度（默认 30 灰度级）。边缘区域比正常区域平均暗超过该值才报缺陷；调小更容易检出边缘暗带。</sys:String>
+        <sys:String x:Key="TipBoundaryBackgroundMarginWork">检测区域靠近暗背景或黑带时，旁边留多宽的缓冲区过滤假缺陷（默认 20）。调大压掉更多边缘误检但可能过滤贴边真实缺陷；调小保留更多边缘缺陷。</sys:String>
+        <sys:String x:Key="TipConsolidationMaskCoverageMin">两个候选缺陷重叠到什么程度才合并成一个（默认 0.30，即较小缺陷有 30% 以上被覆盖）。调小更容易合并，调大更倾向保留为独立缺陷。</sys:String>
+        <sys:String x:Key="TipGrayMergeMaxDiff">两个缺陷的明暗程度相差多少以内才允许合并（默认 8 灰度级）。调大更容易合并明暗相近的缺陷，调小要求更接近、可能保留更多候选。</sys:String>
+        <sys:String x:Key="TipMinLineSeedContrastGray">线条状缺陷要多明显才会被当作起点（默认 2.0 灰度级）。调小更容易发现淡线，调大只保留明显的线状缺陷。</sys:String>
+        <sys:String x:Key="TipMinBlobSeedContrastGray">斑点状缺陷要多明显才会被当作起点（默认 2.5 灰度级）。调小更容易发现淡斑，调大只保留明显的斑点。</sys:String>
+        <sys:String x:Key="TipBackgroundSigmaMultiplier">自动计算弱缺陷起点时，取背景波动多少倍作为下限（默认 3.0）。调大更严格、误检少；调小更容易检出微弱缺陷、误检可能增加。</sys:String>
+    </Window.Resources>
+
+    <DockPanel Margin="10">
+        <Border
+            Margin="0,0,0,8"
+            Padding="12,8"
+            Background="{StaticResource PanelBg}"
+            BorderBrush="{StaticResource LineCyan}"
+            BorderThickness="1"
+            CornerRadius="6"
+            DockPanel.Dock="Top">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <TextBlock FontWeight="Bold" Text="高级参数设置（开发调试，12 项常用参数）" />
+                    <TextBlock
+                        Margin="0,4,0,0"
+                        Foreground="{DynamicResource State.Ok}"
+                        Text="{Binding SaveStatusText}"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button MinWidth="76" Margin="0,0,8,0" Click="OnSaveClick" Content="保存" ToolTip="保存到插件参数文件 ParamsFastDefectCoat.xml" />
+                    <Button MinWidth="76" Margin="0,0,8,0" Command="{Binding ResetCommand}" Content="恢复默认" />
+                    <Button MinWidth="76" Click="OnCloseClick" Content="关闭" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Border
+            Padding="8"
+            Background="{StaticResource PanelBg}"
+            BorderBrush="{StaticResource LinePink}"
+            BorderThickness="1"
+            CornerRadius="6">
+            <Grid Background="{StaticResource PanelBg2}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <TextBlock
+                    Grid.Row="0"
+                    Margin="4,4,4,8"
+                    Foreground="{DynamicResource Text.Secondary}"
+                    TextWrapping="Wrap"
+                    Text="说明：以下为开发调试用的托管层算法参数，默认值即生产标定口径；修改后立即应用到正式检测与三维统计图，点击“保存”写入插件参数文件 ParamsFastDefectCoat.xml；关闭窗口时如有未保存修改会提示。修改“山丘标准阈值”会改变明显度分数的归一基准，请先用 DefectCoatEval 复核。" />
+                <TabControl Grid.Row="1">
+                    <TabItem Header="阈值与保护">
+                        <Border Padding="10" Background="{StaticResource PanelBg2}">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <GroupBox Header="噪声与检测阈值" Style="{StaticResource GroupBoxStyle}">
+                                        <UniformGrid Columns="2">
+                                            <TextBlock VerticalAlignment="Center" Text="噪声σ基准 σ_ref" ToolTip="{StaticResource TipNoiseReferenceSigma}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="3"
+                                                Increment="0.01"
+                                                Maximum="5"
+                                                Minimum="0.01"
+                                                ToolTip="{StaticResource TipNoiseReferenceSigma}"
+                                                Value="{Binding Values.NoiseReferenceSigma, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="山丘标准阈值" ToolTip="{StaticResource TipHillStandardThreshold}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="3"
+                                                Increment="0.01"
+                                                Maximum="1"
+                                                Minimum="0.05"
+                                                ToolTip="{StaticResource TipHillStandardThreshold}"
+                                                Value="{Binding Values.HillStandardThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="弱斑峰值阈值" ToolTip="{StaticResource TipWeakSpotPeakThreshold}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="2"
+                                                Increment="0.01"
+                                                Maximum="1"
+                                                Minimum="0.01"
+                                                ToolTip="{StaticResource TipWeakSpotPeakThreshold}"
+                                                Value="{Binding Values.WeakSpotPeakThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        </UniformGrid>
+                                    </GroupBox>
+
+                                    <GroupBox Header="ROI 保护" Style="{StaticResource GroupBoxStyle}">
+                                        <UniformGrid Columns="2">
+                                            <TextBlock VerticalAlignment="Center" Text="绝对幅值保护(灰度级)" ToolTip="{StaticResource TipAbsoluteAmplitudeThreshold}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="2"
+                                                Increment="0.5"
+                                                Maximum="255"
+                                                Minimum="0"
+                                                ToolTip="{StaticResource TipAbsoluteAmplitudeThreshold}"
+                                                Value="{Binding Values.AbsoluteAmplitudeThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        </UniformGrid>
+                                    </GroupBox>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </TabItem>
+
+                    <TabItem Header="剖面与边界">
+                        <Border Padding="10" Background="{StaticResource PanelBg2}">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <GroupBox Header="剖面通道与边界保护" Style="{StaticResource GroupBoxStyle}">
+                                        <UniformGrid Columns="2">
+                                            <TextBlock VerticalAlignment="Center" Text="竖向条带偏差门限(灰度级)" ToolTip="{StaticResource TipVerticalSliverDeviationThreshold}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="2"
+                                                Increment="0.5"
+                                                Maximum="255"
+                                                Minimum="0.1"
+                                                ToolTip="{StaticResource TipVerticalSliverDeviationThreshold}"
+                                                Value="{Binding Values.VerticalSliverDeviationThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="贴边暗带暗降门限(灰度级)" ToolTip="{StaticResource TipBackgroundBandGrayDrop}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="1"
+                                                Increment="1"
+                                                Maximum="255"
+                                                Minimum="0.1"
+                                                ToolTip="{StaticResource TipBackgroundBandGrayDrop}"
+                                                Value="{Binding Values.BackgroundBandGrayDrop, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="边界保护带宽度(工作像素)" ToolTip="{StaticResource TipBoundaryBackgroundMarginWork}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="1"
+                                                Increment="1"
+                                                Maximum="200"
+                                                Minimum="0"
+                                                ToolTip="{StaticResource TipBoundaryBackgroundMarginWork}"
+                                                Value="{Binding Values.BoundaryBackgroundMarginWork, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        </UniformGrid>
+                                    </GroupBox>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </TabItem>
+
+                    <TabItem Header="合并与结构">
+                        <Border Padding="10" Background="{StaticResource PanelBg2}">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <GroupBox Header="实例合并" Style="{StaticResource GroupBoxStyle}">
+                                        <UniformGrid Columns="2">
+                                            <TextBlock VerticalAlignment="Center" Text="合并掩码覆盖率下限" ToolTip="{StaticResource TipConsolidationMaskCoverageMin}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="2"
+                                                Increment="0.01"
+                                                Maximum="1"
+                                                Minimum="0"
+                                                ToolTip="{StaticResource TipConsolidationMaskCoverageMin}"
+                                                Value="{Binding Values.ConsolidationMaskCoverageMin, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="合并灰度相似差(灰度级)" ToolTip="{StaticResource TipGrayMergeMaxDiff}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="1"
+                                                Increment="0.5"
+                                                Maximum="255"
+                                                Minimum="0"
+                                                ToolTip="{StaticResource TipGrayMergeMaxDiff}"
+                                                Value="{Binding Values.GrayMergeMaxDiff, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        </UniformGrid>
+                                    </GroupBox>
+
+                                    <GroupBox Header="结构区域与自适应低阈值" Style="{StaticResource GroupBoxStyle}">
+                                        <UniformGrid Columns="2">
+                                            <TextBlock VerticalAlignment="Center" Text="线种子最小灰度落差" ToolTip="{StaticResource TipMinLineSeedContrastGray}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="2"
+                                                Increment="0.1"
+                                                Maximum="255"
+                                                Minimum="0"
+                                                ToolTip="{StaticResource TipMinLineSeedContrastGray}"
+                                                Value="{Binding Values.MinLineSeedContrastGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="斑种子最小灰度落差" ToolTip="{StaticResource TipMinBlobSeedContrastGray}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="2"
+                                                Increment="0.1"
+                                                Maximum="255"
+                                                Minimum="0"
+                                                ToolTip="{StaticResource TipMinBlobSeedContrastGray}"
+                                                Value="{Binding Values.MinBlobSeedContrastGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="背景σ倍数" ToolTip="{StaticResource TipBackgroundSigmaMultiplier}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="2"
+                                                Increment="0.1"
+                                                Maximum="10"
+                                                Minimum="0"
+                                                ToolTip="{StaticResource TipBackgroundSigmaMultiplier}"
+                                                Value="{Binding Values.BackgroundSigmaMultiplier, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        </UniformGrid>
+                                    </GroupBox>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </TabItem>
+
+                    <TabItem Header="标定">
+                        <Border Padding="10" Background="{StaticResource PanelBg2}">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <GroupBox Header="标定图设置" Style="{StaticResource GroupBoxStyle}">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="112" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,0,6" Text="OK图路径" />
+                                                <TextBox
+                                                    Grid.Row="0"
+                                                    Grid.Column="1"
+                                                    Height="28"
+                                                    Margin="0,0,0,6"
+                                                    VerticalAlignment="Center"
+                                                    ToolTip="选择存放 OK 正常图片的文件夹；路径仅本次窗口会话使用，不保存到参数文件"
+                                                    Text="{Binding OkImagePath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                <Button
+                                                    Grid.Row="0"
+                                                    Grid.Column="2"
+                                                    MinWidth="76"
+                                                    Margin="8,0,0,6"
+                                                    Command="{Binding SelectOkImagePathCommand}"
+                                                    Content="选择路径" />
+                                                <TextBlock Grid.Row="1" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,0,6" Text="NG图路径" />
+                                                <TextBox
+                                                    Grid.Row="1"
+                                                    Grid.Column="1"
+                                                    Height="28"
+                                                    Margin="0,0,0,6"
+                                                    VerticalAlignment="Center"
+                                                    ToolTip="选择存放 NG 缺陷图片的文件夹；路径仅本次窗口会话使用，不保存到参数文件"
+                                                    Text="{Binding NgImagePath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                <Button
+                                                    Grid.Row="1"
+                                                    Grid.Column="2"
+                                                    MinWidth="76"
+                                                    Margin="8,0,0,6"
+                                                    Command="{Binding SelectNgImagePathCommand}"
+                                                    Content="选择路径" />
+                                                <TextBlock Grid.Row="2" Grid.Column="0" VerticalAlignment="Center" Text="NG标注图路径" />
+                                                <TextBox
+                                                    Grid.Row="2"
+                                                    Grid.Column="1"
+                                                    Height="28"
+                                                    VerticalAlignment="Center"
+                                                    ToolTip="选择存放 NG 缺陷标注图（红色标注框）的文件夹；路径仅本次窗口会话使用，不保存到参数文件"
+                                                    Text="{Binding NgAnnotationImagePath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                <Button
+                                                    Grid.Row="2"
+                                                    Grid.Column="2"
+                                                    MinWidth="76"
+                                                    Margin="8,0,0,0"
+                                                    Command="{Binding SelectNgAnnotationPathCommand}"
+                                                    Content="选择路径" />
+                                            </Grid>
+                                            <TextBlock
+                                                Margin="0,8,0,0"
+                                                Foreground="{DynamicResource Text.Secondary}"
+                                                TextWrapping="Wrap"
+                                                Text="三个路径仅本次窗口会话使用，不保存到参数文件；关闭窗口后需重新选择。" />
+                                        </StackPanel>
+                                    </GroupBox>
+
+                                    <GroupBox Header="标定" Style="{StaticResource GroupBoxStyle}">
+                                        <StackPanel>
+                                            <Button
+                                                MinWidth="120"
+                                                HorizontalAlignment="Left"
+                                                Command="{Binding CalibrateCommand}"
+                                                Content="开始标定"
+                                                ToolTip="标定逻辑待实现" />
+                                            <TextBlock
+                                                Margin="0,10,0,0"
+                                                Foreground="{DynamicResource State.Ok}"
+                                                TextWrapping="Wrap"
+                                                Text="{Binding CalibrationStatusText}" />
+                                        </StackPanel>
+                                    </GroupBox>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </TabItem>
+                </TabControl>
+            </Grid>
+        </Border>
+    </DockPanel>
+</Window>
