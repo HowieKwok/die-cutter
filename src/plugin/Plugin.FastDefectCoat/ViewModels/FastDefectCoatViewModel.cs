@@ -51,8 +51,6 @@ namespace Plugin.FastDefectCoat.ViewModels
         private GraySurfaceController graySurface;
         /// <summary>三维灰度分布统计窗是否可见，与主图标题栏图标选中状态双向绑定。</summary>
         private bool isGraySurfaceVisible;
-        /// <summary>主图是否仅显示原图：开启时隐藏检测/候选等渲染叠加，保持当前缩放。</summary>
-        private bool isMainOriginalMode;
         /// <summary>ROI 拖动中延迟到左键松开后再刷新三维统计图的计时器。</summary>
         private System.Windows.Threading.DispatcherTimer roiReleaseTimer;
         /// <summary>ROI 拖动期间存在待执行的松开后刷新。</summary>
@@ -171,28 +169,6 @@ namespace Plugin.FastDefectCoat.ViewModels
                 }
             }
         }
-
-        /// <summary>
-        /// 主图是否仅显示原图，与主图标题栏切换图标双向绑定。
-        /// 开启时只隐藏 OnRedraw 叠加层，ViewROI 框照常显示和拖拽；切换不重置缩放和平移。
-        /// </summary>
-        public bool IsMainOriginalMode
-        {
-            get => isMainOriginalMode;
-            set
-            {
-                if (isMainOriginalMode == value) return;
-                isMainOriginalMode = value;
-                OnPropertyChanged();
-                OnPropertyChanged(nameof(MainImageModeToolTip));
-                halconView?.SetOriginalMode(value);
-            }
-        }
-
-        /// <summary>原图/渲染图切换图标的提示文本，随当前模式变化。</summary>
-        public string MainImageModeToolTip => isMainOriginalMode
-            ? "当前：原图（点击切换到渲染图，保持当前缩放）"
-            : "当前：渲染图（点击切换到原图，保持当前缩放）";
 
         /// <summary>启用屏蔽ROI开关的界面包装；Params 本身不通知属性变更，切换后需要主动刷新三维灰度图。</summary>
         public bool EnableMaskRoi
@@ -720,7 +696,6 @@ namespace Plugin.FastDefectCoat.ViewModels
             halconView = view;
             halconView.RoiChanged += OnRoiChanged;
             halconView.MouseMoved += e => MouseInfo = e.Text;
-            halconView.SetOriginalMode(isMainOriginalMode);
             halconView.RefreshFromParams(Params, true);
             AddDebug("HALCON显示控件已初始化：WindowsFormsHost + HWindowControl + ViewROI。");
         }
@@ -763,7 +738,6 @@ namespace Plugin.FastDefectCoat.ViewModels
                 graySurface = null;
             }
             isGraySurfaceVisible = false;
-            isMainOriginalMode = false;
             if (halconView != null)
             {
                 halconView.RoiChanged -= OnRoiChanged;

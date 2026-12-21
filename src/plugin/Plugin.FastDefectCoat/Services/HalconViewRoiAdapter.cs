@@ -35,6 +35,10 @@ namespace Plugin.FastDefectCoat.Services
         /// <summary>鼠标移动事件委托，保存字段用于 Dispose 时退订。</summary>
         private readonly HMouseEventHandler mouseMoveHandler;
 
+        /// <summary>鼠标按下/抬起事件委托，用于按住查看原图、松开恢复渲染叠加。</summary>
+        private readonly HMouseEventHandler mouseDownHandler;
+        private readonly HMouseEventHandler mouseUpHandler;
+
         /// <summary>当前主图引用。该对象来自 Params.ho_Image，本类不拥有释放权。</summary>
         private HObject image;
 
@@ -74,7 +78,7 @@ namespace Plugin.FastDefectCoat.Services
         /// <summary>后台执行期间暂停叠加层重绘，防止访问正在被释放或重建的结果 Region。</summary>
         private bool redrawSuspended;
 
-        /// <summary>原图模式：仅跳过检测/候选等叠加层绘制，ViewROI 框保持显示和可拖拽。</summary>
+        /// <summary>按住鼠标查看原图：仅跳过检测/候选等叠加层绘制，ViewROI 框保持显示和可拖拽。</summary>
         private bool originalOnly;
 
         /// <summary>
@@ -90,9 +94,13 @@ namespace Plugin.FastDefectCoat.Services
             roiController = session.RoiController;
 
             mouseMoveHandler = OnMouseMove;
+            mouseDownHandler = OnMouseDown;
+            mouseUpHandler = OnMouseUp;
             session.Redraw += OnRedraw;
             session.RoiChanged += OnRoiChanged;
             window.HMouseMove += mouseMoveHandler;
+            window.HMouseDown += mouseDownHandler;
+            window.HMouseUp += mouseUpHandler;
         }
 
         /// <summary>ROI 被创建、拖动或更新时触发，ViewModel 负责把 Rectangle1 四坐标写回参数。</summary>
@@ -109,6 +117,8 @@ namespace Plugin.FastDefectCoat.Services
         {
             if (disposed || interactionSuspended == suspended) return;
             interactionSuspended = suspended;
+            // 进入挂起时清掉按住查看原图状态，避免批量期间卡在原图模式
+            if (suspended) SetOriginalMode(false);
             session.SetRoiOperate(!suspended);
         }
 
@@ -336,6 +346,8 @@ namespace Plugin.FastDefectCoat.Services
             try
             {
                 window.HMouseMove -= mouseMoveHandler;
+                window.HMouseDown -= mouseDownHandler;
+                window.HMouseUp -= mouseUpHandler;
                 session.Redraw -= OnRedraw;
                 session.RoiChanged -= OnRoiChanged;
                 session.Dispose();
@@ -458,6 +470,20 @@ namespace Plugin.FastDefectCoat.Services
             catch
             {
             }
+        }
+
+        /// <summary>鼠标按下时临时切换为原图，便于对比原始画面。</summary>
+        private void OnMouseDown(object sender, HMouseEventArgs e)
+        {
+            if (disposed || interactionSuspended) return;
+            SetOriginalMode(true);
+        }
+
+        /// <summary>鼠标抬起时恢复渲染叠加；无检测结果时叠加层为空，画面仍是原图。</summary>
+        private void OnMouseUp(object sender, HMouseEventArgs e)
+        {
+            if (disposed) return;
+            SetOriginalMode(false);
         }
 
         /// <summary>鼠标移动时输出坐标、灰度和当前 ROI 灰度均值。</summary>
