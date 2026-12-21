@@ -154,6 +154,11 @@
                         </Popup>
                         <TextBlock Text="间隔(ms)" VerticalAlignment="Center" Margin="10,0,6,0"/>
                         <ctrl:NumericBox Width="96" VerticalAlignment="Center" Margin="0" Value="{Binding BatchIntervalMs, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="10" Maximum="5000" Increment="10" DecimalPlaces="0"/>
+                        <TextBlock Text="索引" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                        <ctrl:NumericBox Width="72" VerticalAlignment="Center" Margin="0" IsEnabled="{Binding IsUiEditable}"
+                                         Value="{Binding FolderIndexInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Minimum="1" Maximum="{Binding FolderImageCount, Mode=OneWay}" Increment="1" DecimalPlaces="0"
+                                         ToolTip="输入 1 基索引后按回车或点上下箭头生效，立即读取对应图像；“下一张”和“批量执行”从该索引开始"/>
                     </StackPanel>
                 </StackPanel>
             </Grid>
@@ -523,7 +528,7 @@
                         <Border Background="{StaticResource PanelBg2}" Padding="10">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
-                                    <TextBlock Text="人工审核分拣：只把当前原图复制归档，不修改检测结果；保存根目录下按“误判/”“漏判/”分类，文件名保持不变。"
+                                    <TextBlock Text="人工审核分拣：只把当前原图复制归档，不修改检测结果；保存根目录下按“误判/”“漏判/”“错判/”分类，文件名保持不变。"
                                                TextWrapping="Wrap" Margin="0,0,0,8" Foreground="{StaticResource LineCyan}"/>
                                     <GroupBox Header="保存路径设置" Style="{StaticResource GroupBoxStyle}">
                                         <Grid>
@@ -543,14 +548,18 @@
                                             <StackPanel Orientation="Horizontal">
                                                 <Button Content="误判" Command="{Binding MarkMisjudgeCommand}" MinWidth="120" Height="36" Margin="0,0,12,0"
                                                         ToolTipService.ShowOnDisabled="True"
-                                                        ToolTip="检测有缺陷但人工认定 OK，或缺陷位置标错：复制当前原图到 保存根目录\误判\"/>
+                                                        ToolTip="OK 图误检出有缺陷：复制当前原图到 保存根目录\误判\"/>
                                                 <Button Content="漏判" Command="{Binding MarkMissedCommand}" MinWidth="120" Height="36"
                                                         ToolTipService.ShowOnDisabled="True"
                                                         ToolTip="实际有缺陷但判为 OK，或仍有其他缺陷未检出：复制当前原图到 保存根目录\漏判\"/>
+                                                <Button Content="错判" Command="{Binding MarkWrongJudgeCommand}" MinWidth="120" Height="36" Margin="12,0,0,0"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="缺陷图检出缺陷，但标记的缺陷位置不对，或位置对但分数虚高/虚低：复制当前原图到 保存根目录\错判\"/>
                                             </StackPanel>
                                             <TextBlock Margin="0,10,0,0" TextWrapping="Wrap" Opacity="0.82">
-                                                <Run Text="误判：检测有缺陷但人工认定 OK，或把无缺陷位置标成有缺陷。"/><LineBreak/>
+                                                <Run Text="误判：OK 图误检出有缺陷。"/><LineBreak/>
                                                 <Run Text="漏判：实际有缺陷但判为 OK，或仍有其他缺陷未检出。"/><LineBreak/>
+                                                <Run Text="错判：缺陷图检出缺陷，但标记的缺陷位置不对，或位置对但分数虚高/虚低。"/><LineBreak/>
                                                 <Run Text="归档仅复制当前原图，不修改检测结果和参数。"/>
                                             </TextBlock>
                                             <TextBlock Margin="0,8,0,0" Text="{Binding SortingHintText}" TextWrapping="Wrap" Foreground="{StaticResource LineCyan}"/>

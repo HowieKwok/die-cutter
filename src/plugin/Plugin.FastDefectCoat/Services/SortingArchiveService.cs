@@ -13,16 +13,17 @@ namespace Plugin.FastDefectCoat.Services
 
     /// <summary>
     /// 人工审核分拣归档：只把当前原图按原文件名复制到保存根目录下的类别子目录，
-    /// 不移动源文件，也不修改检测结果。供 DefectCoatEval 后续收集误判/漏判样本。
+    /// 不移动源文件，也不修改检测结果。供 DefectCoatEval 后续收集误判/漏判/错判样本。
     /// </summary>
     public static class SortingArchiveService
     {
         public const string MisjudgeFolderName = "误判";
         public const string MissedFolderName = "漏判";
+        public const string WrongJudgeFolderName = "错判";
 
         /// <summary>
         /// 把 sourceImagePath 复制到 rootPath/category/文件名。
-        /// category 仅允许“误判”/“漏判”；目录不存在时自动创建；同名目标覆盖。
+        /// category 仅允许“误判”/“漏判”/“错判”；目录不存在时自动创建；同名目标覆盖。
         /// </summary>
         public static SortingArchiveResult Archive(string sourceImagePath, string rootPath, string category)
         {
@@ -41,8 +42,7 @@ namespace Plugin.FastDefectCoat.Services
                 if (string.IsNullOrWhiteSpace(category))
                     return Fail("归档失败：未指定分拣类别。");
                 category = category.Trim();
-                if (!string.Equals(category, MisjudgeFolderName, StringComparison.Ordinal)
-                    && !string.Equals(category, MissedFolderName, StringComparison.Ordinal))
+                if (!IsSupportedCategory(category))
                     return Fail("归档失败：不支持的分拣类别：" + category);
                 if (root.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                     return Fail("归档失败：保存根目录包含非法字符：" + root);
@@ -78,6 +78,14 @@ namespace Plugin.FastDefectCoat.Services
             {
                 return Fail("归档失败：" + ex.Message);
             }
+        }
+
+        /// <summary>仅允许“误判”“漏判”“错判”三类归档目录。</summary>
+        private static bool IsSupportedCategory(string category)
+        {
+            return string.Equals(category, MisjudgeFolderName, StringComparison.Ordinal)
+                || string.Equals(category, MissedFolderName, StringComparison.Ordinal)
+                || string.Equals(category, WrongJudgeFolderName, StringComparison.Ordinal);
         }
 
         private static string NormalizeRootPath(string rootPath)

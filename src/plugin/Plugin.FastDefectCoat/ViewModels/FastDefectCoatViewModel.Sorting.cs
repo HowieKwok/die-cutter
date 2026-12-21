@@ -8,7 +8,7 @@ using System.Windows.Threading;
 namespace Plugin.FastDefectCoat.ViewModels
 {
     /// <summary>
-    /// 人工审核分拣 Tab：设置原图归档根目录，并把当前原图复制到“误判/”或“漏判/”子目录。
+    /// 人工审核分拣 Tab：设置原图归档根目录，并把当前原图复制到“误判/”“漏判/”或“错判/”子目录。
     /// 只做文件归档，不修改检测结果与参数。
     /// </summary>
     public sealed partial class FastDefectCoatViewModel
@@ -26,6 +26,8 @@ namespace Plugin.FastDefectCoat.ViewModels
         public ICommand MarkMisjudgeCommand { get; private set; }
         /// <summary>标记漏判并归档当前原图命令。</summary>
         public ICommand MarkMissedCommand { get; private set; }
+        /// <summary>标记错判（缺陷位置不对或分数虚高/虚低）并归档当前原图命令。</summary>
+        public ICommand MarkWrongJudgeCommand { get; private set; }
 
         /// <summary>分拣归档保存根目录，修改后立即持久化到插件配置目录。</summary>
         public string SortingRootPath
@@ -90,14 +92,14 @@ namespace Plugin.FastDefectCoat.ViewModels
             get
             {
                 if (!IsUiEditable) return "检测或批量执行进行中，完成后再进行人工分拣。";
-                if (string.IsNullOrWhiteSpace(sortingRootPath)) return "请先设置保存根目录，再点击“误判”或“漏判”归档当前原图。";
+                if (string.IsNullOrWhiteSpace(sortingRootPath)) return "请先设置保存根目录，再点击“误判”“漏判”或“错判”归档当前原图。";
                 if (!SortingArchiveService.IsValidRootPath(sortingRootPath))
                     return "保存根目录必须为完整绝对路径（如 D:\\样本），且不能包含非法字符。";
                 string source = ResolveCurrentArchiveSourcePath();
                 if (string.IsNullOrWhiteSpace(source)) return "当前没有可归档的原图文件，请先加载图像或文件夹。";
                 if (!sortingLastSaveOk)
                     return "保存路径写入失败，当前仍可归档，但重启后可能丢失该路径配置。";
-                return "就绪：点击“误判”或“漏判”会把当前原图复制到对应子目录，不修改检测结果。";
+                return "就绪：点击“误判”“漏判”或“错判”会把当前原图复制到对应子目录，不修改检测结果。";
             }
         }
 
@@ -115,6 +117,9 @@ namespace Plugin.FastDefectCoat.ViewModels
                 CanArchiveCurrentImage);
             MarkMissedCommand = new RelayCommand(
                 () => ArchiveCurrentImage(SortingArchiveService.MissedFolderName),
+                CanArchiveCurrentImage);
+            MarkWrongJudgeCommand = new RelayCommand(
+                () => ArchiveCurrentImage(SortingArchiveService.WrongJudgeFolderName),
                 CanArchiveCurrentImage);
             RefreshSortingCommandStates();
         }
@@ -169,6 +174,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             SelectSortingRootPathCommand = null;
             MarkMisjudgeCommand = null;
             MarkMissedCommand = null;
+            MarkWrongJudgeCommand = null;
         }
 
         /// <summary>刷新分拣相关命令可用状态与提示文本。</summary>
@@ -177,6 +183,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             (SelectSortingRootPathCommand as RelayCommand)?.RaiseCanExecuteChanged();
             (MarkMisjudgeCommand as RelayCommand)?.RaiseCanExecuteChanged();
             (MarkMissedCommand as RelayCommand)?.RaiseCanExecuteChanged();
+            (MarkWrongJudgeCommand as RelayCommand)?.RaiseCanExecuteChanged();
             OnPropertyChanged(nameof(SortingSourceText));
             OnPropertyChanged(nameof(SortingHintText));
         }

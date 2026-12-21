@@ -1602,7 +1602,7 @@ namespace DefectCoatEval
             return failures == 0 ? 0 : 1;
         }
 
-        /// <summary>人工分拣归档自检：误判/漏判目录、文件名保留、内容一致、覆盖、源文件保留、边界提示。</summary>
+        /// <summary>人工分拣归档自检：误判/漏判/错判目录、文件名保留、内容一致、覆盖、源文件保留、边界提示。</summary>
         private static int RunSortingSelfCheck()
         {
             string root = Path.Combine(Path.GetTempPath(), "FastDefectCoatSortingCheck_" + Guid.NewGuid().ToString("N"));
@@ -1629,6 +1629,15 @@ namespace DefectCoatEval
                     SortingArchiveResult r = SortingArchiveService.Archive(source, root, SortingArchiveService.MissedFolderName);
                     string expected = Path.GetFullPath(Path.Combine(root, "漏判", "sample.jpg"));
                     return r.Success && File.Exists(expected)
+                        && BytesEqual(File.ReadAllBytes(expected), payload) && File.Exists(source);
+                }, ref failures);
+
+                CheckSortingCase("wrong-judge-copy", () =>
+                {
+                    SortingArchiveResult r = SortingArchiveService.Archive(source, root, SortingArchiveService.WrongJudgeFolderName);
+                    string expected = Path.GetFullPath(Path.Combine(root, "错判", "sample.jpg"));
+                    return r.Success && File.Exists(expected)
+                        && string.Equals(Path.GetFullPath(r.DestinationPath), expected, StringComparison.OrdinalIgnoreCase)
                         && BytesEqual(File.ReadAllBytes(expected), payload) && File.Exists(source);
                 }, ref failures);
 
