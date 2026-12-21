@@ -192,6 +192,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 rep.Region.Row2 = maxRow;
                 rep.Region.Col1 = minCol;
                 rep.Region.Col2 = maxCol;
+                rep.Region.WorkMaskRuns = BuildUnionRuns(kv.Value);
                 reps.Add(new KeyValuePair<int, DefectProposal>(rep.Order, rep));
             }
             reps.Sort((x, y) => x.Key.CompareTo(y.Key));
@@ -202,6 +203,49 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 output.Add(region);
             }
             return output;
+        }
+
+        /// <summary>合并组内所有提案掩码为工作尺度并集行游程（按行合并重叠/相邻区间，避免重复计数）。</summary>
+        private static MaskRun[] BuildUnionRuns(List<DefectProposal> group)
+        {
+            if (group == null || group.Count == 0) return new MaskRun[0];
+            if (group.Count == 1)
+            {
+                MaskRun[] single = group[0].Runs;
+                return single == null ? new MaskRun[0] : single;
+            }
+            List<MaskRun> all = new List<MaskRun>();
+            for (int i = 0; i < group.Count; i++)
+            {
+                MaskRun[] runs = group[i].Runs;
+                if (runs == null) continue;
+                for (int k = 0; k < runs.Length; k++)
+                    if (runs[k].Col2 >= runs[k].Col1) all.Add(runs[k]);
+            }
+            if (all.Count == 0) return new MaskRun[0];
+            all.Sort((a, b) =>
+            {
+                if (a.Row != b.Row) return a.Row.CompareTo(b.Row);
+                if (a.Col1 != b.Col1) return a.Col1.CompareTo(b.Col1);
+                return a.Col2.CompareTo(b.Col2);
+            });
+            List<MaskRun> merged = new List<MaskRun>(all.Count);
+            MaskRun cur = all[0];
+            for (int i = 1; i < all.Count; i++)
+            {
+                MaskRun next = all[i];
+                if (next.Row == cur.Row && next.Col1 <= cur.Col2 + 1)
+                {
+                    if (next.Col2 > cur.Col2) cur.Col2 = next.Col2;
+                }
+                else
+                {
+                    merged.Add(cur);
+                    cur = next;
+                }
+            }
+            merged.Add(cur);
+            return merged.ToArray();
         }
 
         private static bool BetterRepresentative(DefectProposal a, DefectProposal b)

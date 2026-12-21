@@ -237,12 +237,25 @@ namespace Plugin.FastDefectCoat.Models
         }
 
         /// <summary>
-        /// 检测分数：范围 0.01~1，默认 0.15（等价原默认基线）。
-        /// ≤0.5 山丘标准固定 0.5 并按设定放宽弱斑补充（0.5=仅留 0.5~1 明显缺陷）；
-        /// >0.5 关闭弱斑并上调山丘标准阈值，1=只保留分数>=0.99 的极明显缺陷。
+        /// 判定分数（检测分数）：范围 0.01~1，默认 0.10。
+        /// 显著性曲线 score=V³/(V³+2³)：0=灰度极度均匀，V=1（检测门限）≈0.111，V=2=0.5（明显缺陷参考），1=极度尖锐。
+        /// 内部山丘/弱斑检测阈值固定，本值只做最终 score≥S 切点；旧曲线 XML 的 0.50/0.15 默认值加载时迁移为 0.10。
         /// </summary>
         [Description("检测分数")]
         public double ObviousnessThreshold { get; set; } = GrayHillDetectionParams.DefaultObviousnessThreshold;
+
+        /// <summary>评分曲线版本（缺省 0=旧曲线 XML；保存时更新为当前版本，用于旧 XML 检测分数默认值迁移）。</summary>
+        [Description("评分曲线版本（自动维护）")]
+        public int ScoreCurveVersion { get; set; }
+
+        /// <summary>旧评分曲线 XML 的检测分数迁移（旧默认 0.50/0.15→0.10；幂等）。</summary>
+        public void MigrateLegacyScoreCurve()
+        {
+            if (ScoreCurveVersion >= GrayHillDetectionParams.CurrentScoreCurveVersion) return;
+            ObviousnessThreshold = GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(
+                ObviousnessThreshold, ScoreCurveVersion);
+            ScoreCurveVersion = GrayHillDetectionParams.CurrentScoreCurveVersion;
+        }
 
         /// <summary>
         /// 灰度均值：旧 XML 兼容保留字段，界面隐藏且不再影响生产阈值缩放；

@@ -1011,8 +1011,8 @@ namespace DefectCoatEval
                 {
                     double s = sList[ci];
                     ScoreConfigStats st = stats[ci];
-                    double hillThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(s);
-                    double weakThreshold = GrayHillDetectionParams.MapObviousnessToWeakThreshold(s);
+                    double hillThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold;
+                    double weakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
                     GrayHillDefectResult hill;
                     if (!hillCache.TryGetValue(hillThreshold, out hill))
                     {
@@ -1465,8 +1465,8 @@ namespace DefectCoatEval
                 {
                     double s = sList[ci];
                     HillRawConfigStats st = stats[ci];
-                    double hillThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(s);
-                    double weakThreshold = GrayHillDetectionParams.MapObviousnessToWeakThreshold(s);
+                    double hillThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold;
+                    double weakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
                     GrayHillDefectResult hill;
                     if (!hillCache.TryGetValue(hillThreshold, out hill))
                     {
@@ -1648,7 +1648,7 @@ namespace DefectCoatEval
                     GrayDefectRefineOptions ro = new GrayDefectRefineOptions
                     {
                         WeakSpotPeakThreshold = t,
-                        HillStandardThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(t),
+                        HillStandardThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold,
                         RoiBrightnessGray = opt.Brightness
                     };
                     List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, hill, source, ro);

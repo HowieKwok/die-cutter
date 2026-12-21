@@ -14,7 +14,7 @@ namespace Plugin.FastDefectCoat.Services
     /// <summary>
     /// 主 HALCON 图像窗口和 ViewROI 的适配器。
     /// 本类负责图像显示、Rectangle1 ROI 读写、运行结果叠加和鼠标灰度信息；
-    /// 传入的图像、ROI Region、结果 Region 都只做显示引用，不在本类中 Dispose。
+    /// 传入的图像、ROI Region、结果 Region、候选 Region 都只做显示引用，不在本类中 Dispose。
     /// </summary>
     public sealed class HalconViewRoiAdapter : IDisposable
     {
@@ -55,15 +55,21 @@ namespace Plugin.FastDefectCoat.Services
         {
             public string Text;
             public string ColorName;
+            /// <summary>文字标签左上角坐标（取候选最小外接旋转矩形的轴对齐外框左上角）。</summary>
             public double Row1;
             public double Col1;
-            public double Row2;
-            public double Col2;
             public double CenterRow;
             public double CenterCol;
+            /// <summary>候选轮廓的最小面积外接旋转矩形（HALCON smallest_rectangle2 参数，GenRectangle2 直接绘制）。</summary>
+            public bool HasRotatedRect;
+            public double RectRow;
+            public double RectCol;
+            public double RectPhi;
+            public double RectLength1;
+            public double RectLength2;
         }
 
-        /// <summary>候选分数标注快照：在结果刷新时生成，绘制时只读，避免线程间访问结果集合。</summary>
+        /// <summary>候选分数标注快照：结果刷新时生成，绘制时只读，避免线程间访问结果集合。</summary>
         private List<CandidateScoreLabel> scoreLabels;
 
         /// <summary>当前检测 ROI 扣除屏蔽区后的灰度均值，仅用于鼠标状态栏显示。</summary>
@@ -243,23 +249,55 @@ namespace Plugin.FastDefectCoat.Services
                 if (item == null || double.IsNaN(item.Score) || double.IsInfinity(item.Score)) continue;
                 double width = item.WidthPx > 0 ? item.WidthPx : 0;
                 double height = item.HeightPx > 0 ? item.HeightPx : 0;
-                double row1 = Math.Max(0, item.Row - height / 2.0);
-                double col1 = Math.Max(0, item.Column - width / 2.0);
-                double row2 = Math.Max(row1 + 1, item.Row + height / 2.0);
-                double col2 = Math.Max(col1 + 1, item.Column + width / 2.0);
                 bool light = !string.IsNullOrEmpty(item.Polarity)
                     && item.Polarity.IndexOf("亮", StringComparison.Ordinal) >= 0;
+                bool hasRotatedRect = false;
+                double rectRow = item.Row, rectCol = item.Column, rectPhi = 0, rectL1 = 0, rectL2 = 0;
+                double labelRow = Math.Max(0, item.Row - height / 2.0);
+                double labelCol = Math.Max(0, item.Column - width / 2.0);
+                if (HasObject(item.Region))
+                {
+                    try
+                    {
+                        HOperatorSet.SmallestRectangle2(item.Region,
+                            out HTuple rowTuple, out HTuple colTuple, out HTuple phiTuple,
+                            out HTuple l1Tuple, out HTuple l2Tuple);
+                        if (rowTuple.TupleLength() > 0 && colTuple.TupleLength() > 0
+                            && phiTuple.TupleLength() > 0 && l1Tuple.TupleLength() > 0 && l2Tuple.TupleLength() > 0)
+                        {
+                            rectRow = rowTuple.D;
+                            rectCol = colTuple.D;
+                            rectPhi = phiTuple.D;
+                            rectL1 = Math.Max(0.5, l1Tuple.D);
+                            rectL2 = Math.Max(0.5, l2Tuple.D);
+                            hasRotatedRect = true;
+                            // 最小外接旋转矩形的轴对齐外框左上角，作为标签锚点
+                            double cs = Math.Abs(Math.Cos(rectPhi));
+                            double sn = Math.Abs(Math.Sin(rectPhi));
+                            labelRow = Math.Max(0, rectRow - (rectL1 * sn + rectL2 * cs));
+                            labelCol = Math.Max(0, rectCol - (rectL1 * cs + rectL2 * sn));
+                        }
+                    }
+                    catch
+                    {
+                        hasRotatedRect = false;
+                    }
+                }
                 labels.Add(new CandidateScoreLabel
                 {
                     Text = string.Format(CultureInfo.InvariantCulture, "{0} {1}",
                         light ? "亮" : "暗", GrayHillDetectionParams.FormatCandidateScore(item.Score)),
                     ColorName = light ? "red" : "cyan",
-                    Row1 = row1,
-                    Col1 = col1,
-                    Row2 = row2,
-                    Col2 = col2,
+                    Row1 = labelRow,
+                    Col1 = labelCol,
                     CenterRow = item.Row,
-                    CenterCol = item.Column
+                    CenterCol = item.Column,
+                    HasRotatedRect = hasRotatedRect,
+                    RectRow = rectRow,
+                    RectCol = rectCol,
+                    RectPhi = rectPhi,
+                    RectLength1 = rectL1,
+                    RectLength2 = rectL2
                 });
             }
             return labels;
@@ -445,9 +483,14 @@ namespace Plugin.FastDefectCoat.Services
                         try
                         {
                             window.HalconWindow.SetColor(label.ColorName);
-                            HOperatorSet.GenRectangle1(out HObject rect, label.Row1, label.Col1, label.Row2, label.Col2);
-                            try { window.HalconWindow.DispObj(rect); }
-                            finally { rect?.Dispose(); }
+                            // 绘制候选真实轮廓的最小面积外接旋转矩形（仿射矩形），不画轮廓或轴对齐 bbox
+                            if (label.HasRotatedRect)
+                            {
+                                HOperatorSet.GenRectangle2(out HObject rect, label.RectRow, label.RectCol,
+                                    label.RectPhi, label.RectLength1, label.RectLength2);
+                                try { window.HalconWindow.DispObj(rect); }
+                                finally { rect?.Dispose(); }
+                            }
                             HOperatorSet.GenCircle(out HObject circle, label.CenterRow, label.CenterCol, 8.0);
                             try { window.HalconWindow.DispObj(circle); }
                             finally { circle?.Dispose(); }

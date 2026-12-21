@@ -48,6 +48,13 @@ namespace DefectCoatEval
             public int PreviewWidth = 2048;
             public bool DumpHeight = false;
             public bool EdgeCheck = false;
+            public bool Phase0Probe = false;
+            public bool Phase0EdgeStats = false;
+            public bool Phase1BoundaryProbe = false;
+            public bool ScoreCheck = false;
+            public bool ScoreCalibrate = false;
+            public string CalibSortDir = "";
+            public bool AreaCheck = false;
             public bool Compare = false;
             public bool CompareImages = false;
             public bool AdaptiveCheck = false;
@@ -214,6 +221,18 @@ namespace DefectCoatEval
                 RunCompare(opt);
                 return 0;
             }
+            if (opt.ScoreCheck)
+            {
+                return RunScoreCheck(opt);
+            }
+            if (opt.ScoreCalibrate)
+            {
+                return RunScoreCalibration(opt);
+            }
+            if (opt.AreaCheck)
+            {
+                return RunAreaCheck(opt);
+            }
             if (opt.StructureCheck)
             {
                 return RunStructureOrientationSelfCheck();
@@ -240,6 +259,18 @@ namespace DefectCoatEval
             if (opt.EdgeCheck)
             {
                 return RunEdgeSelfCheck();
+            }
+            if (opt.Phase0Probe)
+            {
+                return RunPhase0Probe(opt);
+            }
+            if (opt.Phase0EdgeStats)
+            {
+                return RunPhase0EdgeStats(opt);
+            }
+            if (opt.Phase1BoundaryProbe)
+            {
+                return RunPhase1BoundaryProbe(opt);
             }
             if (opt.MergeCheck)
             {
@@ -568,6 +599,15 @@ namespace DefectCoatEval
                     case "--edge-check":
                         opt.EdgeCheck = true;
                         break;
+                    case "--phase0-probe":
+                        opt.Phase0Probe = true;
+                        break;
+                    case "--phase0-edge-stats":
+                        opt.Phase0EdgeStats = true;
+                        break;
+                    case "--phase1-boundary-probe":
+                        opt.Phase1BoundaryProbe = true;
+                        break;
                     case "--compare":
                         opt.Compare = true;
                         break;
@@ -609,6 +649,18 @@ namespace DefectCoatEval
                         break;
                     case "--hill-score-check":
                         opt.HillScoreCheck = true;
+                        break;
+                    case "--score-check":
+                        opt.ScoreCheck = true;
+                        break;
+                    case "--score-calibrate":
+                        opt.ScoreCalibrate = true;
+                        break;
+                    case "--area-check":
+                        opt.AreaCheck = true;
+                        break;
+                    case "--calib-sort-dir":
+                        if (i + 1 < args.Length) opt.CalibSortDir = args[++i];
                         break;
                     case "--structure-check":
                         opt.StructureCheck = true;

@@ -70,6 +70,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public bool IsLight { get; set; }
         /// <summary>候选缺陷明显度分数（0~1，越大越明显，与面积/长宽无关）。</summary>
         public double Score { get; set; }
+        /// <summary>内部中间量：门限相对幅值倍数 V（V=1 为最小可报缺陷门限，与 Score 单调对应；仅离线标定/诊断使用，不对外输出）。</summary>
+        public double Significance { get; set; }
+        /// <summary>合并后候选的工作尺度并集掩码行游程（工作像素坐标，仅运行期使用；面积/轮廓离线评估与后续 UI 工具使用）。</summary>
+        internal MaskRun[] WorkMaskRuns { get; set; }
     }
 
     /// <summary>
@@ -93,7 +97,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         private const int BlobInteriorLeft = 15;
         private const int BlobInteriorRight = 15;
         private const int BlobInteriorTop = 3;
-        private const int BlobInteriorBottom = 3;
+        private const int BlobInteriorBottom = 8;
         private const double BlobMinAreaRatio = 0.6;
         private const double BlobMaxAspect = 2.5;
         private const int BlobMaxCompactDim = 80;
@@ -487,7 +491,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 {
                     GrayRefinedDefectRegion hr = hillRegions[i];
                     if (hr != null && hr.Source == GrayRefinedRegionSource.Hill)
-                        hr.Score = ComputeHillScore(data, hill, hillIndex, heights, hr, hillStandardThreshold, scratch);
+                    {
+                        double raw = ComputeHillMaxRaw(data, hill, hillIndex, heights, hr, hillStandardThreshold, scratch);
+                        ApplyHillScore(hr, raw, hillStandardThreshold);
+                    }
                 }
             }
             foreach (GrayRefinedDefectRegion hr in hillRegions)
@@ -516,14 +523,38 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 AddCoreProfileProposals(data, workW, workH, srcW, srcH, originRow, originCol, proposals);
             if (!GrayHillDetectionParams.IsWeakSpotDisabled(weakPeakThreshold))
             {
-                double weakResponseThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeakThreshold, b);
+                // 弱斑响应阈值：噪声缩放不低于标定回差下沿（0.9），防止低噪声材质纹理越过门限形成噪声级弱斑
+                double weakThresholdScale = b < GrayHillDetectionParams.MinWeakSpotThresholdScale
+                    ? GrayHillDetectionParams.MinWeakSpotThresholdScale : b;
+                double weakResponseThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeakThreshold, weakThresholdScale);
                 AddBlobRegions(work, workValid, workW, workH, colProfile, srcW, srcH,
                     originRow, originCol, b, weakResponseThreshold, weakLowRatio, options, scratch, proposals);
             }
             FilterProposalsByAbsoluteAmplitude(proposals, work, workValid, workW, workH, srcW, srcH,
                 originRow, originCol, options, hasStats, p5, p75, p95, roiUsable);
-            return DefectInstanceConsolidator.Consolidate(proposals, options,
+            // 边界强结构保护带内的二维结构提案（Hill/WeakBlob）在合并前剔除，避免与剖面边界候选（如黑带 EdgeDarkBand）合并后被判为伪响应
+            for (int i = proposals.Count - 1; i >= 0; i--)
+            {
+                DefectProposal proposal = proposals[i];
+                if (proposal == null || proposal.Region == null)
+                {
+                    proposals.RemoveAt(i);
+                    continue;
+                }
+                if (GrayProfileOwnershipArbiter.IsInBoundaryBackgroundProtection(data, proposal.Region,
+                        workW, workH, srcW, srcH, originRow, originCol))
+                    proposals.RemoveAt(i);
+            }
+            List<GrayRefinedDefectRegion> consolidated = DefectInstanceConsolidator.Consolidate(proposals, options,
                 work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol);
+            // ROI 切入暗背景时，污染侧保护带内的二维结构候选（Hill/WeakBlob）属边界过渡伪响应，统一在合并后剔除
+            for (int i = consolidated.Count - 1; i >= 0; i--)
+            {
+                if (GrayProfileOwnershipArbiter.IsInBoundaryBackgroundProtection(data, consolidated[i],
+                        workW, workH, srcW, srcH, originRow, originCol))
+                    consolidated.RemoveAt(i);
+            }
+            return consolidated;
         }
 
         /// <summary>
@@ -556,7 +587,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         PeakHeight = run.PeakHeight,
                         SignedPeak = run.SignedPeak,
                         IsLight = run.IsLight,
-                        Score = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(run.StrengthRatio)
+                        Score = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(run.StrengthRatio),
+                        Significance = GrayConspicuityScorer.ComputeV(run.StrengthRatio, 1.0)
                     };
                     region.PeakCol = region.Col1 + (region.Col2 - region.Col1) / 2;
                     MaskRun[] runs = DefectInstanceConsolidator.BuildRectRuns(0, workH - 1, run.StartCol, run.EndCol);
@@ -615,7 +647,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         PeakHeight = 1.0,
                         SignedPeak = -1.0,
                         IsLight = false,
-                        Score = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(run.StrengthRatio)
+                        Score = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(run.StrengthRatio),
+                        Significance = GrayConspicuityScorer.ComputeV(run.StrengthRatio, 1.0)
                     };
                     MaskRun[] runs = DefectInstanceConsolidator.BuildRectRuns(wy0, wy1, wx0, wx1);
                     proposals.Add(CreateProposal(region, 0, runs, proposals.Count));
@@ -1043,28 +1076,28 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// 山丘候选分数：在候选区 DetectHeights 上按极性提取局部极大，用并查集计算 prominence，
         /// 主丘峰位置取未饱和原始响应 z（DetectRawSnr），取最强主丘原始响应经渐近曲线映射为分数。
         /// </summary>
-        private static double ComputeHillScore(GraySurfaceData data, GrayHillDefectResult hill,
+        /// <summary>山丘候选取最强主丘未饱和原始响应 raw（无合格主丘时回退 PeakHeight×ZRef）。</summary>
+        private static double ComputeHillMaxRaw(GraySurfaceData data, GrayHillDefectResult hill,
             HillLabelIndex index, float[,] heights, GrayRefinedDefectRegion region, double hillThreshold,
             Scratch scratch)
         {
             double fallbackRaw = HeightToRawResponse(region == null ? 0 : region.PeakHeight);
-            double fallback = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(fallbackRaw);
             if (data == null || hill == null || hill.Labels == null || heights == null
                 || region == null || region.HillLabel <= 0)
-                return fallback;
+                return fallbackRaw;
             if (index == null || scratch == null || region.HillLabel > index.MaxLabel)
-                return fallback;
+                return fallbackRaw;
             float[,] rawSnr = data.DetectRawSnr;
             int gw = index.ScanWidth;
             int gh = index.ScanHeight;
             if (gw <= 0 || gh <= 0 || heights.GetLength(0) < gh || heights.GetLength(1) < gw)
-                return fallback;
+                return fallbackRaw;
             int label = region.HillLabel;
             int sign = region.IsLight ? 1 : -1;
             int cellStart = index.CellStart[label];
             int cellEnd = index.CellStart[label + 1];
             int maxCells = cellEnd - cellStart;
-            if (maxCells <= 0) return fallback;
+            if (maxCells <= 0) return fallbackRaw;
 
             EnsureLength(ref scratch.HillLocalFlat, maxCells);
             EnsureLength(ref scratch.HillVal, maxCells);
@@ -1102,7 +1135,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 rawVal[m] = raw;
                 m++;
             }
-            if (m <= 0) return fallback;
+            if (m <= 0) return fallbackRaw;
 
             int generation = scratch.HillStampGeneration + 1;
             if (generation <= 0)
@@ -1193,7 +1226,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 hasMain = true;
             }
             if (!hasMain) maxRaw = fallbackRaw;
-            return GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(maxRaw);
+            return maxRaw;
+        }
+
+        /// <summary>山丘评分：门限 raw = hillThreshold×ZRef，V=raw/门限，score 走统一明显度曲线。</summary>
+        private static void ApplyHillScore(GrayRefinedDefectRegion region, double raw, double hillThreshold)
+        {
+            double thresholdRaw = Math.Max(1e-9, GrayAnomalyEnhancer.ZRef * hillThreshold);
+            double v = GrayConspicuityScorer.ComputeV(raw, thresholdRaw);
+            region.Significance = v;
+            region.Score = GrayConspicuityScorer.MapVToScore(v);
         }
 
         private static double HeightToRawResponse(double height)
@@ -1513,6 +1555,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 int peakRow = originRow + Math.Min(srcH - 1, (int)((peakY + 0.5) * srcH / workH));
                 double peakH = Math.Min(1.0, peak / (1.5 * b));
                 double signed = peakSignValue >= 0 ? peakH : -peakH;
+                double peakV = GrayConspicuityScorer.ComputeV(peak, peakThreshold);
                 GrayRefinedDefectRegion nr = new GrayRefinedDefectRegion
                 {
                     HillLabel = 0,
@@ -1527,7 +1570,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     PeakHeight = peakH,
                     SignedPeak = signed,
                     IsLight = signed >= 0,
-                    Score = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(peak, b)
+                    Score = GrayConspicuityScorer.MapVToScore(peakV),
+                    Significance = peakV
                 };
                 MaskRun[] runs;
                 if (weakRunsByRoot == null || !weakRunsByRoot.TryGetValue(i, out runs)

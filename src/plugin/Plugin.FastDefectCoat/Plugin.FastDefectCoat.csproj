@@ -102,6 +102,7 @@
     <Compile Include="Core\Detection\WeakExtremumValidator.cs" />
     <Compile Include="Core\Detection\DefectInstanceConsolidator.cs" />
     <Compile Include="Core\Detection\GrayHillDetectionParams.cs" />
+    <Compile Include="Core\Detection\GrayConspicuityScorer.cs" />
     <Compile Include="Core\Detection\GrayHillInputPlanner.cs" />
     <Compile Include="Core\Detection\IDefectDetector.cs" />
     <Compile Include="Core\Pipeline\DefectDetectPipeline.cs" />
@@ -111,6 +112,7 @@
     <Compile Include="Core\Rules\FastRuleConfig.cs" />
     <Compile Include="Core\Visualization\GrayFeatureEnhancer.cs" />
     <Compile Include="Core\Visualization\GrayAnomalyEnhancer.cs" />
+    <Compile Include="Core\Visualization\GrayBoundaryDomainAnalyzer.cs" />
     <Compile Include="Core\Visualization\GrayProfileChannelAnalyzer.cs" />
     <Compile Include="Core\Visualization\GrayStructureWorkspace.cs" />
     <Compile Include="Core\Visualization\GrayIlluminationBaseline.cs" />

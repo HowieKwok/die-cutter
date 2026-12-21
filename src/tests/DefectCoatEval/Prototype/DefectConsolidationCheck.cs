@@ -191,7 +191,7 @@ namespace DefectCoatEval
 
             CheckAdaptiveCase("core-profile-narrow-edge-not-dark-band", () =>
             {
-                // 宽 ROI 上极窄纯黑暗边：低于背景暗带最小宽度比例，仍应按竖向条带通道输出
+                // 宽 ROI 上极窄纯黑暗边（ROI 边缘明显暗结构，如黑带仅露出数像素）：低于背景暗带最小宽度比例，按竖向条带通道输出
                 int w = 800, h = 200;
                 List<GrayRefinedDefectRegion> regions = RunCoreProfileSynthetic(w, h,
                     (x, y) => (x >= w - 4) ? (byte)10 : (byte)(110 + x * 10 / w));

@@ -421,7 +421,7 @@ namespace Plugin.FastDefectCoat.ViewModels
 
 
 
-        /// <summary>检测分数（0.01~1，默认 0.15；0.5=仅留 0.5~1 明显缺陷，1=仅留分数>=0.99 的极明显缺陷）。</summary>
+        /// <summary>检测分数（0.01~1，默认 0.10；显著性曲线下检测门限≈0.111、明显缺陷≈0.5；内部阈值固定，仅按 score≥S 过滤）。</summary>
         public double ObviousnessThreshold
         {
             get => Params.ObviousnessThreshold;
@@ -1327,8 +1327,10 @@ namespace Plugin.FastDefectCoat.ViewModels
             Params.CurrentCol = loaded.CurrentCol;
             Params.CurrentAngle = loaded.CurrentAngle;
             Params.HillGridSize = GraySurfaceNormalizer.DefaultMaxGridSize;
+            loaded.MigrateLegacyScoreCurve();
             Params.ObviousnessThreshold = GrayHillDetectionParams.NormalizeObviousnessThreshold(
                 loaded.ObviousnessThreshold, GrayHillDetectionParams.DefaultObviousnessThreshold);
+            Params.ScoreCurveVersion = loaded.ScoreCurveVersion;
             Params.RoiBrightnessGray = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(loaded.RoiBrightnessGray);
             Params.MinCandidateArea = loaded.MinCandidateArea > 0 ? loaded.MinCandidateArea : 0;
             Params.MaskRois.Clear();

@@ -164,6 +164,20 @@ namespace Plugin.FastDefectCoat.Core.Rules
             }
         }
 
+        /// <summary>规则中是否引用了 score 特征（评分口径变更后用于迁移提示）。</summary>
+        public bool UsesScoreFeature()
+        {
+            if (NgTypes == null) return false;
+            foreach (FastNgTypeRule rule in NgTypes)
+            {
+                if (rule == null || rule.Features == null) continue;
+                foreach (FastFeatureRule feature in rule.Features)
+                    if (feature != null && string.Equals(feature.FeatureKey, FastFeatureCatalog.Score, StringComparison.OrdinalIgnoreCase))
+                        return true;
+            }
+            return false;
+        }
+
         public string GetOverflowClassName(string className = null)
         {
             string name = string.IsNullOrWhiteSpace(className) ? OverflowClassName : className;

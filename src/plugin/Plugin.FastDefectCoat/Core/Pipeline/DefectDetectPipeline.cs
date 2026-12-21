@@ -62,8 +62,9 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                 MinCandidateArea = featureConfig.MinCandidateArea,
                 HillGridSize = GraySurfaceNormalizer.DefaultMaxGridSize,
                 DetectionScore = obviousnessThreshold,
-                HillStandardThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(obviousnessThreshold),
-                WeakSpotPeakThreshold = GrayHillDetectionParams.MapObviousnessToWeakThreshold(obviousnessThreshold),
+                // 内部检测阈值固定为召回基线，界面判定分数 S 仅用于最终 score 切点
+                HillStandardThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold,
+                WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
                 // 生产检测固定按 ROI 自动估计灰度基准；阈值缩放使用 ROI 噪声σ基准
                 RoiBrightnessGray = GrayAnomalyEnhancer.AutoRoiBrightnessGray,
                 UseNoiseThresholdScale = true,
@@ -86,6 +87,8 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
             try
             {
                 detectResult = detector.Detect(detectRequest);
+                if (detectResult != null && featureConfig.UsesScoreFeature())
+                    detectResult.DebugLogs.Add("评分口径提示：分类规则引用了 score 特征；分数已改为显著性曲线（0=极度均匀，≈0.5为明显缺陷，默认判定0.10），旧 score 阈值请按新口径复核。");
                 output = new DefectDetectRunResult
                 {
                     DetectResult = detectResult,
@@ -169,9 +172,17 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
                     "未命中任何特征值分类规则。"));
             }
 
-            List<NgDefectResult> ordered = output.OrderBy(item => item.Index).ToList();
+            // 输出结果统一按明显度分数从高到低排列（同分保持原检测顺序），并按显示顺序连续重排序号，
+            // 使界面输出结果页、分类结果窗口、批量记录与导出共享同一排序口径
+            List<NgDefectResult> ordered = output
+                .OrderByDescending(item => double.IsNaN(item.Score) || double.IsInfinity(item.Score) ? -1.0 : item.Score)
+                .ThenBy(item => item.Index)
+                .ToList();
             for (int i = 0; i < ordered.Count; i++)
+            {
+                ordered[i].Index = i + 1;
                 ResultBrightnessContext.Set(ordered[i], effectiveBrightness);
+            }
             return ordered;
         }
 

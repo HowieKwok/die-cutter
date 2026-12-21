@@ -444,6 +444,7 @@ namespace Plugin.FastDefectCoat.Models
                     error = "参数文件内容为空";
                     return false;
                 }
+                loaded.MigrateLegacyScoreCurve();
                 return true;
             }
             catch (Exception ex)
@@ -593,6 +594,7 @@ namespace Plugin.FastDefectCoat.Models
         {
             if (Params == null)
                 PluginParams = new ParamsFastDefectCoat();
+            Params.MigrateLegacyScoreCurve();
         }
 
         /// <summary>将运行结果发布到宿主流程输出参数。</summary>

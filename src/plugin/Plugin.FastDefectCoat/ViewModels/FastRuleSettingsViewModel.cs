@@ -41,6 +41,8 @@ namespace Plugin.FastDefectCoat.ViewModels
 
             SelectedNgType = RuleConfig.NgTypes.FirstOrDefault();
             SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
+            if (RuleConfig.UsesScoreFeature())
+                saveStatusText = "提示：规则使用了 score 特征，评分口径已更新（显著性曲线，默认判定0.10，0.5≈明显缺陷），请复核旧阈值";
         }
 
         /// <summary>窗口正在编辑的规则配置副本。</summary>

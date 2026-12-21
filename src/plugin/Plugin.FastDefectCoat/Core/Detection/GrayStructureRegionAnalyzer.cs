@@ -15,10 +15,26 @@ namespace Plugin.FastDefectCoat.Core.Detection
     {
         /// <summary>线状种子最小跨截面真实灰度落差（工作灰度级）。</summary>
         public const double MinLineSeedContrastGray = 2.0;
-        /// <summary>贴左右网格边界的脊线种子最小灰度落差（用于抑制 ROI 自然边缘/滚降，强贴边缺陷仍保留）。</summary>
+        /// <summary>上下贴边强局部边缘缺陷最小灰度落差（工作灰度级，保留原有强贴边判定）。</summary>
         public const double BorderLineSeedContrastGray = 20.0;
-        /// <summary>上下贴边长暗带的最小沿线支持长度（区分真实边缘暗带与短弱斑点）。</summary>
+        /// <summary>上下贴边长带最小沿线支持长度。</summary>
         public const double BorderLineSeedMinSupport = 18.0;
+        /// <summary>贴边长脊线判定：沿线支持长度下限（工作像素，与边界延拓抑制带一致）。</summary>
+        public const double BorderAlignedLongSupport = 16.0;
+        /// <summary>贴边长脊线判定：切线方向与边界平行的 |cos2θ| 下限（约 ±30° 内）。</summary>
+        public const double BorderAlignedCos2 = 0.5;
+        /// <summary>贴左右边界线状种子的未饱和显著性下限（z，等于饱和参考 ZRef=17.1）：替代原固定 20 灰度落差门限，抑制边缘弱起伏。</summary>
+        public const double BorderLineSeedMinRawZ = GrayAnomalyEnhancer.ZRef;
+        /// <summary>长弱脊线剔除：沿线支持长度下限（工作像素）。</summary>
+        public const double LongWeakRidgeMinSupport = 30.0;
+        /// <summary>长弱脊线剔除：方向一致性下限（留出生产/评测两种亮度噪声配置下的一致性波动）。</summary>
+        public const double LongWeakRidgeMinCoherence = 0.6;
+        /// <summary>长弱脊线剔除：真实灰度落差上限（工作灰度级），低于此值视为带状照明起伏。</summary>
+        public const double LongWeakRidgeMaxContrastGray = 6.0;
+        /// <summary>长弱脊线剔除：仅针对最粗匹配尺度（尺度索引 3，即线尺度 sigma=4.2 工作像素）的宽缓起伏。</summary>
+        public const double LongWeakRidgeMinScale = 2.5;
+        /// <summary>长弱脊线剔除：未饱和显著性上限（z）。仅剔除极弱的长带（如 876 中部长亮带 z≈9.1~9.5），保留 z≥9.8 的弱缺陷。</summary>
+        public const double LongWeakRidgeMaxRawZ = 9.8;
         /// <summary>斑种子最小真实灰度落差（工作灰度级）。</summary>
         public const double MinBlobSeedContrastGray = 2.5;
         /// <summary>线状种子最小沿线支持长度（工作像素）。</summary>
@@ -192,13 +208,31 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     }
                 }
                 if (plateau <= tstd) continue;
-                // 选择平台中响应最大的格检查真实灰度落差与结构类型/支持
+                // 台地代表格：优先取未饱和原始响应 |z| 最大的格（饱和高度并列时不再取行序首格），其次取结构灰度落差最大的格
                 int peakCell = queue[0];
-                float bestAbs = 0;
+                float[,] rawGrid = data.DetectRawSnr;
+                bool hasRawGrid = rawGrid != null && rawGrid.GetLength(0) >= gh && rawGrid.GetLength(1) >= gw;
+                double bestRaw = -1;
+                double bestContrast = -1;
                 for (int i = 0; i < tail; i++)
                 {
                     int ci = queue[i];
-                    if (absH[ci] > bestAbs) { bestAbs = absH[ci]; peakCell = ci; }
+                    int cr = ci / gw;
+                    int cc = ci - cr * gw;
+                    double raw = 0;
+                    if (hasRawGrid)
+                    {
+                        double rv = rawGrid[cr, cc];
+                        if (!double.IsNaN(rv) && !double.IsInfinity(rv)) raw = Math.Abs(rv);
+                    }
+                    double contrast = Math.Max(Math.Abs(grid.LineContrast[cr, cc]), Math.Abs(grid.BlobContrast[cr, cc]));
+                    if (raw > bestRaw + 1e-9
+                        || (Math.Abs(raw - bestRaw) <= 1e-9 && contrast > bestContrast + 1e-9))
+                    {
+                        bestRaw = raw;
+                        bestContrast = contrast;
+                        peakCell = ci;
+                    }
                 }
                 int pr = peakCell / gw;
                 int pc = peakCell - pr * gw;
@@ -212,23 +246,32 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     double support = grid.SupportLength[pr, pc];
                     bool nearSideBorder = pc < 4 || pc >= gw - 4;
                     bool nearTopBottom = pr < 4 || pr >= gh - 4;
+                    double peakRawZ = hasRawGrid ? bestRaw : plateau * GrayAnomalyEnhancer.ZRef;
                     if (nearSideBorder)
                     {
-                        // 左右边界自然滚降交给剖面通道；仅强贴边缺陷保留
-                        if (contrast < BorderLineSeedContrastGray) continue;
+                        // 左右贴边：保留原强反差贴边缺陷，并补充未饱和显著性门限 |z|>=ZRef（替代单纯依赖固定灰度门限）以检出贴边显著结构
+                        if (contrast < BorderLineSeedContrastGray && peakRawZ < BorderLineSeedMinRawZ) continue;
                     }
                     else if (nearTopBottom)
                     {
-                        // 上下贴边长暗带（支持充分）或强局部贴边缺陷保留，抑制短弱噪声
+                        // 上下贴边：保留强局部贴边缺陷；与边界平行的长横带在显著性不足时判为照明/边缘滚降
                         bool strongEdge = contrast >= BorderLineSeedContrastGray;
                         bool longBand = support >= BorderLineSeedMinSupport
                             && contrast >= MinLineSeedContrastGray;
                         if (!strongEdge && !longBand) continue;
+                        if (!strongEdge && IsBorderAlignedLongRidge(grid, pr, pc, gw, gh)
+                            && peakRawZ < BorderLineSeedMinRawZ)
+                            continue;
                     }
                     else if (contrast < MinLineSeedContrastGray)
                     {
                         continue;
                     }
+                    // 长而连续的低反差弱脊线（如照明带状起伏）：显著性不足时不为种子，避免整条弱带进入候选
+                    if (support >= LongWeakRidgeMinSupport && grid.Coherence[pr, pc] >= LongWeakRidgeMinCoherence
+                        && grid.LineScale[pr, pc] >= LongWeakRidgeMinScale
+                        && contrast < LongWeakRidgeMaxContrastGray && peakRawZ < LongWeakRidgeMaxRawZ)
+                        continue;
                     if (support < MinLineSeedSupport) continue;
                 }
                 else
@@ -297,6 +340,24 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 }
             }
             return labels;
+        }
+
+        /// <summary>
+        /// 贴边长脊线判定：靠近 ROI 边界、沿线支持足够长、方向确定且切线主要平行于所在边界（左右边看竖直、上下边看水平），
+        /// 视为 ROI 边缘/照明滚降而非局部缺陷。
+        /// </summary>
+        private static bool IsBorderAlignedLongRidge(GrayStructureGrid grid, int pr, int pc, int gw, int gh)
+        {
+            if (grid == null) return false;
+            bool nearSide = pc < 4 || pc >= gw - 4;
+            bool nearTopBottom = pr < 4 || pr >= gh - 4;
+            if (!nearSide && !nearTopBottom) return false;
+            if (grid.SupportLength[pr, pc] < BorderAlignedLongSupport) return false;
+            if (grid.Coherence[pr, pc] < OrientationMinCoherence) return false;
+            double c2 = grid.OrientationCos2[pr, pc];
+            if (nearSide && -c2 >= BorderAlignedCos2) return true;
+            if (nearTopBottom && c2 >= BorderAlignedCos2) return true;
+            return false;
         }
 
         private static bool IsDiagonalBlocked(bool[] blocked, int gw, int r, int c, int nr, int nc)

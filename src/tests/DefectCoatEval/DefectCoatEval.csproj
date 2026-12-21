@@ -51,6 +51,11 @@
     <Compile Include="Prototype\DefectConsolidationCheck.cs" />
     <Compile Include="Prototype\WeakExtremumCheck.cs" />
     <Compile Include="Prototype\StructureOrientationCheck.cs" />
+    <Compile Include="Prototype\Phase0ProbeCheck.cs" />
+    <Compile Include="Prototype\ScoreCheck.cs" />
+    <Compile Include="Prototype\ScoreCalibrationCheck.cs" />
+    <Compile Include="Prototype\AreaCheck.cs" />
+    <Compile Include="Prototype\AreaRefiner.cs" />
     <Compile Include="OfflineEdgeOptimizer.cs" />
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\HysteresisRegionExtractor.cs">
       <Link>Algo\HysteresisRegionExtractor.cs</Link>
@@ -63,6 +68,9 @@
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayHillDetectionParams.cs">
       <Link>Algo\GrayHillDetectionParams.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayConspicuityScorer.cs">
+      <Link>Algo\GrayConspicuityScorer.cs</Link>
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayDefectRefiner.cs">
       <Link>Algo\GrayDefectRefiner.cs</Link>
@@ -87,6 +95,9 @@
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayAnomalyEnhancer.cs">
       <Link>Algo\GrayAnomalyEnhancer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayBoundaryDomainAnalyzer.cs">
+      <Link>Algo\GrayBoundaryDomainAnalyzer.cs</Link>
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayProfileChannelAnalyzer.cs">
       <Link>Algo\GrayProfileChannelAnalyzer.cs</Link>

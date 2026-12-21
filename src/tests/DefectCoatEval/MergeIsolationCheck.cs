@@ -139,15 +139,12 @@ namespace DefectCoatEval
                 && Math.Abs(GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(-1, 0.15) - 0.01) < 1e-9,
                 ref failures);
 
-            CheckAdaptiveCase("obviousness-unified-mapping", () =>
-                Math.Abs(GrayHillDetectionParams.MapObviousnessToHillThreshold(0.15) - 0.50) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapObviousnessToWeakThreshold(0.15) - 0.15) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapObviousnessToHillThreshold(0.50) - 0.50) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapObviousnessToWeakThreshold(0.50) - 1.0) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapObviousnessToHillThreshold(1.0) - 0.90) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapObviousnessToWeakThreshold(1.0) - 1.0) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapObviousnessToHillThreshold(0.01) - 0.50) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapObviousnessToWeakThreshold(0.01) - 0.01) < 1e-9,
+            CheckAdaptiveCase("obviousness-threshold-decoupled", () =>
+                Math.Abs(GrayHillDetectionParams.DefaultObviousnessThreshold - 0.10) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.ObviousnessReferenceThreshold - 0.50) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.DefaultWeakSpotPeakThreshold - 0.15) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(0.50) - 0.50) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(0.01) - 0.01) < 1e-9,
                 ref failures);
 
             CheckAdaptiveCase("obviousness-detection-threshold-monotonic", () =>
@@ -164,18 +161,22 @@ namespace DefectCoatEval
             }, ref failures);
 
             CheckAdaptiveCase("candidate-score-mapping", () =>
-                Math.Abs(GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.5) - 0.50) < 1e-9
-                && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.7) > 0.50
+                Math.Abs(GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.5) - 1.0 / 9.0) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef) - 0.5) < 1e-9
+                && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.7) > 1.0 / 9.0
                 && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.7) < 0.90
                 && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(1e9) <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
                 && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(1e9) < 1.0
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(1.0) - 0.99) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(0.5) - 0.50) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(0.75, 1.0) - 0.15) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0) - 0.50) < 1e-9
-                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(2.5, 1.0) < 0.50
-                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(2.5, 1.0) > 0.25
-                && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(1.0) >= 0.15 - 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(0.75, 1.0) - 1.0 / 9.0) < 1e-9
+                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0) > 0.90
+                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0) < 0.999
+                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(2.5, 1.0) > 0.50
+                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(2.5, 1.0)
+                    < GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0)
+                && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(1.0) - 1.0 / 9.0) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(2.0) - 0.50) < 1e-9
                 && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(4.0) > 0.70
                 && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(4.0) < 1.0,
                 ref failures);

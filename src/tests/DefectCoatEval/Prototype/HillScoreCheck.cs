@@ -135,8 +135,8 @@ namespace DefectCoatEval
                 for (int si = 0; si < ns; si++)
                 {
                     double s = sList[si];
-                    double hillThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(s);
-                    double weakThreshold = GrayHillDetectionParams.MapObviousnessToWeakThreshold(s);
+                    double hillThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold;
+                    double weakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
                     GrayHillDefectResult hill;
                     if (!hillCache.TryGetValue(hillThreshold, out hill))
                     {
@@ -436,7 +436,7 @@ namespace DefectCoatEval
             md.AppendLine("# 山丘评分离线对比");
             md.AppendLine();
             md.AppendLine("- 测试根目录: " + opt.Root + "；处理图像数: " + images);
-            md.AppendLine("- 口径：只替换 Source=Hill 的候选分数，弱斑/条带/溢出保持 Refine 原分；按 `MapObviousnessToDetectionScoreThreshold(s)` 过滤；检测与 Refine 使用 `MapObviousnessToHillThreshold(s)`、`MapObviousnessToWeakThreshold(s)`。");
+            md.AppendLine("- 口径：只替换 Source=Hill 的候选分数，弱斑/条带/溢出保持 Refine 原分；按 `MapObviousnessToDetectionScoreThreshold(s)` 过滤；内部检测阈值固定（山丘 0.50、弱斑 0.15），s 仅做分数切点。");
             md.AppendLine("- s 列表: " + string.Join(" / ", Array.ConvertAll(sList, x => x.ToString("F2", CultureInfo.InvariantCulture))));
             md.AppendLine("- baseline 与插件 Refine Score 一致性：不一致数 = " + baselineMismatch
                 + (baselineMismatch == 0 ? "（对齐通过）" : "（对齐失败，请检查原型实现）"));
@@ -455,7 +455,7 @@ namespace DefectCoatEval
             for (int si = 0; si < ns; si++)
             {
                 double s = sList[si];
-                double tstd = GrayHillDetectionParams.MapObviousnessToHillThreshold(s);
+                double tstd = GrayHillDetectionParams.ObviousnessReferenceThreshold;
                 md.AppendLine("## s = " + s.ToString("F2", CultureInfo.InvariantCulture)
                     + "（山丘阈值 tstd = " + tstd.ToString("F3", CultureInfo.InvariantCulture) + "）");
                 md.AppendLine();
@@ -657,7 +657,7 @@ namespace DefectCoatEval
                     GraySurfaceData data3 = MakeHillScoreTestData(gw2, gh2, h3, raw3, out hill3);
                     GrayRefinedDefectRegion region3 = new GrayRefinedDefectRegion { HillLabel = 1, IsLight = true, PeakHeight = 1.0 };
                     HillScoreResult r = HillScorePrototype.Evaluate(data3, hill3, region3, 0.5, rawTerrain);
-                    if (r.Score < 0.5 || r.Score > 0.999 + 1e-12 || r.Score + 1e-12 < prev) monotonicOk = false;
+                    if (r.Score < 1.0 / 9.0 - 1e-9 || r.Score > 0.999 + 1e-12 || r.Score + 1e-12 < prev) monotonicOk = false;
                     prev = r.Score;
                 }
                 return maxOk && fallbackOk && monotonicOk;

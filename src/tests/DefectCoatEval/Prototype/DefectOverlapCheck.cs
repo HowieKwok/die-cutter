@@ -56,8 +56,8 @@ namespace DefectCoatEval
             List<CompareInput> inputs = CollectCompareInputs(opt);
 
             double s = GrayHillDetectionParams.DefaultObviousnessThreshold;
-            double hillThreshold = GrayHillDetectionParams.MapObviousnessToHillThreshold(s);
-            double weakThreshold = GrayHillDetectionParams.MapObviousnessToWeakThreshold(s);
+            double hillThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold;
+            double weakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
             double scoreCutoff = GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(s);
 
             OverlapGroupStats total = new OverlapGroupStats();

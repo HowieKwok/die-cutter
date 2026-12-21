@@ -63,13 +63,13 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>三维统计网格最大边格数。</summary>
         public int HillGridSize { get; set; } = 128;
 
-        /// <summary>统一检测分数设定值（0.01~1），用于候选分数下限过滤。</summary>
+        /// <summary>判定分数 S（0.01~1，默认 0.10）：只做候选显著性分数下限过滤，不改写内部检测阈值。</summary>
         public double DetectionScore { get; set; } = GrayHillDetectionParams.DefaultObviousnessThreshold;
 
-        /// <summary>山丘缺陷标准阈值（由检测分数推导），范围 [0,1]。</summary>
+        /// <summary>内部山丘缺陷标准阈值（固定 0.5，不随判定分数 S 变化），范围 [0,1]。</summary>
         public double HillStandardThreshold { get; set; } = 0.5;
 
-        /// <summary>弱斑匹配滤波峰值阈值（由检测分数推导；归一化 0.01~1，1=关闭弱斑）。</summary>
+        /// <summary>内部弱斑匹配滤波峰值阈值（固定 0.15，不随判定分数 S 变化；归一化 0.01~1，1=关闭弱斑）。</summary>
         public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
 
         /// <summary>
