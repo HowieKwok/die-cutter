@@ -507,7 +507,7 @@ namespace Plugin.FastDefectCoat.ViewModels
                 try
                 {
                     LoadImageFile(items[0].FullPath);
-                    StatusText = string.Format("已加载文件夹：{0}，共 {1} 张，当前显示索引 0。{2}", folder, items.Count,
+                    StatusText = string.Format("已加载文件夹：{0}，共 {1} 张，当前显示索引 1。{2}", folder, items.Count,
                         configLoaded ? "已自动加载该文件夹保存的参数。" : string.Empty);
                     AddDebug(StatusText);
                 }

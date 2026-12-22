@@ -123,6 +123,11 @@
                         </Popup>
                         <TextBlock Text="间隔(ms)" VerticalAlignment="Center" Margin="10,0,6,0"/>
                         <ctrl:NumericBox Width="96" VerticalAlignment="Center" Margin="0" Value="{Binding BatchIntervalMs, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="10" Maximum="5000" Increment="10" DecimalPlaces="0"/>
+                        <TextBlock Text="索引" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                        <ctrl:NumericBox Width="72" VerticalAlignment="Center" Margin="0" IsEnabled="{Binding IsUiEditable}"
+                                         Value="{Binding FolderIndexInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Minimum="1" Maximum="{Binding FolderImageCount, Mode=OneWay}" Increment="1" DecimalPlaces="0"
+                                         ToolTip="输入 1 基索引后按回车或点上下箭头生效，立即读取对应图像；“下一张”和“批量执行”从该索引开始"/>
                     </StackPanel>
                 </StackPanel>
             </Grid>

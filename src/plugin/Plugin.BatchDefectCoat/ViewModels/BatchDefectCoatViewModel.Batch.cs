@@ -45,6 +45,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
         private int folderImageCount;
         private bool folderLoaded;
         private int currentFolderIndex = -1;
+        private double folderIndexInput = 1;
         private string currentImagePath = "--";
         private double batchIntervalMs = DefaultBatchIntervalMs;
         private BatchRunState batchState = BatchRunState.Idle;
@@ -138,7 +139,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             }
         }
 
-        /// <summary>当前文件夹图像索引，未加载文件夹时为 -1。</summary>
+        /// <summary>当前文件夹图像索引（内部 0 基，界面显示为 +1），未加载文件夹时为 -1。</summary>
         public int CurrentFolderIndex
         {
             get { return currentFolderIndex; }
@@ -146,7 +147,39 @@ namespace Plugin.BatchDefectCoat.ViewModels
             {
                 if (SetProperty(ref currentFolderIndex, value)) OnPropertyChanged(nameof(CurrentFolderIndex));
                 OnPropertyChanged(nameof(CurrentImageIndexText));
+                SyncFolderIndexInput();
             }
+        }
+
+        /// <summary>索引输入框绑定值（1 基），设置后立即读取对应索引图像，并作为“下一张”和“批量执行”的起点。</summary>
+        public double FolderIndexInput
+        {
+            get { return folderIndexInput; }
+            set
+            {
+                if (!folderLoaded || batchImages.Count == 0 || !IsUiEditable)
+                {
+                    SyncFolderIndexInput();
+                    return;
+                }
+                double normalized = double.IsNaN(value) || double.IsInfinity(value) ? currentFolderIndex + 1 : Math.Round(value);
+                int target = (int)Math.Max(1, Math.Min(batchImages.Count, normalized));
+                if (Math.Abs(folderIndexInput - target) > 0.0001)
+                {
+                    folderIndexInput = target;
+                    OnPropertyChanged(nameof(FolderIndexInput));
+                }
+                JumpToFolderIndex(target - 1);
+            }
+        }
+
+        /// <summary>同步索引输入框为当前图像索引（1 基），不触发跳转。</summary>
+        private void SyncFolderIndexInput()
+        {
+            double display = folderLoaded && currentFolderIndex >= 0 ? currentFolderIndex + 1 : 1;
+            if (Math.Abs(folderIndexInput - display) < 0.0001) return;
+            folderIndexInput = display;
+            OnPropertyChanged(nameof(FolderIndexInput));
         }
 
         /// <summary>当前图像索引显示文本：来自已加载文件夹的图像显示索引号，未加载或不在文件夹内显示 -- / -。</summary>
@@ -477,7 +510,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 try
                 {
                     LoadImageFile(items[0].FullPath);
-                    StatusText = string.Format("已加载文件夹：{0}，共 {1} 张，当前显示索引 0。{2}", folder, items.Count,
+                    StatusText = string.Format("已加载文件夹：{0}，共 {1} 张，当前显示索引 1。{2}", folder, items.Count,
                         configLoaded ? "已自动加载该文件夹保存的参数。" : string.Empty);
                     AddDebug(StatusText);
                 }
@@ -576,12 +609,30 @@ namespace Plugin.BatchDefectCoat.ViewModels
             }
             catch (Exception ex)
             {
-                AppendBatchRecord(CreateRecordRow(targetIndex.ToString(), item.FullPath, false, 0, "读取图像失败：" + ex.Message));
+                AppendBatchRecord(CreateRecordRow((targetIndex + 1).ToString(), item.FullPath, false, 0, "读取图像失败：" + ex.Message));
                 StatusText = "读取图像失败：" + ex.Message;
                 AddDebug(StatusText);
                 return;
             }
             ExecuteCurrentImageSingle(true);
+        }
+
+        /// <summary>跳转到指定文件夹下标（0 基）并读取对应图像，不执行检测。</summary>
+        private void JumpToFolderIndex(int targetIndex)
+        {
+            if (!folderLoaded || targetIndex < 0 || targetIndex >= batchImages.Count) return;
+            CurrentFolderIndex = targetIndex;
+            BatchImageItem item = batchImages[targetIndex];
+            try
+            {
+                LoadImageFile(item.FullPath);
+                StatusText = string.Format("当前索引：{0}，已读取图像：{1}", targetIndex + 1, item.FileName);
+            }
+            catch (Exception ex)
+            {
+                StatusText = "读取图像失败：" + ex.Message;
+                AddDebug(StatusText);
+            }
         }
 
         #endregion
@@ -619,7 +670,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 return;
             }
             ClearBatchRecordsCore();
-            CurrentFolderIndex = 0;
+            int startIndex = currentFolderIndex < 0 ? 0 : Math.Min(currentFolderIndex, batchImages.Count - 1);
+            CurrentFolderIndex = startIndex;
             batchSelectedAction = BatchAction.Pause;
             CancellationTokenSource cts = new CancellationTokenSource();
             batchCts = cts;
@@ -632,9 +684,9 @@ namespace Plugin.BatchDefectCoat.ViewModels
             batchExportError = string.Empty;
             BatchExcelExporter exporter = new BatchExcelExporter(batchExportPath, folderPath, DateTime.Now.ToString("yyyyMMdd_HHmmss"));
             batchExporter = exporter;
-            StatusText = string.Format("开始批量执行，共 {0} 张，记录保存至：{1}", batchImages.Count, batchExportPath);
+            StatusText = string.Format("开始批量执行：从索引 {0} 开始，剩余 {1} 张，记录保存至：{2}", startIndex + 1, batchImages.Count - startIndex, batchExportPath);
             AddDebug(StatusText);
-            _ = RunBatchLoopAsync(batchGeneration, cts, exporter);
+            _ = RunBatchLoopAsync(batchGeneration, cts, exporter, startIndex);
         }
 
         private void PauseBatch()
@@ -682,7 +734,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             });
         }
 
-        private async Task RunBatchLoopAsync(int generation, CancellationTokenSource cts, BatchExcelExporter exporter)
+        private async Task RunBatchLoopAsync(int generation, CancellationTokenSource cts, BatchExcelExporter exporter, int startIndex)
         {
             CancellationToken token = cts.Token;
             bool canceled = false;
@@ -691,7 +743,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             {
                 GetRoiData();
                 List<BatchImageItem> snapshot = batchImages.ToList();
-                for (int i = 0; i < snapshot.Count; i++)
+                for (int i = startIndex; i < snapshot.Count; i++)
                 {
                     if (IsBatchStale(generation) || token.IsCancellationRequested) { canceled = true; break; }
                     if (!await WaitWhilePausedAsync(generation, token)) { canceled = true; break; }
@@ -710,7 +762,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                     {
                         if (IsBatchStale(generation)) return;
                         string readError = "读取图像失败：" + ex.Message;
-                        BatchRecordRow failedRow = CreateRecordRow(i.ToString(), item.FullPath, false, 0, readError);
+                        BatchRecordRow failedRow = CreateRecordRow((i + 1).ToString(), item.FullPath, false, 0, readError);
                         AppendBatchRecord(failedRow);
                         StatusText = string.Format("批量执行：第 {0} 张读取失败 - {1}", i + 1, ex.Message);
                         AddDebug(StatusText);
@@ -753,7 +805,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
 
                     // 先刷新界面主图、预处理窗和记录表，保证检测完立即出画面；完整特征和 Excel 追加放到后台。
                     ApplyDetectionResultUi(success, elapsedMs, false);
-                    BatchRecordRow row = CreateRecordRow(i.ToString(), item.FullPath, success, elapsedMs, success ? string.Empty : errorMessage);
+                    BatchRecordRow row = CreateRecordRow((i + 1).ToString(), item.FullPath, success, elapsedMs, success ? string.Empty : errorMessage);
                     AppendBatchRecord(row);
                     halconView?.SetRedrawSuspended(false);
                     StatusText = string.Format("批量执行中：{0}/{1} {2} {3}",
@@ -1289,7 +1341,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 RelativeImagePath = relativePath,
                 FolderLabel = GetFolderLabelForExport(relativePath),
                 FileName = item == null ? string.Empty : item.FileName,
-                FolderIndexText = folderIndex.ToString(),
+                FolderIndexText = (folderIndex + 1).ToString(),
                 ElapsedMs = elapsedMs,
                 Message = message ?? string.Empty,
                 ExecuteTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")
@@ -1573,7 +1625,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                 for (int i = 0; i < batchImages.Count; i++)
                 {
                     if (string.Equals(batchImages[i].FullPath, loadedImagePath, StringComparison.OrdinalIgnoreCase))
-                        return batchImages[i].Index.ToString();
+                        return (batchImages[i].Index + 1).ToString();
                 }
             }
             return "-";
