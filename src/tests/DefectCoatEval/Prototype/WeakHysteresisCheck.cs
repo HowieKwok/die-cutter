@@ -205,7 +205,6 @@ namespace DefectCoatEval
                 GrayDefectRefineOptions refineOptions = new GrayDefectRefineOptions
                 {
                     WeakSpotPeakThreshold = weakPeak,
-                    HillStandardThreshold = opt.TStd,
                     RoiBrightnessGray = opt.Brightness,
                     WeakHysteresisLowRatio = lowRatio
                 };

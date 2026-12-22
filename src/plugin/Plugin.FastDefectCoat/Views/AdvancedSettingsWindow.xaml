@@ -28,7 +28,7 @@
 
         <!-- 参数说明文案：集中定义，标签与输入控件共用同一份 Tooltip 资源 -->
         <sys:String x:Key="TipNoiseReferenceSigma">衡量图片本身噪点大小的基准（默认 0.26）。换相机、换材料或噪点明显变化时调整：调大检测更宽松，调小更严格、误检更少。</sys:String>
-        <sys:String x:Key="TipHillStandardThreshold">山丘类缺陷的入门门槛（默认 0.50）。调低更容易发现弱缺陷但误检增多，调高只保留明显缺陷。注意修改它会改变“检测分数”的基准。</sys:String>
+        <sys:String x:Key="TipHillStandardThreshold">山丘类缺陷的入门门槛（默认 0.50）。调低更容易发现弱缺陷但误检增多，调高只保留明显缺陷。只影响检出哪些缺陷，不改变已检出缺陷的分数。</sys:String>
         <sys:String x:Key="TipWeakSpotPeakThreshold">控制小面积低对比“弱斑”的灵敏度（默认 0.15）。数值越小越敏感，调大只保留更明显的弱斑，设为 1 表示关闭弱斑检测。</sys:String>
         <sys:String x:Key="TipAbsoluteAmplitudeThreshold">候选缺陷与检测区域正常亮度至少要差多少灰度才算缺陷（默认 4.0）。调大过滤暗噪声，调小更容易检出低对比缺陷；0 表示关闭。</sys:String>
         <sys:String x:Key="TipVerticalSliverDeviationThreshold">检测整列明暗条带的灵敏度（默认 15 灰度级）。某一列亮度比附近列偏离超过该值时作为竖向条带缺陷报出；调小更容易检出淡竖纹。</sys:String>

@@ -87,6 +87,9 @@ namespace Plugin.FastDefectCoat.Services
         /// <summary>按住鼠标查看原图：仅跳过检测/候选等叠加层绘制，ViewROI 框保持显示和可拖拽。</summary>
         private bool originalOnly;
 
+        /// <summary>是否允许按住鼠标查看原图（批量运行中关闭，暂停/单次/结束后恢复）。</summary>
+        private bool originalViewAllowed = true;
+
         /// <summary>
         /// 创建主图窗口适配器并启用 ViewROI 操作。
         /// 构造时只创建控制器和事件绑定，不读取图像，也不改变业务参数。
@@ -126,6 +129,14 @@ namespace Plugin.FastDefectCoat.Services
             // 进入挂起时清掉按住查看原图状态，避免批量期间卡在原图模式
             if (suspended) SetOriginalMode(false);
             session.SetRoiOperate(!suspended);
+        }
+
+        /// <summary>设置是否允许按住鼠标查看原图；关闭时立即退出原图模式恢复叠加层。</summary>
+        public void SetOriginalViewEnabled(bool enabled)
+        {
+            if (disposed || originalViewAllowed == enabled) return;
+            originalViewAllowed = enabled;
+            if (!enabled) SetOriginalMode(false);
         }
 
         /// <summary>后台检测执行期间暂停叠加层重绘，执行完成后恢复并主动刷新一次。</summary>
@@ -518,7 +529,8 @@ namespace Plugin.FastDefectCoat.Services
         /// <summary>鼠标按下时临时切换为原图，便于对比原始画面。</summary>
         private void OnMouseDown(object sender, HMouseEventArgs e)
         {
-            if (disposed || interactionSuspended) return;
+            // 按住看原图只受显示开关控制；批量暂停时 interactionSuspended 仍为 true，但应允许对比原图
+            if (disposed || !originalViewAllowed) return;
             SetOriginalMode(true);
         }
 

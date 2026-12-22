@@ -123,7 +123,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(
                     data, hillOptions, System.Threading.CancellationToken.None);
                 GrayDefectRefineOptions refineOptions = advanced.CreateRefineOptions();
-                refineOptions.HillStandardThreshold = hillOptions.StandardThreshold;
                 refineOptions.RoiBrightnessGray = effectiveBrightness;
                 refineOptions.ThresholdScale = thresholdScale;
                 List<GrayRefinedDefectRegion> refinedRegions = GrayDefectRefiner.Refine(data, hill, source, refineOptions);
@@ -240,83 +239,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
             double pixelToMmH,
             double pixelToMmV)
         {
-            int gridWidth = data.GridWidth;
-            int gridHeight = data.GridHeight;
-            int sourceWidth = data.SourceWidth;
-            int sourceHeight = data.SourceHeight;
-            if (gridWidth <= 0 || gridHeight <= 0 || sourceWidth <= 0 || sourceHeight <= 0) return;
+            if (data == null || data.GridWidth <= 0 || data.GridHeight <= 0
+                || data.SourceWidth <= 0 || data.SourceHeight <= 0) return;
             if (refinedRegions == null || refinedRegions.Count == 0) return;
-
-            int[] rowStart = new int[gridHeight];
-            int[] rowEnd = new int[gridHeight];
-            int[] colStart = new int[gridWidth];
-            int[] colEnd = new int[gridWidth];
-            for (int gy = 0; gy < gridHeight; gy++)
-            {
-                rowStart[gy] = (int)((long)gy * sourceHeight / gridHeight);
-                int end = (int)((long)(gy + 1) * sourceHeight / gridHeight) - 1;
-                if (end < rowStart[gy]) end = rowStart[gy];
-                if (end >= sourceHeight) end = sourceHeight - 1;
-                rowEnd[gy] = end;
-            }
-            for (int gx = 0; gx < gridWidth; gx++)
-            {
-                colStart[gx] = (int)((long)gx * sourceWidth / gridWidth);
-                int end = (int)((long)(gx + 1) * sourceWidth / gridWidth) - 1;
-                if (end < colStart[gx]) end = colStart[gx];
-                if (end >= sourceWidth) end = sourceWidth - 1;
-                colEnd[gx] = end;
-            }
-
-            int hillRegionCount = hill == null || hill.Regions == null ? 0 : hill.Regions.Count;
-            float[,] heights = data.DetectHeights ?? data.Heights;
-            bool[] regionIsLight = ComputeRegionIsLight(data, hill);
-            Dictionary<int, List<CellRun>> darkRuns = new Dictionary<int, List<CellRun>>();
-            Dictionary<int, List<CellRun>> lightRuns = new Dictionary<int, List<CellRun>>();
-            if (hill != null && hill.Labels != null)
-            {
-                for (int gy = 0; gy < gridHeight; gy++)
-                {
-                    int gx = 0;
-                    while (gx < gridWidth)
-                    {
-                        if (hill.Labels.GetLength(0) <= gy || hill.Labels.GetLength(1) <= gx)
-                        {
-                            gx++;
-                            continue;
-                        }
-                        int label = hill.Labels[gy, gx];
-                        if (label <= 0 || label > hillRegionCount || (data.Masked != null && data.Masked[gy, gx]))
-                        {
-                            gx++;
-                            continue;
-                        }
-                        int startGx = gx;
-                        while (gx < gridWidth && hill.Labels[gy, gx] == label
-                            && !(data.Masked != null && data.Masked[gy, gx]))
-                        {
-                            gx++;
-                        }
-                        int gx2 = startGx;
-                        while (gx2 < gx)
-                        {
-                            float signedHeight = heights == null ? 0 : heights[gy, gx2];
-                            bool isLight = GetCellIsLight(signedHeight, regionIsLight[label]);
-                            int signStart = gx2;
-                            while (gx2 < gx && GetCellIsLight(heights == null ? 0 : heights[gy, gx2], regionIsLight[label]) == isLight)
-                                gx2++;
-                            CellRun run = new CellRun
-                            {
-                                Row1 = data.SourceRow0 + rowStart[gy],
-                                Col1 = data.SourceCol0 + colStart[signStart],
-                                Row2 = data.SourceRow0 + rowEnd[gy],
-                                Col2 = data.SourceCol0 + colEnd[gx2 - 1]
-                            };
-                            AddRun(isLight ? lightRuns : darkRuns, label, run);
-                        }
-                    }
-                }
-            }
 
             foreach (GrayRefinedDefectRegion rr in refinedRegions)
             {
@@ -326,7 +251,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 HObject lightRegion = null;
                 try
                 {
-                    int hillLabel = rr.HillLabel;
                     // 所有来源统一使用合并后的真实工作尺度掩码映射为源图 Region（真实轮廓，不再用 bbox 近似）
                     region = BuildRefinedMaskRegion(data, rr);
                     if (plan.HasRotatedRoi && plan.RoiRegion != null && GrayHillInputPlanner.HasRegion(region))
@@ -344,13 +268,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         region = diff;
                     }
                     if (!GrayHillInputPlanner.HasRegion(region)) continue;
-                    if (hillLabel > 0)
+                    if (rr.LightMaskRuns != null || rr.DarkMaskRuns != null)
                     {
-                        // 山丘极性拆分仍沿用网格单元极性（亮/暗子区域与真实轮廓求交对齐）
-                        darkRegion = BuildRegion(darkRuns, hillLabel);
-                        lightRegion = BuildRegion(lightRuns, hillLabel);
-                        ClipRegionInPlace(ref darkRegion, region);
+                        // 复合候选按所有成员极性掩码拆分亮/暗子区，被吸收成员不再丢失极性归属
+                        lightRegion = BuildMaskRegion(data, rr, rr.LightMaskRuns, false);
+                        darkRegion = BuildMaskRegion(data, rr, rr.DarkMaskRuns, false);
                         ClipRegionInPlace(ref lightRegion, region);
+                        ClipRegionInPlace(ref darkRegion, region);
+                        // 成员掩码重叠像素归代表极性，保证亮/暗子区互斥且并集覆盖整个候选
+                        if (rr.IsLight) ClipRegionDifferenceInPlace(ref darkRegion, lightRegion);
+                        else ClipRegionDifferenceInPlace(ref lightRegion, darkRegion);
                     }
                     else if (rr.IsLight)
                     {
@@ -435,121 +362,42 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return regionIsLight;
         }
 
-        private static void AddRun(Dictionary<int, List<CellRun>> map, int id, CellRun run)
-        {
-            if (!map.TryGetValue(id, out List<CellRun> list))
-            {
-                list = new List<CellRun>();
-                map[id] = list;
-            }
-            list.Add(run);
-        }
-
-        private static HObject BuildRegion(Dictionary<int, List<CellRun>> runs, int id)
-        {
-            HObject region = null;
-            if (!runs.TryGetValue(id, out List<CellRun> list) || list.Count == 0)
-            {
-                HOperatorSet.GenEmptyRegion(out region);
-                return region;
-            }
-            // 同一网格行块的列区间合并后按行展开成游程，一次 gen_region_runs 构造整个区域
-            SortedDictionary<int, List<int[]>> rowGroups = new SortedDictionary<int, List<int[]>>();
-            foreach (CellRun run in list)
-            {
-                int r1 = (int)Math.Round(run.Row1);
-                int r2 = (int)Math.Round(run.Row2);
-                int c1 = (int)Math.Round(run.Col1);
-                int c2 = (int)Math.Round(run.Col2);
-                if (r2 < r1 || c2 < c1) continue;
-                if (!rowGroups.TryGetValue(r1, out List<int[]> segs))
-                {
-                    segs = new List<int[]>();
-                    rowGroups[r1] = segs;
-                }
-                segs.Add(new[] { r2, c1, c2 });
-            }
-            int totalRows = 0;
-            foreach (KeyValuePair<int, List<int[]>> kv in rowGroups)
-            {
-                List<int[]> segs = kv.Value;
-                segs.Sort((a, b) => a[1].CompareTo(b[1]));
-                int m = 0;
-                for (int i = 0; i < segs.Count; i++)
-                {
-                    if (m > 0 && segs[i][1] <= segs[m - 1][2] + 1)
-                    {
-                        if (segs[i][2] > segs[m - 1][2]) segs[m - 1][2] = segs[i][2];
-                        if (segs[i][0] > segs[m - 1][0]) segs[m - 1][0] = segs[i][0];
-                    }
-                    else
-                    {
-                        segs[m++] = segs[i];
-                    }
-                }
-                for (int i = 0; i < m; i++)
-                    totalRows += segs[i][0] - kv.Key + 1;
-            }
-            if (totalRows <= 0)
-            {
-                HOperatorSet.GenEmptyRegion(out region);
-                return region;
-            }
-            int[] rows = new int[totalRows];
-            int[] colBegins = new int[totalRows];
-            int[] colEnds = new int[totalRows];
-            int k = 0;
-            foreach (KeyValuePair<int, List<int[]>> kv in rowGroups)
-            {
-                int r1 = kv.Key;
-                foreach (int[] seg in kv.Value)
-                {
-                    if (seg[1] < 0) continue;
-                    for (int r = r1; r <= seg[0]; r++)
-                    {
-                        rows[k] = r;
-                        colBegins[k] = seg[1];
-                        colEnds[k] = seg[2];
-                        k++;
-                    }
-                }
-            }
-            if (k == 0)
-            {
-                HOperatorSet.GenEmptyRegion(out region);
-                return region;
-            }
-            if (k < totalRows)
-            {
-                Array.Resize(ref rows, k);
-                Array.Resize(ref colBegins, k);
-                Array.Resize(ref colEnds, k);
-            }
-            HOperatorSet.GenRegionRuns(out region, new HTuple(rows), new HTuple(colBegins), new HTuple(colEnds));
-            return region;
-        }
-
         /// <summary>
         /// 将合并后的工作尺度候选掩码（WorkMaskRuns）映射为源图坐标 HALCON Region（真实缺陷轮廓，非外接框）。
         /// 工作→源坐标映射与精修阶段一致：s0=w*src/work、s1=(w+1)*src/work-1，并加 ROI 原点。
         /// </summary>
         private static HObject BuildRefinedMaskRegion(GraySurfaceData data, GrayRefinedDefectRegion rr)
         {
+            if (rr == null)
+            {
+                HObject empty;
+                HOperatorSet.GenEmptyRegion(out empty);
+                return empty;
+            }
+            return BuildMaskRegion(data, rr, rr.WorkMaskRuns, true);
+        }
+
+        /// <summary>
+        /// 将工作尺度掩码行游程映射为源图坐标 HALCON Region；allowBoxFallback=true 时无掩码退回外接框。
+        /// 工作→源坐标映射与精修阶段一致：s0=w*src/work、s1=(w+1)*src/work-1，并加 ROI 原点。
+        /// </summary>
+        private static HObject BuildMaskRegion(GraySurfaceData data, GrayRefinedDefectRegion rr,
+            MaskRun[] runs, bool allowBoxFallback)
+        {
             HObject region;
             int workW = data == null ? 0 : data.FeatureWidth;
             int workH = data == null ? 0 : data.FeatureHeight;
             int srcW = data == null ? 0 : data.SourceWidth;
             int srcH = data == null ? 0 : data.SourceHeight;
-            MaskRun[] runs = rr == null ? null : rr.WorkMaskRuns;
-            if (rr == null)
-            {
-                HOperatorSet.GenEmptyRegion(out region);
-                return region;
-            }
             if (runs == null || runs.Length == 0 || workW <= 0 || workH <= 0 || srcW <= 0 || srcH <= 0)
             {
-                // 兜底：理论上合并阶段已为每个候选生成并集掩码；无掩码时退回 bbox，避免空候选
-                HOperatorSet.GenRectangle1(out region, rr.Row1, rr.Col1, rr.Row2, rr.Col2);
+                if (allowBoxFallback && rr != null)
+                {
+                    // 兜底：理论上合并阶段已为每个候选生成并集掩码；无掩码时退回 bbox，避免空候选
+                    HOperatorSet.GenRectangle1(out region, rr.Row1, rr.Col1, rr.Row2, rr.Col2);
+                    return region;
+                }
+                HOperatorSet.GenEmptyRegion(out region);
                 return region;
             }
             List<MaskRun> sorted = new List<MaskRun>(runs.Length);
@@ -645,6 +493,23 @@ namespace Plugin.FastDefectCoat.Core.Detection
             HOperatorSet.GenRegionRuns(out region, new HTuple(rows.ToArray()),
                 new HTuple(colBegins.ToArray()), new HTuple(colEnds.ToArray()));
             return region;
+        }
+
+        private static void ClipRegionDifferenceInPlace(ref HObject region, HObject removeRegion)
+        {
+            if (region == null || removeRegion == null) return;
+            HObject diff = null;
+            try
+            {
+                HOperatorSet.Difference(region, removeRegion, out diff);
+                region.Dispose();
+                region = diff;
+                diff = null;
+            }
+            finally
+            {
+                diff?.Dispose();
+            }
         }
 
         private static void ClipRegionInPlace(ref HObject region, HObject clipRegion)
@@ -958,12 +823,5 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return source.CopyObj(1, -1);
         }
 
-        private struct CellRun
-        {
-            public double Row1;
-            public double Col1;
-            public double Row2;
-            public double Col2;
-        }
     }
 }

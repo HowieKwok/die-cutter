@@ -68,7 +68,11 @@ namespace DefectCoatEval
                 };
                 List<GrayRefinedDefectRegion> result = DefectInstanceConsolidator.Consolidate(
                     ps, new GrayDefectRefineOptions(), work, valid, w, h, col, w, h, 0, 0);
-                return result.Count == 1 && Math.Abs(result[0].Score - 0.65) < 1e-12;
+                return result.Count == 1 && Math.Abs(result[0].Score - 0.65) < 1e-12
+                    && result[0].LightMaskRuns != null && result[0].DarkMaskRuns != null
+                    && result[0].LightMaskRuns.Length == 5 && result[0].DarkMaskRuns.Length == 5
+                    && result[0].LightMaskRuns[0].Col1 == 4 && result[0].LightMaskRuns[0].Col2 == 8
+                    && result[0].DarkMaskRuns[0].Col1 == 9 && result[0].DarkMaskRuns[0].Col2 == 12;
             }, ref failures);
 
             CheckAdaptiveCase("consolidation-keep-separated", () =>

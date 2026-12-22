@@ -12,8 +12,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
     {
         /// <summary>弱斑匹配滤波峰值阈值（归一化 0.01~1，默认 0.15，1=关闭；内部映射为工作尺度响应阈值并按阈值缩放系数缩放）。</summary>
         public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
-        /// <summary>当前山丘标准阈值（用于候选评分时筛选主丘高度，默认 0.5）。</summary>
-        public double HillStandardThreshold { get; set; } = GrayHillDetectionParams.ObviousnessReferenceThreshold;
         /// <summary>ROI 典型灰度，用于缩放灰度阈值（未提供 ThresholdScale 时的回退口径）。</summary>
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
         /// <summary>阈值缩放系数（噪声σ/σ_ref 等价基准/73）；大于 0 时优先直接决定 b。</summary>
@@ -78,6 +76,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double Significance { get; set; }
         /// <summary>合并后候选的工作尺度并集掩码行游程（工作像素坐标，仅运行期使用；面积/轮廓离线评估与后续 UI 工具使用）。</summary>
         internal MaskRun[] WorkMaskRuns { get; set; }
+        /// <summary>合并组内亮极性成员的工作尺度掩码行游程（仅运行期使用，供候选亮子区拆分）。</summary>
+        internal MaskRun[] LightMaskRuns { get; set; }
+        /// <summary>合并组内暗极性成员的工作尺度掩码行游程（仅运行期使用，供候选暗子区拆分）。</summary>
+        internal MaskRun[] DarkMaskRuns { get; set; }
     }
 
     /// <summary>
@@ -364,9 +366,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 options == null ? GrayHillDetectionParams.DefaultWeakSpotPeakThreshold : options.WeakSpotPeakThreshold,
                 GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
             double weakLowRatio = options == null ? 0.5 : options.WeakHysteresisLowRatio;
-            double hillStandardThreshold = GrayHillDetectionParams.NormalizeThreshold(
-                options == null ? GrayHillDetectionParams.ObviousnessReferenceThreshold : options.HillStandardThreshold,
-                GrayHillDetectionParams.ObviousnessReferenceThreshold);
 
             int workW = srcW;
             int workH = srcH;
@@ -414,7 +413,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return RefineUnified(data, hill, options ?? new GrayDefectRefineOptions(),
                 work, workValid, colProfile, srcW, srcH, workW, workH,
                 originRow, originCol, gridW, gridH, heights,
-                b, weakPeakThreshold, weakLowRatio, hillStandardThreshold, scratch);
+                b, weakPeakThreshold, weakLowRatio, scratch);
         }
 
         /// <summary>收集通过边缘/折边阴影过滤的山丘候选。</summary>
@@ -472,7 +471,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             GraySurfaceData data, GrayHillDefectResult hill, GrayDefectRefineOptions options,
             float[] work, bool[] workValid, float[] colProfile, int srcW, int srcH, int workW, int workH,
             int originRow, int originCol, int gridW, int gridH, float[,] heights,
-            double b, double weakPeakThreshold, double weakLowRatio, double hillStandardThreshold, Scratch scratch)
+            double b, double weakPeakThreshold, double weakLowRatio, Scratch scratch)
         {
             List<DefectProposal> proposals = new List<DefectProposal>();
             List<GrayRefinedDefectRegion> hillRegions = new List<GrayRefinedDefectRegion>();
@@ -497,8 +496,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     GrayRefinedDefectRegion hr = hillRegions[i];
                     if (hr != null && hr.Source == GrayRefinedRegionSource.Hill)
                     {
-                        double raw = ComputeHillMaxRaw(data, hill, hillIndex, heights, hr, hillStandardThreshold, scratch);
-                        ApplyHillScore(hr, raw, hillStandardThreshold);
+                        double raw = ComputeHillMaxRaw(data, hill, hillIndex, heights, hr, scratch);
+                        ApplyHillScore(hr, raw);
                     }
                 }
             }
@@ -1083,7 +1082,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// </summary>
         /// <summary>山丘候选取最强主丘未饱和原始响应 raw（无合格主丘时回退 PeakHeight×ZRef）。</summary>
         private static double ComputeHillMaxRaw(GraySurfaceData data, GrayHillDefectResult hill,
-            HillLabelIndex index, float[,] heights, GrayRefinedDefectRegion region, double hillThreshold,
+            HillLabelIndex index, float[,] heights, GrayRefinedDefectRegion region,
             Scratch scratch)
         {
             double fallbackRaw = HeightToRawResponse(region == null ? 0 : region.PeakHeight);
@@ -1223,7 +1222,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
             // 取最强主丘的未饱和原始响应；无合格主丘时回退 PeakHeight * ZRef
             double maxRaw = 0;
             bool hasMain = false;
-            double minHeight = Math.Max(0.0, hillThreshold) - 1e-9;
+            // 主丘资格固定用评分参考基准，不随检测阈值变化
+            double minHeight = GrayHillDetectionParams.ObviousnessReferenceThreshold - 1e-9;
             for (int i = 0; i < peakHeights.Count; i++)
             {
                 if (peakHeights[i] < minHeight || peakProminences[i] < HillScoreMinProminence) continue;
@@ -1234,10 +1234,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return maxRaw;
         }
 
-        /// <summary>山丘评分：门限 raw = hillThreshold×ZRef，V=raw/门限，score 走统一明显度曲线。</summary>
-        private static void ApplyHillScore(GrayRefinedDefectRegion region, double raw, double hillThreshold)
+        /// <summary>山丘评分：门限固定为参考基准×ZRef（与检测阈值无关），V=raw/门限，score 走统一明显度曲线。</summary>
+        private static void ApplyHillScore(GrayRefinedDefectRegion region, double raw)
         {
-            double thresholdRaw = Math.Max(1e-9, GrayAnomalyEnhancer.ZRef * hillThreshold);
+            double thresholdRaw = Math.Max(1e-9, GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold);
             double v = GrayConspicuityScorer.ComputeV(raw, thresholdRaw);
             region.Significance = v;
             region.Score = GrayConspicuityScorer.MapVToScore(v);

@@ -263,7 +263,6 @@ namespace DefectCoatEval
             {
                 EnableWeakExtremumValidation = enableValidation,
                 WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
-                HillStandardThreshold = 0.5,
                 RoiBrightnessGray = 73.0,
                 AbsoluteAmplitudeThreshold = 0,
                 FlatRoiDynamicRangeThreshold = 0,

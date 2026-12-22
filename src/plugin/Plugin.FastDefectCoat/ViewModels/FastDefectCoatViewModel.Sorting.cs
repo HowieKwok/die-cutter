@@ -91,7 +91,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         {
             get
             {
-                if (!IsUiEditable) return "检测或批量执行进行中，完成后再进行人工分拣。";
+                if (!IsResultTabEnabled) return "检测或批量执行进行中，完成后再进行人工分拣。";
                 if (string.IsNullOrWhiteSpace(sortingRootPath)) return "请先设置保存根目录，再点击“误判”“漏判”或“错判”归档当前原图。";
                 if (!SortingArchiveService.IsValidRootPath(sortingRootPath))
                     return "保存根目录必须为完整绝对路径（如 D:\\样本），且不能包含非法字符。";
@@ -111,7 +111,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             sortingRootPath = NormalizeSortingRootPath(loadedPath);
             sortingSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
             sortingSaveTimer.Tick += OnSortingSaveTimerTick;
-            SelectSortingRootPathCommand = new RelayCommand(SelectSortingRootPath, () => IsUiEditable);
+            SelectSortingRootPathCommand = new RelayCommand(SelectSortingRootPath, () => IsResultTabEnabled);
             MarkMisjudgeCommand = new RelayCommand(
                 () => ArchiveCurrentImage(SortingArchiveService.MisjudgeFolderName),
                 CanArchiveCurrentImage);
@@ -150,7 +150,7 @@ namespace Plugin.FastDefectCoat.ViewModels
 
         private bool CanArchiveCurrentImage()
         {
-            if (!IsUiEditable || !SortingArchiveService.IsValidRootPath(sortingRootPath)) return false;
+            if (!IsResultTabEnabled || !SortingArchiveService.IsValidRootPath(sortingRootPath)) return false;
             return !string.IsNullOrWhiteSpace(ResolveCurrentArchiveSourcePath());
         }
 
@@ -219,7 +219,7 @@ namespace Plugin.FastDefectCoat.ViewModels
 
         private void SelectSortingRootPath()
         {
-            if (!IsUiEditable) return;
+            if (!IsResultTabEnabled) return;
             string initial = string.IsNullOrWhiteSpace(sortingRootPath) ? null : sortingRootPath;
             string folder = ModernFolderPicker.PickFolder("选择分拣归档根目录", initial);
             if (string.IsNullOrWhiteSpace(folder)) return;
@@ -233,7 +233,7 @@ namespace Plugin.FastDefectCoat.ViewModels
 
         private void ArchiveCurrentImage(string category)
         {
-            if (!IsUiEditable) return;
+            if (!IsResultTabEnabled) return;
             if (string.IsNullOrWhiteSpace(sortingRootPath))
             {
                 SetSortingStatus("归档失败：请先设置保存根目录。");

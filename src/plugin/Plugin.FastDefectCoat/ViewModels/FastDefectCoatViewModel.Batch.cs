@@ -259,6 +259,10 @@ namespace Plugin.FastDefectCoat.ViewModels
         /// <summary>界面参数与单图操作是否可用；批量运行、检测执行或扫描文件夹时统一锁定。</summary>
         public bool IsUiEditable => !isClosed && !isDetectionBusy && !isFolderScanning && batchState == BatchRunState.Idle;
 
+        /// <summary>结果类页面（输出结果/特征输出/分拣）是否可切换与操作；批量暂停且当前张收尾后放开，运行中或扫描/检测时锁定。</summary>
+        public bool IsResultTabEnabled => !isClosed && !isDetectionBusy && !isFolderScanning
+            && (batchState == BatchRunState.Idle || batchState == BatchRunState.Paused);
+
         /// <summary>批量结果表当前绑定的集合，切换缓存时整表一次性通知，避免逐行刷新闪烁。</summary>
         public ObservableCollection<BatchRecordRow> ActiveBatchRecords => activeBatchRecords;
 
@@ -321,6 +325,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             ClearBatchRecordsCore();
             halconView?.SetRedrawSuspended(false);
             halconView?.SetInteractionSuspended(false);
+            halconView?.SetOriginalViewEnabled(true);
+            halconView?.SetOriginalMode(false);
             NotifyBatchStateChanged();
             ResetSortingForRebind();
         }
@@ -363,12 +369,14 @@ namespace Plugin.FastDefectCoat.ViewModels
             OnPropertyChanged(nameof(BatchPauseActionText));
             OnPropertyChanged(nameof(IsBatchActive));
             OnPropertyChanged(nameof(IsUiEditable));
+            OnPropertyChanged(nameof(IsResultTabEnabled));
             RefreshBatchCommandStates();
         }
 
         private void NotifyUiEditableChanged()
         {
             OnPropertyChanged(nameof(IsUiEditable));
+            OnPropertyChanged(nameof(IsResultTabEnabled));
             RefreshBatchCommandStates();
         }
 
@@ -665,6 +673,8 @@ namespace Plugin.FastDefectCoat.ViewModels
             batchCts = cts;
             batchState = BatchRunState.Running;
             halconView?.SetInteractionSuspended(true);
+            // 批量运行中禁用按住查看原图，避免与后台检测/导出并发重绘；暂停时再放开
+            halconView?.SetOriginalViewEnabled(false);
             NotifyBatchStateChanged();
             OnPropertyChanged(nameof(BatchSelectedAction));
             OnPropertyChanged(nameof(BatchButtonText));
@@ -681,6 +691,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         {
             if (batchState != BatchRunState.Running) return;
             BatchState = BatchRunState.Paused;
+            halconView?.SetOriginalViewEnabled(true);
             StatusText = "批量执行已暂停。";
             AddDebug(StatusText);
             RequestBatchExporterFlush();
@@ -690,6 +701,7 @@ namespace Plugin.FastDefectCoat.ViewModels
         {
             if (batchState != BatchRunState.Paused) return;
             BatchState = BatchRunState.Running;
+            halconView?.SetOriginalViewEnabled(false);
             StatusText = "批量执行继续。";
             AddDebug(StatusText);
         }
@@ -854,6 +866,8 @@ namespace Plugin.FastDefectCoat.ViewModels
                     isDetectionBusy = false;
                     halconView?.SetRedrawSuspended(false);
                     halconView?.SetInteractionSuspended(false);
+                    halconView?.SetOriginalViewEnabled(true);
+                    halconView?.SetOriginalMode(false);
                     batchSelectedAction = BatchAction.Pause;
                     batchState = BatchRunState.Idle;
                     NotifyBatchStateChanged();
@@ -1140,6 +1154,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             if (generation != batchGeneration) return;
             isDetectionBusy = busy;
             OnPropertyChanged(nameof(IsUiEditable));
+            OnPropertyChanged(nameof(IsResultTabEnabled));
             RefreshBatchCommandStates();
         }
 

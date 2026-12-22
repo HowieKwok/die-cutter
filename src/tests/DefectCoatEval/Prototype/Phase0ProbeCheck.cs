@@ -188,7 +188,6 @@ namespace DefectCoatEval
             GrayDefectRefineOptions probRefine = new GrayDefectRefineOptions
             {
                 WeakSpotPeakThreshold = probWeakThreshold,
-                HillStandardThreshold = probHillThreshold,
                 RoiBrightnessGray = probData.RoiBrightnessGray,
                 ThresholdScale = probData.ThresholdScale,
                 EnableWeakExtremumValidation = true

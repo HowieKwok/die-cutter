@@ -268,7 +268,7 @@
                 </Grid.RowDefinitions>
                 <TextBlock Text="缺陷检测参数与输出" FontWeight="Bold" Margin="0,0,0,10"/>
                 <TabControl Grid.Row="1">
-                    <TabItem Header="基础参数" IsEnabled="{Binding IsUiEditable}">
+                    <TabItem Header="基础参数" IsEnabled="{Binding IsResultTabEnabled}">
                         <Border Background="{StaticResource PanelBg2}" Padding="10">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
@@ -400,7 +400,7 @@
                         </Border>
                     </TabItem>
 
-                    <TabItem Header="输出结果" IsEnabled="{Binding IsUiEditable}">
+                    <TabItem Header="输出结果" IsEnabled="{Binding IsResultTabEnabled}">
                         <Border Background="{StaticResource PanelBg2}" Padding="10">
                             <DataGrid ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedResult, Mode=TwoWay}" AutoGenerateColumns="False">
                                 <DataGrid.Columns>
@@ -420,7 +420,7 @@
                         </Border>
                     </TabItem>
 
-                    <TabItem Header="特征输出" IsEnabled="{Binding IsUiEditable}">
+                    <TabItem Header="特征输出" IsEnabled="{Binding IsResultTabEnabled}">
                         <Border Background="{StaticResource PanelBg2}" Padding="10">
                             <Grid>
                                 <Grid.RowDefinitions>
@@ -494,7 +494,7 @@
                         </Border>
                     </TabItem>
 
-                    <TabItem Header="分拣" IsEnabled="{Binding IsUiEditable}">
+                    <TabItem Header="分拣" IsEnabled="{Binding IsResultTabEnabled}">
                         <Border Background="{StaticResource PanelBg2}" Padding="10">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>

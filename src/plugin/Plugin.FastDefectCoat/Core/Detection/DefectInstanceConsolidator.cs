@@ -196,6 +196,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 rep.Region.Col1 = minCol;
                 rep.Region.Col2 = maxCol;
                 rep.Region.WorkMaskRuns = BuildUnionRuns(kv.Value);
+                // 复合候选同时保留成员按极性的掩码，供候选亮/暗子区完整拆分
+                rep.Region.LightMaskRuns = BuildUnionRuns(kv.Value, 1);
+                rep.Region.DarkMaskRuns = BuildUnionRuns(kv.Value, -1);
                 reps.Add(new KeyValuePair<int, DefectProposal>(rep.Order, rep));
             }
             reps.Sort((x, y) => x.Key.CompareTo(y.Key));
@@ -211,16 +214,26 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>合并组内所有提案掩码为工作尺度并集行游程（按行合并重叠/相邻区间，避免重复计数）。</summary>
         private static MaskRun[] BuildUnionRuns(List<DefectProposal> group)
         {
+            return BuildUnionRuns(group, 0);
+        }
+
+        /// <summary>按极性过滤（0=全部，1=亮，-1=暗）后合并组内掩码为工作尺度并集行游程。</summary>
+        private static MaskRun[] BuildUnionRuns(List<DefectProposal> group, int polarity)
+        {
             if (group == null || group.Count == 0) return new MaskRun[0];
             if (group.Count == 1)
             {
-                MaskRun[] single = group[0].Runs;
+                DefectProposal only = group[0];
+                if (polarity != 0 && only.IsLight != (polarity > 0)) return new MaskRun[0];
+                MaskRun[] single = only.Runs;
                 return single == null ? new MaskRun[0] : single;
             }
             List<MaskRun> all = new List<MaskRun>();
             for (int i = 0; i < group.Count; i++)
             {
-                MaskRun[] runs = group[i].Runs;
+                DefectProposal member = group[i];
+                if (polarity != 0 && member.IsLight != (polarity > 0)) continue;
+                MaskRun[] runs = member.Runs;
                 if (runs == null) continue;
                 for (int k = 0; k < runs.Length; k++)
                     if (runs[k].Col2 >= runs[k].Col1) all.Add(runs[k]);

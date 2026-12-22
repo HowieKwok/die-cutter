@@ -121,7 +121,6 @@ namespace DefectCoatEval
                 GrayDefectRefineOptions refineOpt = new GrayDefectRefineOptions
                 {
                     WeakSpotPeakThreshold = weakPeak,
-                    HillStandardThreshold = opt.TStd,
                     RoiBrightnessGray = resolvedBrightness,
                     ThresholdScale = thresholdScale,
                     EnableWeakExtremumValidation = opt.WeakExtremumEnabled
@@ -205,7 +204,6 @@ namespace DefectCoatEval
                         GrayDefectRefineOptions refineOpt = new GrayDefectRefineOptions
                         {
                             WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
-                            HillStandardThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold,
                             RoiBrightnessGray = resolvedBrightness,
                             ThresholdScale = thresholdScale,
                             EnableWeakExtremumValidation = true

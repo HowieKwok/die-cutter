@@ -142,6 +142,24 @@ namespace DefectCoatEval
                 return true;
             }, ref failures);
 
+            CheckAdaptiveCase("score-hill-independent-of-advanced-threshold", () =>
+            {
+                const int w = 640, h = 400;
+                byte[] img = MakeCheckBackground(w, h, 17);
+                DrawCheckDefect(img, w, 296, 328, 176, 208, 26);
+                double[] thresholds = { 0.30, 0.50, 0.70 };
+                double baseScore = -1;
+                foreach (double t in thresholds)
+                {
+                    GrayRefinedDefectRegion hit = FindScoreRegionNear(
+                        RunScoreSyntheticDetect(img, w, h, true, t), 312, 192, 40);
+                    if (hit == null || hit.Source != GrayRefinedRegionSource.Hill) return false;
+                    if (baseScore < 0) baseScore = hit.Score;
+                    else if (Math.Abs(hit.Score - baseScore) > 1e-12) return false;
+                }
+                return baseScore >= 0;
+            }, ref failures);
+
             CheckAdaptiveCase("score-injection-polarity-symmetric", () =>
             {
                 const int w = 640, h = 400;
@@ -185,18 +203,17 @@ namespace DefectCoatEval
             return failures == 0 ? 0 : 1;
         }
 
-        private static List<GrayRefinedDefectRegion> RunScoreSyntheticDetect(byte[] img, int w, int h, bool includeHill = true)
+        private static List<GrayRefinedDefectRegion> RunScoreSyntheticDetect(byte[] img, int w, int h, bool includeHill = true,
+            double hillThreshold = GrayHillDetectionParams.ObviousnessReferenceThreshold)
         {
             GrayRoiSource source = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = img };
             GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, 128, CancellationToken.None,
                 GrayFeatureEnhancer.DefaultContrast, GrayAnomalyEnhancer.AutoRoiBrightnessGray, true, false, true);
-            GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(
-                GrayHillDetectionParams.ObviousnessReferenceThreshold);
+            GrayHillDefectOptions hillOptions = GrayHillDetectionParams.BuildOptions(hillThreshold);
             GrayHillDefectResult hill = includeHill ? GrayHillDefectAnalyzer.Detect(data, hillOptions, CancellationToken.None) : null;
             GrayDefectRefineOptions refineOptions = new GrayDefectRefineOptions
             {
                 WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
-                HillStandardThreshold = hillOptions.StandardThreshold,
                 RoiBrightnessGray = data.RoiBrightnessGray > 0 ? data.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
                 ThresholdScale = data.ThresholdScale > 0 ? data.ThresholdScale : 1.0,
                 EnableWeakExtremumValidation = true

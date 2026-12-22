@@ -36,7 +36,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         /// <summary>噪声σ参考基准（离线标定的 OK 图噪声σ中位数）。</summary>
         public double NoiseReferenceSigma { get => noiseReferenceSigma; set => SetValue(ref noiseReferenceSigma, value); }
-        /// <summary>山丘标准阈值 [0,1]：|h| 严格大于该值的峰才可能成为缺陷种子。修改会改变分数归一基准。</summary>
+        /// <summary>山丘标准阈值 [0,1]：|h| 严格大于该值的峰才可能成为缺陷种子；只影响候选集合，不改变分数（评分基准固定 0.50）。</summary>
         public double HillStandardThreshold { get => hillStandardThreshold; set => SetValue(ref hillStandardThreshold, value); }
         /// <summary>弱斑匹配滤波峰值阈值（0.01~1，默认 0.15，1=关闭弱斑）。</summary>
         public double WeakSpotPeakThreshold { get => weakSpotPeakThreshold; set => SetValue(ref weakSpotPeakThreshold, value); }
@@ -168,7 +168,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return new GrayDefectRefineOptions
             {
                 WeakSpotPeakThreshold = p.WeakSpotPeakThreshold,
-                HillStandardThreshold = p.HillStandardThreshold,
                 AbsoluteAmplitudeThreshold = p.AbsoluteAmplitudeThreshold,
                 ConsolidationMaskCoverageMin = p.ConsolidationMaskCoverageMin,
                 GrayMergeMaxDiff = p.GrayMergeMaxDiff,

@@ -59,7 +59,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return s;
         }
 
-        /// <summary>内部固定山丘标准阈值（h=0.5，raw z=8.55）：生产检测与三维显示共用，不随界面 S 变化。</summary>
+        /// <summary>山丘评分固定参考基准（h=0.5，raw z=8.55）兼默认检测阈值：评分归一与主丘资格始终用它，不随高级检测阈值或界面 S 变化。</summary>
         public const double ObviousnessReferenceThreshold = 0.50;
 
         /// <summary>候选分数上限：分数单调趋近但永不等于 1。</summary>
