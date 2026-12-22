@@ -6,7 +6,6 @@
         xmlns:localModelsComm="clr-namespace:FrameCommunity.公共类;assembly=FrameCommunity"
         xmlns:ctrl="clr-namespace:FrameCommunity.UserControls;assembly=FrameCommunity"
         xmlns:i="http://schemas.microsoft.com/xaml/behaviors"
-        MinWidth="1200" MinHeight="720"
         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
         Background="{DynamicResource Surface.Canvas}" Foreground="{DynamicResource Text.Primary}">
     <UserControl.Resources>
@@ -101,9 +100,9 @@
 
     <Grid Margin="10">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="1.6*" MinWidth="760"/>
+            <ColumnDefinition Width="1.6*" MinWidth="340"/>
             <ColumnDefinition Width="8"/>
-            <ColumnDefinition Width="0.82*" MinWidth="450"/>
+            <ColumnDefinition Width="0.82*" MinWidth="400"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
