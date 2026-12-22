@@ -111,6 +111,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
                     OnPropertyChanged(nameof(CurrentImagePath));
                     OnPropertyChanged(nameof(CurrentImageDisplayPath));
                     OnPropertyChanged(nameof(CurrentImageIndexText));
+                    OnSortingCurrentImageChanged();
                 }
             }
         }
@@ -296,11 +297,14 @@ namespace Plugin.BatchDefectCoat.ViewModels
             FolderPath = "未加载文件夹";
             FolderImageCount = 0;
             CurrentFolderIndex = -1;
+            loadedImageObject = null;
+            loadedImagePath = null;
             CurrentImagePath = "--";
             ClearBatchRecordsCore();
             halconView?.SetRedrawSuspended(false);
             halconView?.SetInteractionSuspended(false);
             NotifyBatchStateChanged();
+            ResetSortingForRebind();
         }
 
         /// <summary>页面关闭时停止批量任务、文件夹扫描和配置监听，防止后台续体访问已释放控件。</summary>
@@ -364,6 +368,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             (LoadParamsCommand as RelayCommand)?.RaiseCanExecuteChanged();
             (ShowRuleSettingsCommand as RelayCommand)?.RaiseCanExecuteChanged();
             (SelectFeatureRulePathCommand as RelayCommand)?.RaiseCanExecuteChanged();
+            RefreshSortingCommandStates();
         }
 
         #region 文件夹加载与导航

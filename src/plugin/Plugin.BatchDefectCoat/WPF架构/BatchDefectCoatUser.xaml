@@ -588,6 +588,56 @@
                         </Border>
                     </TabItem>
 
+                    <TabItem Header="分拣" IsEnabled="{Binding IsUiEditable}">
+                        <Border Background="{StaticResource PanelBg2}" Padding="10">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <TextBlock Text="人工审核分拣：只把当前原图复制归档，不修改检测结果；保存根目录下按“误判/”“漏判/”“错判/”分类，文件名保持不变。"
+                                               TextWrapping="Wrap" Margin="0,0,0,8" Foreground="{StaticResource LineCyan}"/>
+                                    <GroupBox Header="保存路径设置" Style="{StaticResource GroupBoxStyle}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="保存根目录" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBox Grid.Column="1" Height="28" VerticalAlignment="Center" ToolTip="{Binding SortingRootPath}"
+                                                     Text="{Binding SortingRootPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                            <Button Grid.Column="2" Content="选择" Command="{Binding SelectSortingRootPathCommand}" MinWidth="70" Margin="8,0,0,0"/>
+                                        </Grid>
+                                    </GroupBox>
+                                    <GroupBox Header="人工审核分拣" Style="{StaticResource GroupBoxStyle}">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Content="误判" Command="{Binding MarkMisjudgeCommand}" MinWidth="120" Height="36" Margin="0,0,12,0"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="OK 图误检出有缺陷：复制当前原图到 保存根目录\误判\"/>
+                                                <Button Content="漏判" Command="{Binding MarkMissedCommand}" MinWidth="120" Height="36"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="实际有缺陷但判为 OK，或仍有其他缺陷未检出：复制当前原图到 保存根目录\漏判\"/>
+                                                <Button Content="错判" Command="{Binding MarkWrongJudgeCommand}" MinWidth="120" Height="36" Margin="12,0,0,0"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="缺陷图检出缺陷，但标记的缺陷位置不对，或位置对但分数虚高/虚低：复制当前原图到 保存根目录\错判\"/>
+                                            </StackPanel>
+                                            <TextBlock Margin="0,10,0,0" TextWrapping="Wrap" Opacity="0.82">
+                                                <Run Text="误判：OK 图误检出有缺陷。"/><LineBreak/>
+                                                <Run Text="漏判：实际有缺陷但判为 OK，或仍有其他缺陷未检出。"/><LineBreak/>
+                                                <Run Text="错判：缺陷图检出缺陷，但标记的缺陷位置不对，或位置对但分数虚高/虚低。"/><LineBreak/>
+                                                <Run Text="归档仅复制当前原图，不修改检测结果和参数。"/>
+                                            </TextBlock>
+                                            <TextBlock Margin="0,8,0,0" Text="{Binding SortingHintText}" TextWrapping="Wrap" Foreground="{StaticResource LineCyan}"/>
+                                        </StackPanel>
+                                    </GroupBox>
+                                    <TextBlock Margin="0,0,0,4" TextTrimming="CharacterEllipsis" ToolTip="{Binding SortingSourceText}">
+                                        <Run Text="当前原图："/><Run Text="{Binding SortingSourceText, Mode=OneWay}"/>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding SortingStatusText}" TextWrapping="Wrap" Foreground="{StaticResource LineCyan}"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </TabItem>
+
                     <TabItem Header="批量记录">
                         <Border Background="{StaticResource PanelBg2}" Padding="10">
                             <Grid>

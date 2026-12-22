@@ -87,6 +87,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
         private ClassifyResultWindow classifyResultWindow;
         /// <summary>界面调试用的最近一次手动加载图像路径，不写入 ParamsDefectCoat，正式插件运行只依赖 Params.ho_Image。</summary>
         private string loadedImagePath;
+        /// <summary>与 loadedImagePath 对应的已加载 HObject 引用，用于检测宿主是否替换了输入图像。</summary>
+        private HObject loadedImageObject;
         /// <summary>最近一次检测耗时显示文本，只用于界面状态栏，不写入参数文件。</summary>
         private string runElapsedText = "耗时：-- ms";
 
@@ -154,6 +156,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             graySurface = new GraySurfaceController(OnGraySurfaceVisibilityChanged, AddDebug);
             graySurface.HillOverlayChanged += OnHillOverlayChanged;
             InitializeBatchFeature();
+            InitializeSortingFeature();
             AddDebug("模块初始化完成。");
         }
 
@@ -567,6 +570,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         public void RefreshBindings()
         {
+            if (!IsLoadedImageStillCurrent())
+                InvalidateImagePathForExternalExecution();
             OnPropertyChanged(nameof(Params));
             OnPropertyChanged(nameof(PluginParams));
             OnPropertyChanged(nameof(EnableMaskRoi));
@@ -706,6 +711,8 @@ namespace Plugin.BatchDefectCoat.ViewModels
         /// </summary>
         public void OnPluginExecutedFromOutside(PluginExecuteCompletedEventArgs e)
         {
+            if (!IsLoadedImageStillCurrent())
+                InvalidateImagePathForExternalExecution();
             if (!IsUiEditable) return;
             RefreshResultCollectionsFromParams();
             halconView?.SyncRoiFromParams(Params);
@@ -801,6 +808,7 @@ namespace Plugin.BatchDefectCoat.ViewModels
             DeleteMaskRoiCommand = null;
             RebuildPartitionsCommand = null;
             NormalizePartitionsCommand = null;
+            ClearSortingCommands();
 
 
 
@@ -893,8 +901,13 @@ namespace Plugin.BatchDefectCoat.ViewModels
             ClearResults();
             halconView?.ClearImage();
             Params.ReleaseOwnedInputImage();
+            loadedImageObject = null;
+            loadedImagePath = null;
+            if (!string.Equals(CurrentImagePath, "--", StringComparison.Ordinal))
+                CurrentImagePath = "--";
             HOperatorSet.ReadImage(out Params.ho_Image, filePath);
             Params.OwnsInputImage = true;
+            loadedImageObject = Params.ho_Image;
             loadedImagePath = filePath;
             CurrentImagePath = filePath;
             ImageName = Path.GetFileName(filePath);
