@@ -78,6 +78,9 @@
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayDefectRefiner.cs">
       <Link>Algo\GrayDefectRefiner.cs</Link>
     </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayDefectGeometryRefiner.cs">
+      <Link>Algo\GrayDefectGeometryRefiner.cs</Link>
+    </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayStructureRegionAnalyzer.cs">
       <Link>Algo\GrayStructureRegionAnalyzer.cs</Link>
     </Compile>

@@ -106,6 +106,15 @@ namespace DefectCoatEval
             public int HillCells;
             public int BridgeCells;
             public bool MatchedGt;
+            /// <summary>源图核心几何（与插件主图绘制口径一致）：圆心与 HALCON 口径旋转矩形。</summary>
+            public bool HasGeometry;
+            public double CenterRow;
+            public double CenterCol;
+            public double RectRow;
+            public double RectCol;
+            public double RectPhi;
+            public double RectLength1;
+            public double RectLength2;
         }
 
         private sealed class EvalRecord
@@ -2668,25 +2677,53 @@ namespace DefectCoatEval
                                 Color color = region.Bright
                                     ? Color.FromArgb(255, 72, 72)
                                     : Color.FromArgb(0, 220, 255);
+                                float lx = region.Col1 * sx;
+                                float ly = region.Row1 * sy;
                                 using (Pen pen = new Pen(color, 2.5f))
                                 {
-                                    float x0 = region.Col1 * sx;
-                                    float y0 = region.Row1 * sy;
-                                    float x1 = region.Col2 * sx;
-                                    float y1 = region.Row2 * sy;
-                                    if (x1 - x0 < 4f) x1 = x0 + 4f;
-                                    if (y1 - y0 < 4f) y1 = y0 + 4f;
-                                    g.DrawRectangle(pen, x0, y0, x1 - x0, y1 - y0);
-                                    float px = region.PeakCol * sx;
-                                    float py = region.PeakRow * sy;
-                                    g.DrawEllipse(pen, px - 4f, py - 4f, 8f, 8f);
+                                    if (region.HasGeometry)
+                                    {
+                                        // 与插件主图一致：绘制主缺陷核心主轴旋转矩形 + 能量中心圆
+                                        double cosPhi = Math.Cos(region.RectPhi);
+                                        double sinPhi = Math.Sin(region.RectPhi);
+                                        // HALCON gen_rectangle2 口径：主轴方向 (col=cosφ, row=-sinφ)，次轴 (col=sinφ, row=cosφ)
+                                        double axX = cosPhi * region.RectLength1, axY = -sinPhi * region.RectLength1;
+                                        double bxX = sinPhi * region.RectLength2, byY = cosPhi * region.RectLength2;
+                                        double cx = region.RectCol, cy = region.RectRow;
+                                        PointF[] pts = new PointF[4];
+                                        pts[0] = new PointF((float)((cx + axX + bxX) * sx), (float)((cy + axY + byY) * sy));
+                                        pts[1] = new PointF((float)((cx - axX + bxX) * sx), (float)((cy - axY + byY) * sy));
+                                        pts[2] = new PointF((float)((cx - axX - bxX) * sx), (float)((cy - axY - byY) * sy));
+                                        pts[3] = new PointF((float)((cx + axX - bxX) * sx), (float)((cy + axY - byY) * sy));
+                                        g.DrawPolygon(pen, pts);
+                                        float px = (float)(region.CenterCol * sx);
+                                        float py = (float)(region.CenterRow * sy);
+                                        float radius = Math.Max(2.5f, (float)(8.0 * sx));
+                                        g.DrawEllipse(pen, px - radius, py - radius, radius * 2f, radius * 2f);
+                                        float minX = Math.Min(Math.Min(pts[0].X, pts[1].X), Math.Min(pts[2].X, pts[3].X));
+                                        float minY = Math.Min(Math.Min(pts[0].Y, pts[1].Y), Math.Min(pts[2].Y, pts[3].Y));
+                                        lx = minX;
+                                        ly = minY;
+                                    }
+                                    else
+                                    {
+                                        float x0 = region.Col1 * sx;
+                                        float y0 = region.Row1 * sy;
+                                        float x1 = region.Col2 * sx;
+                                        float y1 = region.Row2 * sy;
+                                        if (x1 - x0 < 4f) x1 = x0 + 4f;
+                                        if (y1 - y0 < 4f) y1 = y0 + 4f;
+                                        g.DrawRectangle(pen, x0, y0, x1 - x0, y1 - y0);
+                                        float px = region.PeakCol * sx;
+                                        float py = region.PeakRow * sy;
+                                        g.DrawEllipse(pen, px - 4f, py - 4f, 8f, 8f);
+                                    }
                                 }
                                 string label = (region.Bright ? "亮" : "暗") + " "
                                     + region.SignedPeak.ToString("+0.00;-0.00", CultureInfo.InvariantCulture);
                                 SizeF size = g.MeasureString(label, font);
-                                float lx = region.Col1 * sx;
-                                float ly = region.Row1 * sy - size.Height - 1f;
-                                if (ly < 0f) ly = region.Row1 * sy + 1f;
+                                ly -= size.Height + 1f;
+                                if (ly < 0f) ly += size.Height + 1f;
                                 if (lx + size.Width > outW) lx = Math.Max(0f, outW - size.Width);
                                 using (SolidBrush bg = new SolidBrush(Color.FromArgb(170, 0, 0, 0)))
                                 using (SolidBrush fg = new SolidBrush(color))
@@ -2861,7 +2898,7 @@ namespace DefectCoatEval
         {
             using (StreamWriter sw = new StreamWriter(path, false, new UTF8Encoding(true)))
             {
-                sw.WriteLine("group,file,result,regionId,minCol,maxCol,minRow,maxRow,peakCol,peakRow,peakHeight,signedPeak,bright,areaPx2,hillCells,bridgeCells,matchedGt");
+                sw.WriteLine("group,file,result,regionId,minCol,maxCol,minRow,maxRow,peakCol,peakRow,peakHeight,signedPeak,bright,areaPx2,hillCells,bridgeCells,matchedGt,hasGeometry,centerCol,centerRow,rectCol,rectRow,rectPhi,rectLength1,rectLength2");
                 foreach (EvalRecord rec in records)
                 {
                     foreach (RegionInfo r in rec.Regions)
@@ -2882,7 +2919,15 @@ namespace DefectCoatEval
                             r.AreaPx2.ToString(CultureInfo.InvariantCulture),
                             r.HillCells.ToString(CultureInfo.InvariantCulture),
                             r.BridgeCells.ToString(CultureInfo.InvariantCulture),
-                            r.MatchedGt ? "1" : "0"
+                            r.MatchedGt ? "1" : "0",
+                            r.HasGeometry ? "1" : "0",
+                            r.CenterCol.ToString("F2", CultureInfo.InvariantCulture),
+                            r.CenterRow.ToString("F2", CultureInfo.InvariantCulture),
+                            r.RectCol.ToString("F2", CultureInfo.InvariantCulture),
+                            r.RectRow.ToString("F2", CultureInfo.InvariantCulture),
+                            r.RectPhi.ToString("F4", CultureInfo.InvariantCulture),
+                            r.RectLength1.ToString("F2", CultureInfo.InvariantCulture),
+                            r.RectLength2.ToString("F2", CultureInfo.InvariantCulture)
                         }));
                     }
                 }

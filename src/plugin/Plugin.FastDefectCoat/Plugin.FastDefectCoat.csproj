@@ -96,6 +96,7 @@
     <Compile Include="Core\Detection\DefectDetectResult.cs" />
     <Compile Include="Core\Detection\DefectRoiFollowTransformer.cs" />
     <Compile Include="Core\Detection\GrayDefectRefiner.cs" />
+    <Compile Include="Core\Detection\GrayDefectGeometryRefiner.cs" />
     <Compile Include="Core\Detection\GrayStructureRegionAnalyzer.cs" />
     <Compile Include="Core\Detection\GrayProfileOwnershipArbiter.cs" />
     <Compile Include="Core\Detection\GrayHillDefectDetector.cs" />

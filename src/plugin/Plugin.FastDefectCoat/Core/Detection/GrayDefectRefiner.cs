@@ -74,6 +74,22 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double Score { get; set; }
         /// <summary>内部中间量：门限相对幅值倍数 V（V=1 为最小可报缺陷门限，与 Score 单调对应；仅离线标定/诊断使用，不对外输出）。</summary>
         public double Significance { get; set; }
+        /// <summary>显示/定位用缺陷中心行坐标（源图像素坐标，主成员核心能量加权中心）。</summary>
+        public double CenterRow { get; set; }
+        /// <summary>显示/定位用缺陷中心列坐标（源图像素坐标）。</summary>
+        public double CenterCol { get; set; }
+        /// <summary>显示用旋转矩形中心行坐标（与 CenterRow 一致，源图像素坐标）。</summary>
+        public double RectRow { get; set; }
+        /// <summary>显示用旋转矩形中心列坐标（与 CenterCol 一致，源图像素坐标）。</summary>
+        public double RectCol { get; set; }
+        /// <summary>显示用旋转矩形角度（弧度，HALCON gen_rectangle2 口径：Length1 轴方向为 (col=cosφ, row=-sinφ)）。</summary>
+        public double RectPhi { get; set; }
+        /// <summary>显示用旋转矩形半长边（沿 Rectangle1 主轴，源图像素）。</summary>
+        public double RectLength1 { get; set; }
+        /// <summary>显示用旋转矩形半短边（垂直于主轴，源图像素）。</summary>
+        public double RectLength2 { get; set; }
+        /// <summary>是否已计算源图分辨率显示几何（旧路径或兜底失败时为 false）。</summary>
+        public bool HasGeometry { get; set; }
         /// <summary>合并后候选的工作尺度并集掩码行游程（工作像素坐标，仅运行期使用；面积/轮廓离线评估与后续 UI 工具使用）。</summary>
         internal MaskRun[] WorkMaskRuns { get; set; }
         /// <summary>合并组内亮极性成员的工作尺度掩码行游程（仅运行期使用，供候选亮子区拆分）。</summary>
@@ -413,7 +429,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return RefineUnified(data, hill, options ?? new GrayDefectRefineOptions(),
                 work, workValid, colProfile, srcW, srcH, workW, workH,
                 originRow, originCol, gridW, gridH, heights,
-                b, weakPeakThreshold, weakLowRatio, scratch);
+                b, weakPeakThreshold, weakLowRatio, scratch, pixelSource);
         }
 
         /// <summary>收集通过边缘/折边阴影过滤的山丘候选。</summary>
@@ -471,7 +487,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             GraySurfaceData data, GrayHillDefectResult hill, GrayDefectRefineOptions options,
             float[] work, bool[] workValid, float[] colProfile, int srcW, int srcH, int workW, int workH,
             int originRow, int originCol, int gridW, int gridH, float[,] heights,
-            double b, double weakPeakThreshold, double weakLowRatio, Scratch scratch)
+            double b, double weakPeakThreshold, double weakLowRatio, Scratch scratch, GrayRoiSource pixelSource)
         {
             List<DefectProposal> proposals = new List<DefectProposal>();
             List<GrayRefinedDefectRegion> hillRegions = new List<GrayRefinedDefectRegion>();
@@ -558,6 +574,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork))
                     consolidated.RemoveAt(i);
             }
+            // 源图分辨率显示几何精修：圆心/矩形中心取自主成员核心能量中心，矩形长轴贴合主缺陷中轴
+            GrayDefectGeometryRefiner.Apply(data, pixelSource, consolidated,
+                workW, workH, srcW, srcH, originRow, originCol, colProfile, work, workValid);
             return consolidated;
         }
 

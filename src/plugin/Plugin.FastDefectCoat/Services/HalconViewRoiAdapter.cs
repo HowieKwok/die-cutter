@@ -263,10 +263,25 @@ namespace Plugin.FastDefectCoat.Services
                 bool light = !string.IsNullOrEmpty(item.Polarity)
                     && item.Polarity.IndexOf("亮", StringComparison.Ordinal) >= 0;
                 bool hasRotatedRect = false;
+                double centerRow = item.Row, centerCol = item.Column;
                 double rectRow = item.Row, rectCol = item.Column, rectPhi = 0, rectL1 = 0, rectL2 = 0;
                 double labelRow = Math.Max(0, item.Row - height / 2.0);
                 double labelCol = Math.Max(0, item.Column - width / 2.0);
-                if (HasObject(item.Region))
+                // 优先使用检测层输出的源图核心几何，避免并集掩码 Region 把圆心/矩形中心带偏
+                if (TryReadGeometry(item, out double gCenterRow, out double gCenterCol,
+                        out double gRectRow, out double gRectCol, out double gRectPhi,
+                        out double gRectL1, out double gRectL2))
+                {
+                    centerRow = gCenterRow;
+                    centerCol = gCenterCol;
+                    rectRow = gRectRow;
+                    rectCol = gRectCol;
+                    rectPhi = gRectPhi;
+                    rectL1 = Math.Max(0.5, gRectL1);
+                    rectL2 = Math.Max(0.5, gRectL2);
+                    hasRotatedRect = true;
+                }
+                else if (HasObject(item.Region))
                 {
                     try
                     {
@@ -282,17 +297,20 @@ namespace Plugin.FastDefectCoat.Services
                             rectL1 = Math.Max(0.5, l1Tuple.D);
                             rectL2 = Math.Max(0.5, l2Tuple.D);
                             hasRotatedRect = true;
-                            // 最小外接旋转矩形的轴对齐外框左上角，作为标签锚点
-                            double cs = Math.Abs(Math.Cos(rectPhi));
-                            double sn = Math.Abs(Math.Sin(rectPhi));
-                            labelRow = Math.Max(0, rectRow - (rectL1 * sn + rectL2 * cs));
-                            labelCol = Math.Max(0, rectCol - (rectL1 * cs + rectL2 * sn));
                         }
                     }
                     catch
                     {
                         hasRotatedRect = false;
                     }
+                }
+                if (hasRotatedRect)
+                {
+                    // 旋转矩形的轴对齐外框左上角，作为标签锚点
+                    double cs = Math.Abs(Math.Cos(rectPhi));
+                    double sn = Math.Abs(Math.Sin(rectPhi));
+                    labelRow = Math.Max(0, rectRow - (rectL1 * sn + rectL2 * cs));
+                    labelCol = Math.Max(0, rectCol - (rectL1 * cs + rectL2 * sn));
                 }
                 labels.Add(new CandidateScoreLabel
                 {
@@ -301,8 +319,8 @@ namespace Plugin.FastDefectCoat.Services
                     ColorName = light ? "red" : "cyan",
                     Row1 = labelRow,
                     Col1 = labelCol,
-                    CenterRow = item.Row,
-                    CenterCol = item.Column,
+                    CenterRow = centerRow,
+                    CenterCol = centerCol,
                     HasRotatedRect = hasRotatedRect,
                     RectRow = rectRow,
                     RectCol = rectCol,
@@ -312,6 +330,35 @@ namespace Plugin.FastDefectCoat.Services
                 });
             }
             return labels;
+        }
+
+        /// <summary>读取检测层写入候选特征袋的源图核心几何；缺失或非有限时返回 false 走旧 Region 兜底。</summary>
+        private static bool TryReadGeometry(NgDefectResult item,
+            out double centerRow, out double centerCol,
+            out double rectRow, out double rectCol, out double rectPhi,
+            out double rectL1, out double rectL2)
+        {
+            centerRow = centerCol = rectRow = rectCol = rectPhi = rectL1 = rectL2 = 0;
+            if (item == null || item.Features == null) return false;
+            if (!item.Features.TryGet(GrayDefectGeometryRefiner.ValidKey, out double valid) || valid <= 0.5)
+                return false;
+            if (!item.Features.TryGet(GrayDefectGeometryRefiner.RectRowKey, out rectRow)
+                || !item.Features.TryGet(GrayDefectGeometryRefiner.RectColKey, out rectCol)
+                || !item.Features.TryGet(GrayDefectGeometryRefiner.RectPhiKey, out rectPhi)
+                || !item.Features.TryGet(GrayDefectGeometryRefiner.RectLength1Key, out rectL1)
+                || !item.Features.TryGet(GrayDefectGeometryRefiner.RectLength2Key, out rectL2))
+                return false;
+            if (!item.Features.TryGet(GrayDefectGeometryRefiner.CenterRowKey, out centerRow))
+                centerRow = rectRow;
+            if (!item.Features.TryGet(GrayDefectGeometryRefiner.CenterColKey, out centerCol))
+                centerCol = rectCol;
+            return IsFinite(centerRow) && IsFinite(centerCol) && IsFinite(rectRow) && IsFinite(rectCol)
+                && IsFinite(rectPhi) && IsFinite(rectL1) && IsFinite(rectL2) && rectL1 > 0 && rectL2 > 0;
+        }
+
+        private static bool IsFinite(double value)
+        {
+            return !double.IsNaN(value) && !double.IsInfinity(value);
         }
 
         /// <summary>

@@ -294,6 +294,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     double areaPx = areaTuple.TupleLength() == 0 ? 0 : areaTuple.D;
                     double row = rowTuple.TupleLength() == 0 ? 0 : rowTuple.D;
                     double col = colTuple.TupleLength() == 0 ? 0 : colTuple.D;
+                    // 显示/定位中心优先使用源图分辨率核心能量中心；面积中心仅作旧路径兜底
+                    if (rr.HasGeometry)
+                    {
+                        row = rr.CenterRow;
+                        col = rr.CenterCol;
+                    }
                     HOperatorSet.SmallestRectangle1(region, out HTuple row1, out HTuple col1, out HTuple row2, out HTuple col2);
                     if (row1.TupleLength() == 0 || col1.TupleLength() == 0
                         || row2.TupleLength() == 0 || col2.TupleLength() == 0)
@@ -338,6 +344,18 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     candidate.Features.Set("weak_spot", rr.Source == GrayRefinedRegionSource.WeakBlob ? 1 : 0);
                     candidate.Features.Set("region_source", (double)(int)rr.Source);
                     candidate.Features.Set("score", rr.Score);
+                    // 显示几何（旋转矩形 + 圆心）写入特征袋，供主图叠加与批量导出共用同一口径
+                    if (rr.HasGeometry)
+                    {
+                        candidate.Features.Set(GrayDefectGeometryRefiner.ValidKey, 1);
+                        candidate.Features.Set(GrayDefectGeometryRefiner.CenterRowKey, rr.CenterRow);
+                        candidate.Features.Set(GrayDefectGeometryRefiner.CenterColKey, rr.CenterCol);
+                        candidate.Features.Set(GrayDefectGeometryRefiner.RectRowKey, rr.RectRow);
+                        candidate.Features.Set(GrayDefectGeometryRefiner.RectColKey, rr.RectCol);
+                        candidate.Features.Set(GrayDefectGeometryRefiner.RectPhiKey, rr.RectPhi);
+                        candidate.Features.Set(GrayDefectGeometryRefiner.RectLength1Key, rr.RectLength1);
+                        candidate.Features.Set(GrayDefectGeometryRefiner.RectLength2Key, rr.RectLength2);
+                    }
                     result.Candidates.Add(candidate);
                     result.ResultRegion = AppendOutputRegion(result.ResultRegion, candidate.Region);
                     result.DarkRegion = AppendOutputRegion(result.DarkRegion, candidate.DarkRegion);

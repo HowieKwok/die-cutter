@@ -56,7 +56,15 @@ namespace DefectCoatEval
                     AreaPx2 = (long)(rr.Col2 - rr.Col1 + 1) * (rr.Row2 - rr.Row1 + 1),
                     HillCells = rr.HillCells,
                     BridgeCells = 0,
-                    MatchedGt = false
+                    MatchedGt = false,
+                    HasGeometry = rr.HasGeometry,
+                    CenterRow = rr.CenterRow,
+                    CenterCol = rr.CenterCol,
+                    RectRow = rr.RectRow,
+                    RectCol = rr.RectCol,
+                    RectPhi = rr.RectPhi,
+                    RectLength1 = rr.RectLength1,
+                    RectLength2 = rr.RectLength2
                 });
             }
             return list;
