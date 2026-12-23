@@ -1,5 +1,7 @@
 # DefectCoatEval（三维统计图特征算法离线评测）
 
+> Phase 1 后生产检测已统一为“统一尺度空间检测器”：`GraySurfaceNormalizer.Build` 通过 `UnifiedScaleSpaceEvidence` 合并细尺度 Hessian 与粗尺度 DoG 斑证据，`GrayDefectRefiner` 不再走独立弱斑路线；二维候选统一按统一响应 z 峰值经单曲线 `MapUnifiedZToScore` 评分，`region_source/weak_spot` 仅作主导证据诊断。以下部分旧模式（弱斑滞回/独立弱斑对比等）保留为历史诊断，默认验收使用全量评测及 `--score-check/--adaptive-check/--phase0-probe/--hill-score-check/--weak-extremum-check/--structure-check/--edge-check`。
+
 通过 `DefectCoatEval.csproj` 的 `Link` 直接编译 `src/plugin/Plugin.FastDefectCoat/Core/Visualization/` 下插件源文件，不改插件源码；`Algo/` 下的旧副本不参与编译（仅历史参考，修改不会生效）。测试项目根目录的 `AdaptiveHillAnalyzer.cs` 为离线判定原型补充。默认测试集为 `D:\Code\项目代码\模切\极片缺陷图片\测试`。
 
 ## 构建与运行

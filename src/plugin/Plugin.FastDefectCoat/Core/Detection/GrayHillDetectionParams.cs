@@ -17,7 +17,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return value;
         }
 
-        /// <summary>弱斑峰值阈值（归一化刻度 0.01~1）：1 等价旧刻度 5.0，即关闭弱斑匹配滤波。</summary>
+        /// <summary>粗尺度匹配滤波（原弱斑 DoG）峰值阈值（归一化刻度 0.01~1）：1 等价旧刻度 5.0，即关闭粗尺度补充。</summary>
         public const double DefaultWeakSpotPeakThreshold = 0.15;
         public const double MinWeakSpotPeakThreshold = 0.01;
         public const double MaxWeakSpotPeakThreshold = 1.0;
@@ -32,7 +32,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public const double MinWeakSpotThresholdScale = 0.9;
 
         /// <summary>
-        /// 判定分数默认值 0.10：新显著性曲线下检测门限处 score=1/(1+2³)≈0.111，S≤0.111 保留全部通过内部阈值的候选（含弱斑）。
+        /// 判定分数默认值 0.10：统一响应曲线下检测门限 z=8.55 处 score≈0.111，S≤0.10 保留通过内部阈值的候选。
         /// 内部检测阈值固定，S 只做 score≥S 切点；旧曲线 XML 的 0.50/0.15 默认值加载时迁移为 0.10。
         /// </summary>
         public const double DefaultObviousnessThreshold = 0.10;
@@ -40,23 +40,35 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public const double MaxObviousnessThreshold = 1.0;
 
         /// <summary>当前评分曲线版本；旧 XML 缺省 0，保存时写入当前版本，用于检测分数旧默认值迁移。</summary>
-        public const int CurrentScoreCurveVersion = 2;
+        public const int CurrentScoreCurveVersion = 4;
         /// <summary>旧曲线检测分数默认值：阶段3/5 为 0.50，更早为 0.15。</summary>
         private const double LegacyDefaultObviousnessThresholdV1 = 0.50;
         private const double LegacyDefaultObviousnessThresholdV0 = 0.15;
 
         /// <summary>
-        /// 旧 XML 检测分数迁移：仅当 XML 无当前曲线版本且值为旧默认 0.50/0.15 时映射为新默认 0.10；
-        /// 其余旧值与新 XML 值按新口径保留（仅归一化范围）。
+        /// 旧 XML 检测分数迁移：
+        /// 版本 &lt;2 的旧默认 0.50/0.15 映射为新默认 0.10；
+        /// 版本 2/3 的旧默认 0.10 保持 0.10，显式旧阈值保留并提示按统一单曲线口径复核。
         /// </summary>
         public static double MigrateLegacyObviousnessThreshold(double value, int loadedVersion)
         {
             double s = NormalizeObviousnessThreshold(value, DefaultObviousnessThreshold);
             if (loadedVersion >= CurrentScoreCurveVersion) return s;
-            if (Math.Abs(s - LegacyDefaultObviousnessThresholdV1) <= 1e-9
-                || Math.Abs(s - LegacyDefaultObviousnessThresholdV0) <= 1e-9)
+            if (loadedVersion < 2
+                && (Math.Abs(s - LegacyDefaultObviousnessThresholdV1) <= 1e-9
+                    || Math.Abs(s - LegacyDefaultObviousnessThresholdV0) <= 1e-9))
                 return DefaultObviousnessThreshold;
             return s;
+        }
+
+        /// <summary>
+        /// 统一二维显著性分数（Phase 1 单曲线）：统一响应场 z 峰值经单一单调曲线映射，z=ZRef×0.5≈8.55 对应≈0.111，
+        /// z=2×参考值对应 0.5，上限 0.999；不再区分山丘/弱斑路线。
+        /// </summary>
+        public static double MapUnifiedZToScore(double z)
+        {
+            double a = double.IsNaN(z) || double.IsInfinity(z) ? 0 : Math.Abs(z);
+            return GrayConspicuityScorer.ScoreFromAmplitude(a, GrayAnomalyEnhancer.ZRef * ObviousnessReferenceThreshold);
         }
 
         /// <summary>山丘评分固定参考基准（h=0.5，raw z=8.55）兼默认检测阈值：评分归一与主丘资格始终用它，不随高级检测阈值或界面 S 变化。</summary>
@@ -95,35 +107,13 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return s;
         }
 
-        /// <summary>
-        /// 山丘未截断原始响应 raw（局部噪声归一 z）映射为统一显著性分数：
-        /// V = |raw| / (ZRef×0.5)，门限 raw=8.55 处 V=1、score≈0.111；V=2（raw=17.1）处 score=0.5；零起点单调无平台。
-        /// </summary>
-        public static double MapHillRawResponseToObviousnessScore(double rawResponse)
-        {
-            double raw = double.IsNaN(rawResponse) || double.IsInfinity(rawResponse) ? 0 : Math.Abs(rawResponse);
-            return GrayConspicuityScorer.ScoreFromAmplitude(raw, GrayAnomalyEnhancer.ZRef * ObviousnessReferenceThreshold);
-        }
-
-        /// <summary>
-        /// 弱斑未截断 DoG 峰值响应（工作灰度级，按噪声缩放系数 b）映射为统一显著性分数：
-        /// 门限 0.15×5×b=0.75b（V=1→≈0.111，V=2→0.5），不再在 t≥1 处钳位 0.5。
-        /// </summary>
-        public static double MapWeakPeakResponseToObviousnessScore(double rawPeakResponse, double brightnessScale)
-        {
-            double b = brightnessScale > 0 && !double.IsNaN(brightnessScale) && !double.IsInfinity(brightnessScale)
-                ? brightnessScale : 1.0;
-            double threshold = DefaultWeakSpotPeakThreshold * WeakSpotLegacyScale * b;
-            return GrayConspicuityScorer.ScoreFromAmplitude(rawPeakResponse, threshold);
-        }
-
         /// <summary>剖面条带/背景暗带强度比（相对检测门限倍数）映射为统一显著性分数：门限比=1→≈0.111，2→0.5。</summary>
         public static double MapSupplementStrengthToObviousnessScore(double strengthRatio)
         {
             return GrayConspicuityScorer.MapVToScore(strengthRatio);
         }
 
-        /// <summary>弱斑峰值阈值归一化：非法值回退，范围 0.01~1.0（1=关闭弱斑）。</summary>
+        /// <summary>粗尺度匹配滤波峰值阈值归一化：非法值回退，范围 0.01~1.0（1=关闭粗尺度补充）。</summary>
         public static double NormalizeWeakSpotPeakThreshold(double value, double fallback)
         {
             if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;
@@ -132,7 +122,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return value;
         }
 
-        /// <summary>阈值达到上限 1 时关闭弱斑匹配滤波。</summary>
+        /// <summary>阈值达到上限 1 时关闭粗尺度匹配滤波补充。</summary>
         public static bool IsWeakSpotDisabled(double normalizedThreshold)
         {
             return normalizedThreshold >= MaxWeakSpotPeakThreshold;

@@ -53,6 +53,7 @@ namespace DefectCoatEval
             public bool Phase1BoundaryProbe = false;
             public bool ScoreCheck = false;
             public bool ScoreCalibrate = false;
+            /// <summary>Phase 0 统一算法层原型（离线评测）。</summary>
             public string CalibSortDir = "";
             public bool AreaCheck = false;
             public bool Compare = false;
@@ -457,6 +458,8 @@ namespace DefectCoatEval
             if (Math.Abs(opt.Gain - 1.0) > 1e-9 || Math.Abs(opt.Offset) > 1e-9)
                 ApplyBrightnessVariant(crop, opt.Gain, opt.Offset);
             GrayRoiSource source = new GrayRoiSource { Row0 = 0, Col0 = roiX0, Width = roiW, Height = h, GrayBytes = crop };
+            double weakPeak = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                opt.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
             GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
             {
                 StandardThreshold = opt.TStd, MinAreaPx2 = opt.MinAreaPx2
@@ -467,7 +470,7 @@ namespace DefectCoatEval
                     GrayFeatureEnhancer.DefaultContrast, opt.Brightness, false, true,
                     opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
                 GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
-                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
+                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand, weakSpotPeakThreshold: weakPeak);
                 GrayHillDefectResult h0 = GrayHillDefectAnalyzer.Detect(d0, hillOpt, CancellationToken.None);
                 GC.KeepAlive(fr0); GC.KeepAlive(d0); GC.KeepAlive(h0);
             }
@@ -478,7 +481,7 @@ namespace DefectCoatEval
                 Stopwatch total = Stopwatch.StartNew();
                 Stopwatch sw = Stopwatch.StartNew();
                 GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
-                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
+                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand, weakSpotPeakThreshold: weakPeak);
                 sw.Stop(); double bMs = sw.Elapsed.TotalMilliseconds;
                 sw.Restart();
                 GrayHillDefectResult res = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
@@ -909,7 +912,9 @@ namespace DefectCoatEval
                 GrayBytes = crop
             };
             GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid,
-                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness);
+                CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness,
+                weakSpotPeakThreshold: GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                    opt.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold));
             double maxAbs = MaxAbsDetectHeight(data);
             GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
             {
@@ -2177,7 +2182,9 @@ namespace DefectCoatEval
             // noise 模式走生产插件的噪声σ阈值缩放路径（useNoiseThresholdScale=true）
             GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid,
                 CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
-                opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
+                opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand,
+                weakSpotPeakThreshold: GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                    opt.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold));
             WeakExtremumValidator.DiagnosticContext = group + "/" + name;
             GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
             {

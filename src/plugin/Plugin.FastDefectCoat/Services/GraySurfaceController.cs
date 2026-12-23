@@ -433,7 +433,8 @@ namespace Plugin.FastDefectCoat.Services
                                 GrayFeatureEnhancer.DefaultContrast, request.RoiBrightnessGray,
                                 false, true, request.UseNoiseThresholdScale,
                                 advanced.NoiseReferenceSigma, GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
-                                advanced.CreateProfileChannelOptions());
+                                advanced.CreateProfileChannelOptions(), advanced.WeakSpotPeakThreshold,
+                                advanced.CreateUnifiedScaleSpaceOptions());
                             token.ThrowIfCancellationRequested();
                             if (data != null && !data.IsEmpty)
                             {

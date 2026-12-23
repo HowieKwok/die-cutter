@@ -88,7 +88,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
             {
                 detectResult = detector.Detect(detectRequest);
                 if (detectResult != null && featureConfig.UsesScoreFeature())
-                    detectResult.DebugLogs.Add("评分口径提示：分类规则引用了 score 特征；分数已改为显著性曲线（0=极度均匀，≈0.5为明显缺陷，默认判定0.10），旧 score 阈值请按新口径复核。");
+                    detectResult.DebugLogs.Add("评分口径提示：分类规则引用了 score 特征；统一尺度空间检测已改为统一响应 z 单曲线（z=8.55≈0.111，z=17.1=0.5，默认判定0.10），旧 score 阈值请按新口径复核。");
                 output = new DefectDetectRunResult
                 {
                     DetectResult = detectResult,

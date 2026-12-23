@@ -426,7 +426,7 @@ namespace Plugin.FastDefectCoat.ViewModels
 
 
 
-        /// <summary>检测分数（0.01~1，默认 0.10；显著性曲线下检测门限≈0.111、明显缺陷≈0.5；内部阈值固定，仅按 score≥S 过滤）。</summary>
+        /// <summary>检测分数（0.01~1，默认 0.10；统一响应 z 单曲线，z=8.55≈0.111、z=17.1=0.5；内部阈值固定，仅按 score≥S 过滤）。</summary>
         public double ObviousnessThreshold
         {
             get => Params.ObviousnessThreshold;

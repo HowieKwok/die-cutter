@@ -7,10 +7,10 @@ using System.Threading.Tasks;
 
 namespace Plugin.FastDefectCoat.Core.Detection
 {
-    /// <summary>三维山丘检测后的精修参数（统一绝对幅值/平坦保护、弱斑匹配滤波与统一实例合并；剖面异常由核心特征层剖面通道统一计算）。</summary>
+    /// <summary>统一尺度空间检测后的精修参数（统一绝对幅值/平坦保护、粗尺度斑极值校验与统一实例合并；剖面异常由核心特征层剖面通道统一计算）。</summary>
     public sealed class GrayDefectRefineOptions
     {
-        /// <summary>弱斑匹配滤波峰值阈值（归一化 0.01~1，默认 0.15，1=关闭；内部映射为工作尺度响应阈值并按阈值缩放系数缩放）。</summary>
+        /// <summary>兼容保留字段：原弱斑峰值阈值，实际生效于 GraySurfaceNormalizer/UnifiedScaleSpaceEvidence 粗尺度证据构建阶段。</summary>
         public double WeakSpotPeakThreshold { get; set; } = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold;
         /// <summary>ROI 典型灰度，用于缩放灰度阈值（未提供 ThresholdScale 时的回退口径）。</summary>
         public double RoiBrightnessGray { get; set; } = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
@@ -22,12 +22,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double FlatRoiDynamicRangeThreshold { get; set; } = GrayAnomalyEnhancer.AutoBrightnessFlatRangeMin;
         /// <summary>暗区 ROI 判定：ROI 工作灰度主体亮度（P75）低于该值视为没有有效灰度带（如纯黑 ROI），不输出候选；0 表示关闭。</summary>
         public double DarkRoiBrightnessThreshold { get; set; } = GrayAnomalyEnhancer.AutoBrightnessDarkRoiP75Min;
-        /// <summary>弱斑滞回低阈值相对峰值阈值上限（0.1~0.95，默认 0.5），用于弱斑响应场高阈值种子/低阈值生长。</summary>
-        public double WeakHysteresisLowRatio { get; set; } = 0.5;
         /// <summary>统一合并：同极性/跨路径掩码较小面积覆盖率阈值。</summary>
         public double ConsolidationMaskCoverageMin { get; set; } = 0.30;
-        /// <summary>统一合并：跨路径（含山丘）掩码占山丘面积覆盖率阈值。</summary>
-        public double ConsolidationHillCoverageMin { get; set; } = 0.35;
         /// <summary>统一合并：异极性/同源邻近配对的最小 bbox 覆盖率（交集/较小框）。</summary>
         public double ConsolidationOppositeBoxCoverageMin { get; set; } = 0.50;
         /// <summary>统一合并：异极性配对允许的最大掩码间隙（工作像素）。</summary>
@@ -38,15 +34,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double GrayMergeMaxDiff { get; set; } = 8.0;
         /// <summary>边界强结构保护带宽度（工作像素）。</summary>
         public double BoundaryBackgroundMarginWork { get; set; } = 20.0;
-        /// <summary>弱斑独立极值校验：在原始残差上验证同极性独立极值，抑制卷积旁瓣并保留独立亮/暗弱斑。</summary>
-        public bool EnableWeakExtremumValidation { get; set; } = true;
-        /// <summary>弱斑独立极值校验：最小原始残差 prominence（灰度级）。</summary>
-        public double WeakExtremumMinProminence { get; set; } = 1.0;
-        /// <summary>弱斑独立极值校验：prominence 相对局部噪声 sigma 的最小倍数。</summary>
-        public double WeakExtremumNoiseSigmaMultiple { get; set; } = 2.0;
+        /// <summary>统一尺度空间粗尺度证据标定参数（为空使用生产默认值）。</summary>
+        public UnifiedScaleSpaceOptions UnifiedScaleSpace { get; set; }
     }
 
-    /// <summary>优化后候选来源，用于区分山丘与各类补充候选。</summary>
+    /// <summary>优化后候选来源（兼容编码；生产二维候选最终按主导证据诊断写入 0/1，2/3 为剖面通道）。</summary>
     public enum GrayRefinedRegionSource
     {
         Hill = 0,
@@ -55,7 +47,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         EdgeDarkBand = 3
     }
 
-    /// <summary>山丘判定修正后的候选缺陷区域（源图坐标）。HillLabel&gt;0 来自原山丘区域，0 为优化器新增区域；Source 标识具体来源。</summary>
+    /// <summary>统一实例合并后的候选缺陷区域（源图坐标）。HillLabel&gt;0 来自统一网格区域，0 为剖面通道区域；Source 为兼容诊断来源。</summary>
     public sealed class GrayRefinedDefectRegion
     {
         public int HillLabel { get; set; }
@@ -72,8 +64,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public bool IsLight { get; set; }
         /// <summary>候选缺陷明显度分数（0~1，越大越明显，与面积/长宽无关）。</summary>
         public double Score { get; set; }
-        /// <summary>内部中间量：门限相对幅值倍数 V（V=1 为最小可报缺陷门限，与 Score 单调对应；仅离线标定/诊断使用，不对外输出）。</summary>
+        /// <summary>内部中间量：统一物理观测量（二维候选为统一响应场 z 峰值，剖面来源为强度比；仅离线标定/诊断使用，不对外输出）。</summary>
         public double Significance { get; set; }
+        /// <summary>内部中间量：统一响应场 z 峰值（仅离线标定/诊断使用）。</summary>
+        internal double UnifiedZ { get; set; }
         /// <summary>显示/定位用缺陷中心行坐标（源图像素坐标，主成员核心能量加权中心）。</summary>
         public double CenterRow { get; set; }
         /// <summary>显示/定位用缺陷中心列坐标（源图像素坐标）。</summary>
@@ -99,10 +93,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
     }
 
     /// <summary>
-    /// 山丘检测后处理（纯算法，不依赖 HALCON）：
-    /// 1) 山丘边缘残差过滤与统一分数计算；
+    /// 统一尺度空间检测后处理（纯算法，不依赖 HALCON）：
+    /// 1) 统一区域边界过滤与单曲线分数计算；
     /// 2) 核心剖面通道区段映射（竖向条带/边缘暗带由核心特征层计算，这里只映射来源、精确范围与分数）；
-    /// 3) 箱式高斯差分匹配滤波补充面内低对比弱暗斑/弱亮斑，峰值阈值由 WeakSpotPeakThreshold 独立控制（归一化 1=关闭）；
+    /// 3) 统一尺度空间证据（粗尺度 DoG）在曲面构建阶段并入，精修阶段不再存在独立弱斑路线；
     /// 4) 统一绝对幅值/平坦 ROI 保护后由 DefectInstanceConsolidator 合并输出。
     /// </summary>
     public static class GrayDefectRefiner
@@ -114,19 +108,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
         internal const double GrayOverlapMaxDiff = 8.0;
 
         internal static readonly double[] BlobScales = { 3.0, 6.5, 9.0, 12.0 };
-        private const double BlobComponentThreshold = 0.5;
-        private const double BlobPeakThreshold = 0.75;
-        private const int BlobInteriorLeft = 15;
-        private const int BlobInteriorRight = 15;
-        private const int BlobInteriorTop = 3;
-        private const int BlobInteriorBottom = 8;
-        private const double BlobMinAreaRatio = 0.6;
-        private const double BlobMaxAspect = 2.5;
-        private const int BlobMaxCompactDim = 80;
-        private const int BlobMinWidth = 5;
-        private const int BlobBandMinLong = 100;
-        private const int BlobBandMinShort = 15;
-        private const double BlobBandMaxAspect = 10.0;
+        // 合并走向否决口径与山丘层一致：掩码主轴各向异性达标且夹角超过 60° 才视为交叉走向
+        private const double OrientationMinAnisotropy = 0.65;
+        private const int OrientationMinPixels = 4;
+        private const double OrientationMaxAngleRad = Math.PI / 3.0;
 
         /// <summary>每线程复用工作缓冲，避免每次检测分配多份大数组触发 GC。</summary>
         private sealed class Scratch
@@ -135,13 +120,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
             public bool[] WorkValid;
             public float[] ColumnSort;
             public float[] Residual;
-            public float[] Resp;
-            public sbyte[] PeakSign;
-            public byte[] PeakScale;
-            public float[] G1;
-            public float[] G2;
-            public float[] BufA;
-            public float[] BufB;
             public float[] Samples;
             public int[] Queue;
             public int[] HysteresisLabels;
@@ -151,19 +129,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
             public byte[] ValidBytes;
             // 山丘标签索引与评分复用缓冲
             public HillLabelIndex HillIndex;
-            public int[] HillCellStamp;
-            public int[] HillCellLocal;
-            public int HillStampGeneration;
-            public int[] HillLocalFlat;
-            public double[] HillVal;
-            public double[] HillRawVal;
-            public int[] HillOrder;
-            public int[] HillParent;
-            public double[] HillCompPeak;
-            public double[] HillCompRaw;
-            public List<double> HillPeakHeights;
-            public List<double> HillPeakProminences;
-            public List<double> HillPeakRaws;
             // 网格到工作分辨率行/列范围映射
             public int[] HillRowFr0;
             public int[] HillRowFr1;
@@ -292,10 +257,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (array == null || array.Length < length) array = new T[length];
         }
 
-        [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int fd_blob_response(IntPtr residual, IntPtr valid, int w, int h,
-            IntPtr outResp, IntPtr outSign, IntPtr outScale);
-
         [ThreadStatic]
         private static Scratch tlsScratch;
 
@@ -312,15 +273,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 s.Work = new float[n];
                 s.WorkValid = new bool[n];
                 s.Residual = new float[n];
-                s.Resp = new float[n];
-                s.PeakSign = new sbyte[n];
-                s.PeakScale = new byte[n];
-                s.G1 = new float[n];
-                s.G2 = new float[n];
-                s.BufA = new float[n];
-                s.BufB = new float[n];
-                s.Queue = new int[n];
-                s.HysteresisLabels = new int[n];
                 s.Samples = new float[n];
             }
             if (s.ColumnSort == null || s.ColumnSort.Length < columnSortLength)
@@ -378,10 +330,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 double brightness = GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(requestedBrightness);
                 b = brightness / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
             }
-            double weakPeakThreshold = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
-                options == null ? GrayHillDetectionParams.DefaultWeakSpotPeakThreshold : options.WeakSpotPeakThreshold,
-                GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
-            double weakLowRatio = options == null ? 0.5 : options.WeakHysteresisLowRatio;
 
             int workW = srcW;
             int workH = srcH;
@@ -429,7 +377,25 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return RefineUnified(data, hill, options ?? new GrayDefectRefineOptions(),
                 work, workValid, colProfile, srcW, srcH, workW, workH,
                 originRow, originCol, gridW, gridH, heights,
-                b, weakPeakThreshold, weakLowRatio, scratch, pixelSource);
+                b, scratch, pixelSource);
+        }
+
+        /// <summary>判断候选峰值是否落在粗尺度斑主导格（细结构未达种子级）。</summary>
+        private static bool IsUnifiedCoarseRegion(GraySurfaceData data, GrayRefinedDefectRegion region,
+            int gridW, int gridH, int srcW, int srcH, int originRow, int originCol)
+        {
+            if (data == null || data.StructureGrid == null || region == null || gridW <= 0 || gridH <= 0
+                || srcW <= 0 || srcH <= 0) return false;
+            GrayStructureGrid grid = data.StructureGrid;
+            if (grid.HasCoarseBlob == null || grid.CoarseBlobScale == null) return false;
+            int lr = region.PeakRow - originRow;
+            int lc = region.PeakCol - originCol;
+            int gr = Math.Max(0, Math.Min(gridH - 1, (int)((long)lr * gridH / srcH)));
+            int gc = Math.Max(0, Math.Min(gridW - 1, (int)((long)lc * gridW / srcW)));
+            if (!grid.HasCoarseBlob[gr, gc] || grid.CoarseBlobScale[gr, gc] < 4f) return false;
+            float maxFine = grid.HasStructure != null && grid.HasStructure[gr, gc]
+                ? Math.Max(Math.Abs(grid.LineHeight[gr, gc]), Math.Abs(grid.BlobHeight[gr, gc])) : 0f;
+            return maxFine < 0.5f - 1e-6f;
         }
 
         /// <summary>收集通过边缘/折边阴影过滤的山丘候选。</summary>
@@ -451,43 +417,47 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     if (gridCol < 0) gridCol = 0;
                     if (gridCol >= gridW) gridCol = gridW - 1;
 
-                    if (gridCol == 0)
+                    bool protoCoarse = IsUnifiedCoarseRegion(data, region, gridW, gridH, srcW, srcH, originRow, originCol);
+                    if (!protoCoarse)
                     {
-                        continue;
-                    }
-
-                    if (gridCol == gridW - 1)
-                    {
-                        float maxRes = MaxWorkResidual(region, work, workValid, workW, workH, colProfile,
-                            srcW, srcH, originRow, originCol);
-                        if (maxRes >= EdgeOuterMinResidual * b && maxRes <= EdgeOuterMaxResidual * b)
-                            result.Add(region);
-                        continue;
-                    }
-
-                    int localPeakCol = region.PeakCol - originCol;
-                    int dL = localPeakCol;
-                    int dR = srcW - 1 - localPeakCol;
-                    int bw = region.Col2 - region.Col1 + 1;
-                    int bh = region.Row2 - region.Row1 + 1;
-                    if ((dL <= 80 || dR <= 80) && region.HillCells >= 150 && bw >= 300 && bh >= 150 && bw * 2 <= srcW)
-                    {
-                        float maxRes = MaxWorkResidual(region, work, workValid, workW, workH, colProfile,
-                            srcW, srcH, originRow, originCol);
-                        if (maxRes < EdgeShadowMaxResidual * b)
+                        if (gridCol == 0)
+                        {
                             continue;
+                        }
+
+                        if (gridCol == gridW - 1)
+                        {
+                            float maxRes = MaxWorkResidual(region, work, workValid, workW, workH, colProfile,
+                                srcW, srcH, originRow, originCol);
+                            if (maxRes >= EdgeOuterMinResidual * b && maxRes <= EdgeOuterMaxResidual * b)
+                                result.Add(region);
+                            continue;
+                        }
+
+                        int localPeakCol = region.PeakCol - originCol;
+                        int dL = localPeakCol;
+                        int dR = srcW - 1 - localPeakCol;
+                        int bw = region.Col2 - region.Col1 + 1;
+                        int bh = region.Row2 - region.Row1 + 1;
+                        if ((dL <= 80 || dR <= 80) && region.HillCells >= 150 && bw >= 300 && bh >= 150 && bw * 2 <= srcW)
+                        {
+                            float maxRes = MaxWorkResidual(region, work, workValid, workW, workH, colProfile,
+                                srcW, srcH, originRow, originCol);
+                            if (maxRes < EdgeShadowMaxResidual * b)
+                                continue;
+                        }
                     }
                     result.Add(region);
                 }
             }
         }
 
-        /// <summary>统一实例管线：山丘（含核心剖面通道来源映射）与弱斑提案统一绝对幅值过滤后进入单一合并/输出去重入口。</summary>
+        /// <summary>统一实例管线：统一二维候选与剖面候选经统一绝对幅值过滤后进入单一合并/输出去重入口。</summary>
         private static List<GrayRefinedDefectRegion> RefineUnified(
             GraySurfaceData data, GrayHillDefectResult hill, GrayDefectRefineOptions options,
             float[] work, bool[] workValid, float[] colProfile, int srcW, int srcH, int workW, int workH,
             int originRow, int originCol, int gridW, int gridH, float[,] heights,
-            double b, double weakPeakThreshold, double weakLowRatio, Scratch scratch, GrayRoiSource pixelSource)
+            double b, Scratch scratch, GrayRoiSource pixelSource)
         {
             List<DefectProposal> proposals = new List<DefectProposal>();
             List<GrayRefinedDefectRegion> hillRegions = new List<GrayRefinedDefectRegion>();
@@ -503,20 +473,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 hillIndex = scratch.HillIndex;
                 hillIndex.Build(hill, gridW, gridH);
             }
-            // 山丘候选评分：提取主丘（prominence 过滤）后取最强主丘原始响应映射为分数
             if (hillIndex != null)
-            {
                 EnsureHillAxisMaps(scratch, gridW, gridH, srcW, srcH, workW, workH);
-                for (int i = 0; i < hillRegions.Count; i++)
-                {
-                    GrayRefinedDefectRegion hr = hillRegions[i];
-                    if (hr != null && hr.Source == GrayRefinedRegionSource.Hill)
-                    {
-                        double raw = ComputeHillMaxRaw(data, hill, hillIndex, heights, hr, scratch);
-                        ApplyHillScore(hr, raw);
-                    }
-                }
-            }
             foreach (GrayRefinedDefectRegion hr in hillRegions)
             {
                 if (hr == null) continue;
@@ -541,14 +499,22 @@ namespace Plugin.FastDefectCoat.Core.Detection
             // 剖面通道区段与旧边缘证据一致，受 ROI 可用性保护；绝对幅值过滤交由统一过滤入口
             if (roiUsable)
                 AddCoreProfileProposals(data, workW, workH, srcW, srcH, originRow, originCol, proposals);
-            if (!GrayHillDetectionParams.IsWeakSpotDisabled(weakPeakThreshold))
+            // 统一尺度空间检测：二维候选全部由统一响应场 + 单区域器产生，原弱斑独立路线移除
+            // 统一物理观测量（结构归一化响应 z 峰值）：统一单曲线评分，不再按路线分带
             {
-                // 弱斑响应阈值：噪声缩放不低于标定回差下沿（0.9），防止低噪声材质纹理越过门限形成噪声级弱斑
-                double weakThresholdScale = b < GrayHillDetectionParams.MinWeakSpotThresholdScale
-                    ? GrayHillDetectionParams.MinWeakSpotThresholdScale : b;
-                double weakResponseThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeakThreshold, weakThresholdScale);
-                AddBlobRegions(work, workValid, workW, workH, colProfile, srcW, srcH,
-                    originRow, originCol, b, weakResponseThreshold, weakLowRatio, options, scratch, proposals);
+                float[] response = data != null ? data.SourceFeature : null;
+                bool[] responseValid = data != null ? data.FeatureValid : null;
+                for (int i = 0; i < proposals.Count; i++)
+                {
+                    DefectProposal proposal = proposals[i];
+                    if (proposal == null || proposal.Region == null) continue;
+                    if (proposal.Source != GrayRefinedRegionSource.Hill) continue;
+                    double z = GrayConspicuityScorer.ComputeUnifiedZ(
+                        proposal.Runs, proposal.IsLight, response, responseValid, workW, workH);
+                    proposal.Region.UnifiedZ = z;
+                    proposal.Region.Significance = z;
+                    proposal.Region.Score = GrayHillDetectionParams.MapUnifiedZToScore(z);
+                }
             }
             FilterProposalsByAbsoluteAmplitude(proposals, work, workValid, workW, workH, srcW, srcH,
                 originRow, originCol, options, hasStats, p5, p75, p95, roiUsable);
@@ -577,6 +543,18 @@ namespace Plugin.FastDefectCoat.Core.Detection
             // 源图分辨率显示几何精修：圆心/矩形中心取自主成员核心能量中心，矩形长轴贴合主缺陷中轴
             GrayDefectGeometryRefiner.Apply(data, pixelSource, consolidated,
                 workW, workH, srcW, srcH, originRow, originCol, colProfile, work, workValid);
+            // 粗尺度斑候选统一极值校验（原始残差独立极值/prominence），并写入兼容诊断来源
+            consolidated = UnifiedScaleSpaceEvidence.FilterCoarseCandidates(data, consolidated,
+                options == null ? null : options.UnifiedScaleSpace);
+            for (int i = 0; i < consolidated.Count; i++)
+            {
+                GrayRefinedDefectRegion region = consolidated[i];
+                if (region == null) continue;
+                if (region.Source != GrayRefinedRegionSource.Hill && region.Source != GrayRefinedRegionSource.WeakBlob) continue;
+                region.Source = UnifiedScaleSpaceEvidence.IsCoarseUnifiedRegion(data, region,
+                    gridW, gridH, srcW, srcH, originRow, originCol)
+                    ? GrayRefinedRegionSource.WeakBlob : GrayRefinedRegionSource.Hill;
+            }
             return consolidated;
         }
 
@@ -779,45 +757,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 idx = groupEnd;
             }
             return runs == null ? new MaskRun[0] : runs.ToArray();
-        }
-
-        private static Dictionary<int, MaskRun[]> BuildWeakRunsByRoot(int[] labels, int workW, int workH,
-            int xMin, int xMax, int yMin, int yMax,
-            bool[] accepted, int[] parent, int regionTotal)
-        {
-            Dictionary<int, List<MaskRun>> lists = new Dictionary<int, List<MaskRun>>();
-            if (labels == null) return new Dictionary<int, MaskRun[]>();
-            for (int y = yMin; y < yMax; y++)
-            {
-                int off = y * workW;
-                int x = xMin;
-                while (x < xMax)
-                {
-                    int id = labels[off + x];
-                    int root = RootOfAccepted(id, accepted, parent, regionTotal);
-                    if (root < 0) { x++; continue; }
-                    int start = x;
-                    x++;
-                    while (x < xMax && RootOfAccepted(labels[off + x], accepted, parent, regionTotal) == root) x++;
-                    List<MaskRun> list;
-                    if (!lists.TryGetValue(root, out list))
-                    {
-                        list = new List<MaskRun>();
-                        lists[root] = list;
-                    }
-                    list.Add(new MaskRun { Row = y, Col1 = start, Col2 = x - 1 });
-                }
-            }
-            Dictionary<int, MaskRun[]> result = new Dictionary<int, MaskRun[]>();
-            foreach (KeyValuePair<int, List<MaskRun>> kv in lists)
-                result[kv.Key] = kv.Value.ToArray();
-            return result;
-        }
-
-        private static int RootOfAccepted(int id, bool[] accepted, int[] parent, int regionTotal)
-        {
-            if (id < 0 || id >= regionTotal || accepted == null || parent == null || !accepted[id]) return -1;
-            return FindWeakRoot(parent, id);
         }
 
         /// <summary>计算 ROI 工作灰度 P5/P50/P75 分位（无有效像素返回 false）。</summary>
@@ -1091,548 +1030,97 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return max;
         }
 
-        private const double HillScoreMinProminence = 0.05;
-        private static readonly int[] HillNeighborDr = { -1, -1, -1, 0, 0, 1, 1, 1 };
-        private static readonly int[] HillNeighborDc = { -1, 0, 1, -1, 1, -1, 0, 1 };
-
-        /// <summary>
-        /// 山丘候选分数：在候选区 DetectHeights 上按极性提取局部极大，用并查集计算 prominence，
-        /// 主丘峰位置取未饱和原始响应 z（DetectRawSnr），取最强主丘原始响应经渐近曲线映射为分数。
-        /// </summary>
-        /// <summary>山丘候选取最强主丘未饱和原始响应 raw（无合格主丘时回退 PeakHeight×ZRef）。</summary>
-        private static double ComputeHillMaxRaw(GraySurfaceData data, GrayHillDefectResult hill,
-            HillLabelIndex index, float[,] heights, GrayRefinedDefectRegion region,
-            Scratch scratch)
-        {
-            double fallbackRaw = HeightToRawResponse(region == null ? 0 : region.PeakHeight);
-            if (data == null || hill == null || hill.Labels == null || heights == null
-                || region == null || region.HillLabel <= 0)
-                return fallbackRaw;
-            if (index == null || scratch == null || region.HillLabel > index.MaxLabel)
-                return fallbackRaw;
-            float[,] rawSnr = data.DetectRawSnr;
-            int gw = index.ScanWidth;
-            int gh = index.ScanHeight;
-            if (gw <= 0 || gh <= 0 || heights.GetLength(0) < gh || heights.GetLength(1) < gw)
-                return fallbackRaw;
-            int label = region.HillLabel;
-            int sign = region.IsLight ? 1 : -1;
-            int cellStart = index.CellStart[label];
-            int cellEnd = index.CellStart[label + 1];
-            int maxCells = cellEnd - cellStart;
-            if (maxCells <= 0) return fallbackRaw;
-
-            EnsureLength(ref scratch.HillLocalFlat, maxCells);
-            EnsureLength(ref scratch.HillVal, maxCells);
-            EnsureLength(ref scratch.HillRawVal, maxCells);
-            EnsureLength(ref scratch.HillOrder, maxCells);
-            EnsureLength(ref scratch.HillParent, maxCells);
-            EnsureLength(ref scratch.HillCompPeak, maxCells);
-            EnsureLength(ref scratch.HillCompRaw, maxCells);
-            int gridCount = gw * gh;
-            EnsureLength(ref scratch.HillCellStamp, gridCount);
-            EnsureLength(ref scratch.HillCellLocal, gridCount);
-            int[] localFlat = scratch.HillLocalFlat;
-            double[] val = scratch.HillVal;
-            double[] rawVal = scratch.HillRawVal;
-            int[] flatCells = index.CellFlat;
-
-            int m = 0;
-            for (int ci = cellStart; ci < cellEnd; ci++)
-            {
-                int flat = flatCells[ci];
-                int gr = flat / gw;
-                int gc = flat - gr * gw;
-                if (gr < 0 || gr >= gh || gc < 0 || gc >= gw) continue;
-                float hv = heights[gr, gc];
-                if (float.IsNaN(hv) || float.IsInfinity(hv)) continue;
-                double v = sign * (double)hv;
-                if (v <= 0) continue;
-                double raw = 0;
-                if (rawSnr != null && gr < rawSnr.GetLength(0) && gc < rawSnr.GetLength(1))
-                    raw = Math.Abs((double)rawSnr[gr, gc]);
-                if (double.IsNaN(raw) || double.IsInfinity(raw) || raw <= 0)
-                    raw = HeightToRawResponse(v);
-                localFlat[m] = flat;
-                val[m] = v;
-                rawVal[m] = raw;
-                m++;
-            }
-            if (m <= 0) return fallbackRaw;
-
-            int generation = scratch.HillStampGeneration + 1;
-            if (generation <= 0)
-            {
-                Array.Clear(scratch.HillCellStamp, 0, scratch.HillCellStamp.Length);
-                generation = 1;
-            }
-            scratch.HillStampGeneration = generation;
-            int[] stamp = scratch.HillCellStamp;
-            int[] localOf = scratch.HillCellLocal;
-            for (int i = 0; i < m; i++)
-            {
-                int flat = localFlat[i];
-                stamp[flat] = generation;
-                localOf[flat] = i;
-            }
-
-            int[] order = scratch.HillOrder;
-            for (int i = 0; i < m; i++) order[i] = i;
-            Array.Sort(order, 0, m, Comparer<int>.Create((a, b) => val[b].CompareTo(val[a])));
-            int[] parent = scratch.HillParent;
-            double[] compPeak = scratch.HillCompPeak;
-            double[] compRaw = scratch.HillCompRaw;
-            for (int i = 0; i < m; i++) parent[i] = -1;
-            if (scratch.HillPeakHeights == null)
-            {
-                scratch.HillPeakHeights = new List<double>();
-                scratch.HillPeakProminences = new List<double>();
-                scratch.HillPeakRaws = new List<double>();
-            }
-            List<double> peakHeights = scratch.HillPeakHeights;
-            List<double> peakProminences = scratch.HillPeakProminences;
-            List<double> peakRaws = scratch.HillPeakRaws;
-            peakHeights.Clear();
-            peakProminences.Clear();
-            peakRaws.Clear();
-
-            for (int oi = 0; oi < m; oi++)
-            {
-                int idx = order[oi];
-                parent[idx] = idx;
-                compPeak[idx] = val[idx];
-                compRaw[idx] = rawVal[idx];
-                int flat = localFlat[idx];
-                int gr = flat / gw;
-                int gc = flat - gr * gw;
-                double level = val[idx];
-                for (int k = 0; k < 8; k++)
-                {
-                    int nr = gr + HillNeighborDr[k], nc = gc + HillNeighborDc[k];
-                    if (nr < 0 || nr >= gh || nc < 0 || nc >= gw) continue;
-                    int nflat = nr * gw + nc;
-                    if (stamp[nflat] != generation) continue;
-                    int nlocal = localOf[nflat];
-                    if (parent[nlocal] < 0) continue;
-                    int ra = FindHillRoot(parent, idx);
-                    int rb = FindHillRoot(parent, nlocal);
-                    if (ra == rb) continue;
-                    bool swap = compPeak[rb] > compPeak[ra]
-                        || (Math.Abs(compPeak[rb] - compPeak[ra]) <= 1e-12 && compRaw[rb] > compRaw[ra]);
-                    if (swap)
-                    {
-                        int t = ra;
-                        ra = rb;
-                        rb = t;
-                    }
-                    peakHeights.Add(compPeak[rb]);
-                    peakProminences.Add(Math.Max(0.0, compPeak[rb] - level));
-                    peakRaws.Add(compRaw[rb]);
-                    parent[rb] = ra;
-                }
-            }
-            for (int i = 0; i < m; i++)
-            {
-                if (parent[i] != i) continue;
-                peakHeights.Add(compPeak[i]);
-                peakProminences.Add(compPeak[i]);
-                peakRaws.Add(compRaw[i]);
-            }
-            // 取最强主丘的未饱和原始响应；无合格主丘时回退 PeakHeight * ZRef
-            double maxRaw = 0;
-            bool hasMain = false;
-            // 主丘资格固定用评分参考基准，不随检测阈值变化
-            double minHeight = GrayHillDetectionParams.ObviousnessReferenceThreshold - 1e-9;
-            for (int i = 0; i < peakHeights.Count; i++)
-            {
-                if (peakHeights[i] < minHeight || peakProminences[i] < HillScoreMinProminence) continue;
-                if (!hasMain || peakRaws[i] > maxRaw) maxRaw = peakRaws[i];
-                hasMain = true;
-            }
-            if (!hasMain) maxRaw = fallbackRaw;
-            return maxRaw;
-        }
-
-        /// <summary>山丘评分：门限固定为参考基准×ZRef（与检测阈值无关），V=raw/门限，score 走统一明显度曲线。</summary>
-        private static void ApplyHillScore(GrayRefinedDefectRegion region, double raw)
-        {
-            double thresholdRaw = Math.Max(1e-9, GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold);
-            double v = GrayConspicuityScorer.ComputeV(raw, thresholdRaw);
-            region.Significance = v;
-            region.Score = GrayConspicuityScorer.MapVToScore(v);
-        }
-
-        private static double HeightToRawResponse(double height)
-        {
-            double h = Math.Abs(height);
-            if (double.IsNaN(h) || double.IsInfinity(h) || h <= 0) return 0;
-            return h * GrayAnomalyEnhancer.ZRef;
-        }
-
-        private static int FindHillRoot(int[] parent, int x)
-        {
-            while (parent[x] != x)
-            {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            return x;
-        }
-
-        private static void AddBlobRegions(float[] work, bool[] workValid,
-            int workW, int workH, float[] colProfile, int srcW, int srcH, int originRow, int originCol,
-            double b, double peakThreshold, double weakLowRatio, GrayDefectRefineOptions options,
-            Scratch scratch, List<DefectProposal> proposals)
-        {
-            int n = workW * workH;
-            float[] residual = scratch.Residual;
-            for (int y = 0; y < workH; y++)
-            {
-                int off = y * workW;
-                for (int x = 0; x < workW; x++)
-                {
-                    int idx = off + x;
-                    residual[idx] = workValid[idx] ? work[idx] - colProfile[x] : 0f;
-                }
-            }
-
-            float[] resp = scratch.Resp;
-            sbyte[] peakSign = scratch.PeakSign;
-            byte[] peakScale = scratch.PeakScale;
-            byte[] validBytes = scratch.ValidBytes;
-            for (int i = 0; i < n; i++) validBytes[i] = workValid[i] ? (byte)1 : (byte)0;
-            bool nativeDone = false;
-            GCHandle hRes = default(GCHandle);
-            GCHandle hValid = default(GCHandle);
-            GCHandle hResp = default(GCHandle);
-            GCHandle hSign = default(GCHandle);
-            GCHandle hScale = default(GCHandle);
-            try
-            {
-                hRes = GCHandle.Alloc(residual, GCHandleType.Pinned);
-                hValid = GCHandle.Alloc(validBytes, GCHandleType.Pinned);
-                hResp = GCHandle.Alloc(resp, GCHandleType.Pinned);
-                hSign = GCHandle.Alloc(peakSign, GCHandleType.Pinned);
-                hScale = GCHandle.Alloc(peakScale, GCHandleType.Pinned);
-                nativeDone = fd_blob_response(hRes.AddrOfPinnedObject(), hValid.AddrOfPinnedObject(), workW, workH,
-                    hResp.AddrOfPinnedObject(), hSign.AddrOfPinnedObject(), hScale.AddrOfPinnedObject()) == 0;
-            }
-            catch (DllNotFoundException) { }
-            catch (EntryPointNotFoundException) { }
-            catch (BadImageFormatException) { }
-            finally
-            {
-                if (hRes.IsAllocated) hRes.Free();
-                if (hValid.IsAllocated) hValid.Free();
-                if (hResp.IsAllocated) hResp.Free();
-                if (hSign.IsAllocated) hSign.Free();
-                if (hScale.IsAllocated) hScale.Free();
-            }
-            if (!nativeDone)
-            {
-                int blurCount = BlobScales.Length * 2;
-                if (scratch.BlurOutput == null || scratch.BlurOutput.Length != blurCount
-                    || scratch.BlurOutput[0] == null || scratch.BlurOutput[0].Length < n)
-                {
-                    scratch.BlurOutput = new float[blurCount][];
-                    scratch.BlurBufA = new float[blurCount][];
-                    scratch.BlurBufB = new float[blurCount][];
-                    for (int i = 0; i < blurCount; i++)
-                    {
-                        scratch.BlurOutput[i] = new float[n];
-                        scratch.BlurBufA[i] = new float[n];
-                        scratch.BlurBufB[i] = new float[n];
-                    }
-                }
-                Parallel.For(0, blurCount, task =>
-                {
-                    int si = task >> 1;
-                    double sigma = BlobScales[si] * ((task & 1) == 0 ? 1.0 : 1.6);
-                    int box = BoxSize(sigma);
-                    BoxBlur3(residual, scratch.BlurOutput[task], scratch.BlurBufA[task], scratch.BlurBufB[task],
-                        workW, workH, box);
-                });
-                Parallel.For(0, n, i =>
-                {
-                    if (!workValid[i])
-                    {
-                        resp[i] = 0f;
-                        peakSign[i] = 0;
-                        peakScale[i] = 0;
-                        return;
-                    }
-                    float best = 0f;
-                    sbyte sign = 0;
-                    byte scale = 0;
-                    for (int si = 0; si < BlobScales.Length; si++)
-                    {
-                        float d = scratch.BlurOutput[si * 2][i] - scratch.BlurOutput[si * 2 + 1][i];
-                        float ad = d >= 0 ? d : -d;
-                        if (ad > best)
-                        {
-                            best = ad;
-                            sign = d >= 0 ? (sbyte)1 : (sbyte)-1;
-                            scale = (byte)si;
-                        }
-                    }
-                    resp[i] = best;
-                    peakSign[i] = sign;
-                    peakScale[i] = scale;
-                });
-            }
-
-            int xMin = Math.Min(BlobInteriorLeft, workW);
-            int xMax = Math.Max(xMin, workW - BlobInteriorRight);
-            int yMin = Math.Min(BlobInteriorTop, workH);
-            int yMax = Math.Max(yMin, workH - BlobInteriorBottom);
-            double lowRatio = weakLowRatio;
-            if (double.IsNaN(lowRatio) || double.IsInfinity(lowRatio)) lowRatio = 0.5;
-            if (lowRatio < 0.1) lowRatio = 0.1;
-            if (lowRatio > 0.95) lowRatio = 0.95;
-            // 先确认存在满足高阈值与同极性条件的种子；无种子时提取结果必为空，可跳过阈值估计与全图扫描
-            bool hasSeed = false;
-            for (int y = yMin; y < yMax && !hasSeed; y++)
-            {
-                int off = y * workW;
-                for (int x = xMin; x < xMax; x++)
-                {
-                    int idx = off + x;
-                    if (!workValid[idx]) continue;
-                    float sr = resp[idx];
-                    if (float.IsNaN(sr) || sr < peakThreshold) continue;
-                    if (peakSign[idx] == 0) continue;
-                    hasSeed = true;
-                    break;
-                }
-            }
-            HysteresisExtractResult extracted;
-            double lowThreshold = 0;
-            if (!hasSeed)
-            {
-                extracted = new HysteresisExtractResult { HighThreshold = peakThreshold, LowThreshold = 0 };
-            }
-            else
-            {
-                lowThreshold = HysteresisRegionExtractor.EstimateLowThreshold(
-                    resp, workValid, workW, workH, xMin, xMax, yMin, yMax, peakThreshold, lowRatio);
-                extracted = HysteresisRegionExtractor.Extract(
-                    resp, peakSign, workValid, workW, workH, xMin, xMax, yMin, yMax,
-                    peakThreshold, lowThreshold, true,
-                    scratch.HysteresisLabels, null, scratch.Queue);
-            }
-            List<HysteresisRegion> raws = extracted.Regions;
-            int regionTotal = raws.Count;
-            bool[] accepted = new bool[regionTotal];
-            for (int i = 0; i < regionTotal; i++)
-            {
-                HysteresisRegion raw = raws[i];
-                int bw = raw.MaxX - raw.MinX + 1;
-                int bh = raw.MaxY - raw.MinY + 1;
-                int longDim = Math.Max(bw, bh);
-                int shortDim = Math.Min(bw, bh);
-                if (raw.Area < 8 || longDim < 4) continue;
-                if (longDim > 10 * Math.Max(1, shortDim)) continue;
-                if (raw.Peak < peakThreshold) continue;
-                int peakIdx = raw.PeakY * workW + raw.PeakX;
-                int sc = peakScale[peakIdx];
-                if (sc < 0 || sc >= BlobScales.Length) sc = 0;
-                double sig = BlobScales[sc];
-                bool shapeOk = false;
-                if (longDim >= BlobBandMinLong && shortDim >= BlobBandMinShort
-                    && longDim <= BlobBandMaxAspect * Math.Max(1, shortDim))
-                    shapeOk = true;
-                else if (shortDim >= BlobMinWidth && longDim <= BlobMaxCompactDim
-                    && longDim <= BlobMaxAspect * Math.Max(1, shortDim)
-                    && raw.Area >= BlobMinAreaRatio * sig * sig)
-                    shapeOk = true;
-                if (!shapeOk) continue;
-                accepted[i] = true;
-            }
-
-            // 先收集通过形状门限区域的元数据，再按开关执行独立极值校验，或保留旧邻接合并路径（离线 A/B）
-            int[] parent = new int[regionTotal];
-            for (int i = 0; i < regionTotal; i++) parent[i] = i;
-            int[] mArea = new int[regionTotal];
-            int[] mMinX = new int[regionTotal];
-            int[] mMaxX = new int[regionTotal];
-            int[] mMinY = new int[regionTotal];
-            int[] mMaxY = new int[regionTotal];
-            float[] mPeak = new float[regionTotal];
-            int[] mPeakX = new int[regionTotal];
-            int[] mPeakY = new int[regionTotal];
-            sbyte[] mSign = new sbyte[regionTotal];
-            for (int i = 0; i < regionTotal; i++)
-            {
-                if (!accepted[i]) continue;
-                HysteresisRegion raw = raws[i];
-                mArea[i] = raw.Area;
-                mMinX[i] = raw.MinX;
-                mMaxX[i] = raw.MaxX;
-                mMinY[i] = raw.MinY;
-                mMaxY[i] = raw.MaxY;
-                mPeak[i] = raw.Peak;
-                mPeakX[i] = raw.PeakX;
-                mPeakY[i] = raw.PeakY;
-                mSign[i] = raw.PeakSign;
-            }
-            int[] labels = extracted.Labels;
-            WeakExtremumEvidence?[] extremumEvidence = null;
-            if (options != null && options.EnableWeakExtremumValidation)
-            {
-                // 独立同极性原始极值校验：旁瓣无独立极值被拒绝，亮/暗独立弱斑均保留
-                extremumEvidence = new WeakExtremumEvidence?[regionTotal];
-                WeakExtremumValidator.Filter(raws, accepted, labels, residual, workValid,
-                    workW, workH, peakSign, peakScale, b,
-                    options.WeakExtremumMinProminence, options.WeakExtremumNoiseSigmaMultiple,
-                    extremumEvidence);
-            }
-            else
-            {
-                // 旧路径：紧挨暗亮成对合并，仅标签掩膜直接 8 邻接的异极性区域成对合并，不跨第三个区域
-                bool[] mixed = new bool[regionTotal];
-                HashSet<long> adjacentPairs = new HashSet<long>();
-                if (labels != null)
-                {
-                    int[] nbrDr = { -1, -1, -1, 0, 0, 1, 1, 1 };
-                    int[] nbrDc = { -1, 0, 1, -1, 1, -1, 0, 1 };
-                    for (int y = yMin; y < yMax; y++)
-                    {
-                        int off = y * workW;
-                        for (int x = xMin; x < xMax; x++)
-                        {
-                            int a = labels[off + x];
-                            if (a < 0 || a >= regionTotal || !accepted[a]) continue;
-                            for (int k = 0; k < 8; k++)
-                            {
-                                int ny = y + nbrDr[k];
-                                int nx = x + nbrDc[k];
-                                if (ny < yMin || ny >= yMax || nx < xMin || nx >= xMax) continue;
-                                int nb = labels[ny * workW + nx];
-                                if (nb < 0 || nb >= regionTotal || nb == a || !accepted[nb]) continue;
-                                if (raws[a].PeakSign == raws[nb].PeakSign) continue;
-                                int lo = a < nb ? a : nb;
-                                int hi = a < nb ? nb : a;
-                                adjacentPairs.Add(((long)lo << 32) | (uint)hi);
-                            }
-                        }
-                    }
-                }
-                long[] edges = new long[adjacentPairs.Count];
-                adjacentPairs.CopyTo(edges);
-                Array.Sort(edges);
-                for (int ei = 0; ei < edges.Length; ei++)
-                {
-                    int ea = (int)(edges[ei] >> 32);
-                    int eb = (int)(edges[ei] & 0xFFFFFFFFL);
-                    int ra = FindWeakRoot(parent, ea);
-                    int rb = FindWeakRoot(parent, eb);
-                    if (ra == rb || mixed[ra] || mixed[rb]) continue;
-                    if (mSign[ra] == mSign[rb]) continue;
-                    if (ra > rb)
-                    {
-                        int tmp = ra;
-                        ra = rb;
-                        rb = tmp;
-                    }
-                    parent[rb] = ra;
-                    mixed[ra] = true;
-                    mArea[ra] += mArea[rb];
-                    if (mMinX[rb] < mMinX[ra]) mMinX[ra] = mMinX[rb];
-                    if (mMaxX[rb] > mMaxX[ra]) mMaxX[ra] = mMaxX[rb];
-                    if (mMinY[rb] < mMinY[ra]) mMinY[ra] = mMinY[rb];
-                    if (mMaxY[rb] > mMaxY[ra]) mMaxY[ra] = mMaxY[rb];
-                    if (mPeak[rb] > mPeak[ra])
-                    {
-                        mPeak[ra] = mPeak[rb];
-                        mPeakX[ra] = mPeakX[rb];
-                        mPeakY[ra] = mPeakY[rb];
-                        mSign[ra] = mSign[rb];
-                    }
-                }
-            }
-
-            Dictionary<int, MaskRun[]> weakRunsByRoot = null;
-            for (int i = 0; i < regionTotal; i++)
-            {
-                if (!accepted[i]) continue;
-                weakRunsByRoot = BuildWeakRunsByRoot(labels, workW, workH, xMin, xMax, yMin, yMax,
-                    accepted, parent, regionTotal);
-                break;
-            }
-            for (int i = 0; i < regionTotal; i++)
-            {
-                if (!accepted[i] || FindWeakRoot(parent, i) != i) continue;
-                int minX = mMinX[i], maxX = mMaxX[i], minY = mMinY[i], maxY = mMaxY[i];
-                float peak = mPeak[i];
-                int peakX = mPeakX[i], peakY = mPeakY[i];
-                int area = mArea[i];
-                sbyte peakSignValue = mSign[i];
-                int sc1 = originCol + (int)((long)minX * srcW / workW);
-                int sc2 = originCol + (int)((long)(maxX + 1) * srcW / workW) - 1;
-                int sr1 = originRow + (int)((long)minY * srcH / workH);
-                int sr2 = originRow + (int)((long)(maxY + 1) * srcH / workH) - 1;
-                if (sc2 >= originCol + srcW) sc2 = originCol + srcW - 1;
-                if (sr2 >= originRow + srcH) sr2 = originRow + srcH - 1;
-                if (sc2 < sc1) sc2 = sc1;
-                if (sr2 < sr1) sr2 = sr1;
-                int peakCol = originCol + Math.Min(srcW - 1, (int)((peakX + 0.5) * srcW / workW));
-                int peakRow = originRow + Math.Min(srcH - 1, (int)((peakY + 0.5) * srcH / workH));
-                double peakH = Math.Min(1.0, peak / (1.5 * b));
-                double signed = peakSignValue >= 0 ? peakH : -peakH;
-                double peakV = GrayConspicuityScorer.ComputeV(peak, peakThreshold);
-                GrayRefinedDefectRegion nr = new GrayRefinedDefectRegion
-                {
-                    HillLabel = 0,
-                    Source = GrayRefinedRegionSource.WeakBlob,
-                    HillCells = area,
-                    Row1 = sr1,
-                    Row2 = sr2,
-                    Col1 = sc1,
-                    Col2 = sc2,
-                    PeakRow = peakRow,
-                    PeakCol = peakCol,
-                    PeakHeight = peakH,
-                    SignedPeak = signed,
-                    IsLight = signed >= 0,
-                    Score = GrayConspicuityScorer.MapVToScore(peakV),
-                    Significance = peakV
-                };
-                MaskRun[] runs;
-                if (weakRunsByRoot == null || !weakRunsByRoot.TryGetValue(i, out runs)
-                    || runs == null || runs.Length == 0)
-                {
-                    runs = DefectInstanceConsolidator.BuildRectRuns(minY, maxY, minX, maxX);
-                }
-                DefectProposal weakProposal = CreateProposal(nr, 0, runs, proposals.Count);
-                if (extremumEvidence != null) weakProposal.ExtremumEvidence = extremumEvidence[i];
-                proposals.Add(weakProposal);
-            }
-        }
-
-        private static int FindWeakRoot(int[] parent, int x)
-        {
-            int root = x;
-            while (parent[root] != root) root = parent[root];
-            while (parent[x] != x)
-            {
-                int next = parent[x];
-                parent[x] = root;
-                x = next;
-            }
-            return root;
-        }
-
         internal static bool OrientationConflict(GrayRefinedDefectRegion a, GrayRefinedDefectRegion b)
         {
-            int aw = a.Col2 - a.Col1 + 1;
-            int ah = a.Row2 - a.Row1 + 1;
-            int bw = b.Col2 - b.Col1 + 1;
-            int bh = b.Row2 - b.Row1 + 1;
-            bool aH = aw >= 2 * ah;
-            bool aV = ah >= 2 * aw;
-            bool bH = bw >= 2 * bh;
-            bool bV = bh >= 2 * bw;
-            return (aH && bV) || (aV && bH);
+            return OrientationConflict(a, null, b, null);
+        }
+
+        /// <summary>
+        /// 真实掩码走向冲突判定：仅当双方掩码都呈明显伸长（主轴各向异性达标）且主轴夹角超过 60° 时才否决合并。
+        /// 大候选外接框包含较小候选（面积不超半）时按“大吞小”优先不做走向否决；强峰独立由 IsProtectedNested 保护。
+        /// </summary>
+        internal static bool OrientationConflict(GrayRefinedDefectRegion a, MaskRun[] runsA,
+            GrayRefinedDefectRegion b, MaskRun[] runsB)
+        {
+            if (a == null || b == null) return false;
+            double areaA = BoxAreaEstimate(a);
+            double areaB = BoxAreaEstimate(b);
+            GrayRefinedDefectRegion large = areaA >= areaB ? a : b;
+            GrayRefinedDefectRegion small = areaA >= areaB ? b : a;
+            if (BoxAreaEstimate(small) * 2 <= BoxAreaEstimate(large) && BoxContains(large, small))
+                return false;
+            if (!TryMaskOrientation(runsA ?? a.WorkMaskRuns, out double angleA, out double anisoA)
+                || !TryMaskOrientation(runsB ?? b.WorkMaskRuns, out double angleB, out double anisoB))
+                return false;
+            if (anisoA < OrientationMinAnisotropy || anisoB < OrientationMinAnisotropy) return false;
+            double diff = Math.Abs(angleA - angleB);
+            if (diff > Math.PI * 0.5) diff = Math.PI - diff;
+            return diff > OrientationMaxAngleRad;
+        }
+
+        private static double BoxAreaEstimate(GrayRefinedDefectRegion r)
+        {
+            return Math.Max(1.0, (double)(r.Col2 - r.Col1 + 1) * (r.Row2 - r.Row1 + 1));
+        }
+
+        private static bool BoxContains(GrayRefinedDefectRegion large, GrayRefinedDefectRegion small)
+        {
+            return large.Col1 <= small.Col1 && large.Col2 >= small.Col2
+                && large.Row1 <= small.Row1 && large.Row2 >= small.Row2;
+        }
+
+        /// <summary>由掩码行游程像素二阶矩计算无向主轴角（弧度）与各向异性置信度；掩码过小返回 false。</summary>
+        private static bool TryMaskOrientation(MaskRun[] runs, out double angle, out double anisotropy)
+        {
+            angle = 0;
+            anisotropy = 0;
+            if (runs == null || runs.Length == 0) return false;
+            double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+            long count = 0;
+            for (int i = 0; i < runs.Length; i++)
+            {
+                MaskRun run = runs[i];
+                if (run.Col2 < run.Col1) continue;
+                int c1 = run.Col1;
+                int c2 = run.Col2;
+                long n = c2 - c1 + 1L;
+                double sumX = (c1 + c2) * n * 0.5;
+                double y = run.Row;
+                sx += sumX;
+                sy += y * n;
+                sxx += SumSquares(c1, c2);
+                syy += y * y * n;
+                sxy += y * sumX;
+                count += n;
+            }
+            if (count < OrientationMinPixels) return false;
+            double inv = 1.0 / count;
+            double mx = sx * inv;
+            double my = sy * inv;
+            double cxx = sxx * inv - mx * mx;
+            double cyy = syy * inv - my * my;
+            double cxy = sxy * inv - mx * my;
+            double trace = cxx + cyy;
+            if (trace <= 1e-12) return false;
+            double diff = cxx - cyy;
+            double root = Math.Sqrt(diff * diff + 4.0 * cxy * cxy);
+            double l1 = 0.5 * (trace + root);
+            double l2 = 0.5 * (trace - root);
+            anisotropy = l1 > 1e-12 ? Math.Max(0.0, (l1 - l2) / (l1 + l2)) : 0;
+            angle = 0.5 * Math.Atan2(2.0 * cxy, diff);
+            return true;
+        }
+
+        private static double SumSquares(int from, int to)
+        {
+            return (double)(SumSquaresUpTo(to) - SumSquaresUpTo(from - 1));
+        }
+
+        private static long SumSquaresUpTo(int value)
+        {
+            if (value <= 0) return 0;
+            long n = value;
+            return n * (n + 1) * (2 * n + 1) / 6;
         }
 
         /// <summary>区域外接框内工作灰度的列背景残差均值；无有效像素返回 NaN。</summary>
@@ -1665,14 +1153,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 }
             }
             return count > 0 ? sum / count : double.NaN;
-        }
-
-        private static int BoxSize(double sigma)
-        {
-            double w = Math.Sqrt(12.0 * sigma * sigma / 3.0 + 1.0);
-            int size = (int)Math.Round(w);
-            if (size < 1) size = 1;
-            return size;
         }
 
         internal static void BoxBlur3(float[] src, float[] dst, float[] bufA, float[] bufB,

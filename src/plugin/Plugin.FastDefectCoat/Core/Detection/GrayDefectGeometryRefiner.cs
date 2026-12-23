@@ -63,8 +63,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>
         /// 按工作灰度相对列背景的同极性残差对候选掩码做置信提纯：
         /// 只保留残差达到候选峰值固定比例的像素，并同步更新 WorkMaskRuns、亮暗子掩码与源图外接框。
+        /// 合并判定探针调用时亮暗子掩码为空，按 region.IsLight 单极性提纯；合并后对最终候选调用则处理复合掩码。
         /// </summary>
-        private static void TrimRegionMaskByConfidence(GrayRefinedDefectRegion region,
+        internal static void TrimRegionMaskByConfidence(GrayRefinedDefectRegion region,
             float[] work, bool[] workValid, float[] colProfile,
             int workW, int workH, int srcW, int srcH, int originRow, int originCol)
         {

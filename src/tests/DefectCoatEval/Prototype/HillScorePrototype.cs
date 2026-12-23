@@ -63,6 +63,13 @@ namespace DefectCoatEval
     /// </summary>
     internal static class HillScorePrototype
     {
+        /// <summary>历史山丘评分口径（仅供旧版评分离线对比原型使用）。</summary>
+        public static double LegacyHillRawScore(double rawResponse)
+        {
+            double raw = double.IsNaN(rawResponse) || double.IsInfinity(rawResponse) ? 0 : Math.Abs(rawResponse);
+            return GrayConspicuityScorer.ScoreFromAmplitude(raw, GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold);
+        }
+
         // 与插件 GrayDefectRefiner.HillScoreMinProminence 保持一致（插件侧为 private，无法直接引用）
         public const int DefaultTopK = 3;
         public const double DefaultMinProminence = 0.05;
@@ -169,7 +176,7 @@ namespace DefectCoatEval
             double fallbackRaw = HeightToRawResponse(fallbackPeakHeight);
             HillScoreResult result = new HillScoreResult
             {
-                Score = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(fallbackRaw),
+                Score = LegacyHillRawScore(fallbackRaw),
                 MainPeakCount = 0,
                 MaxRaw = fallbackRaw,
                 MeanRaw = fallbackRaw,
@@ -350,7 +357,7 @@ namespace DefectCoatEval
             double sum = 0;
             for (int i = 0; i < take; i++) sum += selected[i];
             result.MeanRaw = sum / take;
-            result.Score = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(result.MeanRaw);
+            result.Score = LegacyHillRawScore(result.MeanRaw);
             return result;
         }
 

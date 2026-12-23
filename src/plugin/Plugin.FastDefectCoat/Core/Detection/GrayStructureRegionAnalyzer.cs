@@ -125,6 +125,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
             GrayStructureGrid grid = data == null ? null : data.StructureGrid;
             if (grid == null || signedH == null || gw <= 0 || gh <= 0)
                 return labels;
+            float[,] coarseHeight = grid.CoarseBlobHeight;
+            float[,] coarseContrast = grid.CoarseBlobContrast;
+            float[,] coarseScale = grid.CoarseBlobScale;
+            bool[,] hasCoarse = grid.HasCoarseBlob;
+            bool hasCoarseEvidence = hasCoarse != null && coarseHeight != null && coarseContrast != null
+                && hasCoarse.GetLength(0) >= gh && hasCoarse.GetLength(1) >= gw
+                && coarseHeight.GetLength(0) >= gh && coarseHeight.GetLength(1) >= gw
+                && coarseContrast.GetLength(0) >= gh && coarseContrast.GetLength(1) >= gw;
             double minLineSeedContrast = hillOptions == null ? MinLineSeedContrastGray : hillOptions.MinLineSeedContrastGray;
             if (double.IsNaN(minLineSeedContrast) || double.IsInfinity(minLineSeedContrast) || minLineSeedContrast < 0)
                 minLineSeedContrast = MinLineSeedContrastGray;
@@ -243,50 +251,104 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 int pr = peakCell / gw;
                 int pc = peakCell - pr * gw;
                 if (grid.Width != gw || grid.Height != gh) continue;
-                if (!grid.HasStructure[pr, pc]) continue;
-                byte type = grid.DominantType[pr, pc];
-                if (type == 0) continue;
-                if (type == 1)
+                byte seedTypeValue = 0;
+                if (hasCoarseEvidence)
                 {
-                    double contrast = Math.Abs(grid.LineContrast[pr, pc]);
-                    double support = grid.SupportLength[pr, pc];
-                    bool nearSideBorder = pc < 4 || pc >= gw - 4;
-                    bool nearTopBottom = pr < 4 || pr >= gh - 4;
-                    double peakRawZ = hasRawGrid ? bestRaw : plateau * GrayAnomalyEnhancer.ZRef;
-                    if (nearSideBorder)
+                    bool fineLine = false, fineBlob = false, coarseBlob = false;
+                    if (grid.HasStructure[pr, pc])
                     {
-                        // 左右贴边：保留原强反差贴边缺陷，并补充未饱和显著性门限 |z|>=ZRef（替代单纯依赖固定灰度门限）以检出贴边显著结构
-                        if (contrast < BorderLineSeedContrastGray && peakRawZ < BorderLineSeedMinRawZ) continue;
+                        byte ft = grid.DominantType[pr, pc];
+                        if (ft == 1 && Math.Abs(grid.LineHeight[pr, pc]) >= tstd - 1e-6)
+                        {
+                            double contrast = Math.Abs(grid.LineContrast[pr, pc]);
+                            double support = grid.SupportLength[pr, pc];
+                            bool nearSideBorder = pc < 4 || pc >= gw - 4;
+                            bool nearTopBottom = pr < 4 || pr >= gh - 4;
+                            double peakRawZ = hasRawGrid ? bestRaw : plateau * GrayAnomalyEnhancer.ZRef;
+                            bool ok = true;
+                            if (nearSideBorder)
+                            {
+                                if (contrast < BorderLineSeedContrastGray && peakRawZ < BorderLineSeedMinRawZ) ok = false;
+                            }
+                            else if (nearTopBottom)
+                            {
+                                bool strongEdge = contrast >= BorderLineSeedContrastGray;
+                                bool longBand = support >= BorderLineSeedMinSupport
+                                    && contrast >= minLineSeedContrast;
+                                if (!strongEdge && !longBand) ok = false;
+                                if (ok && !strongEdge && IsBorderAlignedLongRidge(grid, pr, pc, gw, gh)
+                                    && peakRawZ < BorderLineSeedMinRawZ)
+                                    ok = false;
+                            }
+                            else if (contrast < minLineSeedContrast)
+                            {
+                                ok = false;
+                            }
+                            if (ok && support >= LongWeakRidgeMinSupport && grid.Coherence[pr, pc] >= LongWeakRidgeMinCoherence
+                                && grid.LineScale[pr, pc] >= LongWeakRidgeMinScale
+                                && contrast < LongWeakRidgeMaxContrastGray && peakRawZ < LongWeakRidgeMaxRawZ)
+                                ok = false;
+                            if (ok && support < MinLineSeedSupport) ok = false;
+                            fineLine = ok;
+                        }
+                        else if (ft == 2 && Math.Abs(grid.BlobHeight[pr, pc]) >= tstd - 1e-6)
+                        {
+                            if (Math.Abs(grid.BlobContrast[pr, pc]) >= minBlobSeedContrast) fineBlob = true;
+                        }
                     }
-                    else if (nearTopBottom)
-                    {
-                        // 上下贴边：保留强局部贴边缺陷；与边界平行的长横带在显著性不足时判为照明/边缘滚降
-                        bool strongEdge = contrast >= BorderLineSeedContrastGray;
-                        bool longBand = support >= BorderLineSeedMinSupport
-                            && contrast >= minLineSeedContrast;
-                        if (!strongEdge && !longBand) continue;
-                        if (!strongEdge && IsBorderAlignedLongRidge(grid, pr, pc, gw, gh)
-                            && peakRawZ < BorderLineSeedMinRawZ)
-                            continue;
-                    }
-                    else if (contrast < minLineSeedContrast)
-                    {
-                        continue;
-                    }
-                    // 长而连续的低反差弱脊线（如照明带状起伏）：显著性不足时不为种子，避免整条弱带进入候选
-                    if (support >= LongWeakRidgeMinSupport && grid.Coherence[pr, pc] >= LongWeakRidgeMinCoherence
-                        && grid.LineScale[pr, pc] >= LongWeakRidgeMinScale
-                        && contrast < LongWeakRidgeMaxContrastGray && peakRawZ < LongWeakRidgeMaxRawZ)
-                        continue;
-                    if (support < MinLineSeedSupport) continue;
+                    if (!fineLine && !fineBlob && hasCoarse[pr, pc]
+                        && Math.Abs(coarseHeight[pr, pc]) >= tstd - 1e-6
+                        && ((coarseHeight[pr, pc] > 0) ? (sbyte)1 : (sbyte)-1) == pol)
+                        coarseBlob = true;
+                    if (fineLine) seedTypeValue = 1;
+                    else if (fineBlob || coarseBlob) seedTypeValue = 2;
+                    if (seedTypeValue == 0) continue;
                 }
                 else
                 {
-                    if (Math.Abs(grid.BlobContrast[pr, pc]) < minBlobSeedContrast) continue;
+                    if (!grid.HasStructure[pr, pc]) continue;
+                    byte type = grid.DominantType[pr, pc];
+                    if (type == 0) continue;
+                    if (type == 1)
+                    {
+                        double contrast = Math.Abs(grid.LineContrast[pr, pc]);
+                        double support = grid.SupportLength[pr, pc];
+                        bool nearSideBorder = pc < 4 || pc >= gw - 4;
+                        bool nearTopBottom = pr < 4 || pr >= gh - 4;
+                        double peakRawZ = hasRawGrid ? bestRaw : plateau * GrayAnomalyEnhancer.ZRef;
+                        if (nearSideBorder)
+                        {
+                            if (contrast < BorderLineSeedContrastGray && peakRawZ < BorderLineSeedMinRawZ) continue;
+                        }
+                        else if (nearTopBottom)
+                        {
+                            bool strongEdge = contrast >= BorderLineSeedContrastGray;
+                            bool longBand = support >= BorderLineSeedMinSupport
+                                && contrast >= minLineSeedContrast;
+                            if (!strongEdge && !longBand) continue;
+                            if (!strongEdge && IsBorderAlignedLongRidge(grid, pr, pc, gw, gh)
+                                && peakRawZ < BorderLineSeedMinRawZ)
+                                continue;
+                        }
+                        else if (contrast < minLineSeedContrast)
+                        {
+                            continue;
+                        }
+                        if (support >= LongWeakRidgeMinSupport && grid.Coherence[pr, pc] >= LongWeakRidgeMinCoherence
+                            && grid.LineScale[pr, pc] >= LongWeakRidgeMinScale
+                            && contrast < LongWeakRidgeMaxContrastGray && peakRawZ < LongWeakRidgeMaxRawZ)
+                            continue;
+                        if (support < MinLineSeedSupport) continue;
+                    }
+                    else
+                    {
+                        if (Math.Abs(grid.BlobContrast[pr, pc]) < minBlobSeedContrast) continue;
+                    }
+                    seedTypeValue = type;
                 }
                 seedCount++;
                 seedPolarity.Add(pol);
-                seedType.Add(type);
+                seedType.Add(seedTypeValue);
                 seedPeakAbs.Add(plateau);
                 for (int i = 0; i < tail; i++) labels[queue[i]] = seedCount;
             }
@@ -319,27 +381,59 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     if (labels[nidx] != 0 || blocked[nidx]) continue;
                     if (polarity[nidx] != labelPol) continue;
                     if (absH[nidx] < (float)growFloor) continue;
-                    if (!grid.HasStructure[nr, nc]) continue;
-                    byte ntype = grid.DominantType[nr, nc];
-                    double lineWeight = Math.Abs(grid.LineHeight[nr, nc]);
-                    double blobWeight = Math.Abs(grid.BlobHeight[nr, nc]);
-                    if (labelType == 1)
+                    if (hasCoarseEvidence)
                     {
-                        if (ntype != 1 && lineWeight < blobWeight * 0.8) continue;
-                        if (grid.SupportLength[nr, nc] < MinLineGrowSupport) continue;
-                        if (grid.SupportRatio[nr, nc] < MinLineGrowSupportRatio) continue;
-                        double c2a = grid.OrientationCos2[r, c], s2a = grid.OrientationSin2[r, c];
-                        double c2b = grid.OrientationCos2[nr, nc], s2b = grid.OrientationSin2[nr, nc];
-                        if (grid.Coherence[r, c] >= OrientationMinCoherence
-                            && grid.Coherence[nr, nc] >= OrientationMinCoherence)
+                        bool hasFine = grid.HasStructure[nr, nc];
+                        bool hasCoarseCell = hasCoarse[nr, nc];
+                        if (!hasFine && !hasCoarseCell) continue;
+                        byte ntype = hasFine ? grid.DominantType[nr, nc] : (byte)2;
+                        double lineWeight = hasFine ? Math.Abs(grid.LineHeight[nr, nc]) : 0.0;
+                        double blobWeight = Math.Max(hasFine ? Math.Abs(grid.BlobHeight[nr, nc]) : 0.0,
+                            hasCoarseCell ? Math.Abs(coarseHeight[nr, nc]) : 0.0);
+                        if (labelType == 1)
                         {
-                            double dot = c2a * c2b + s2a * s2b;
-                            if (dot < maxCosTurn) continue;
+                            if (!hasFine) continue;
+                            if (ntype != 1 && lineWeight < blobWeight * 0.8) continue;
+                            if (grid.SupportLength[nr, nc] < MinLineGrowSupport) continue;
+                            if (grid.SupportRatio[nr, nc] < MinLineGrowSupportRatio) continue;
+                            double c2a = grid.OrientationCos2[r, c], s2a = grid.OrientationSin2[r, c];
+                            double c2b = grid.OrientationCos2[nr, nc], s2b = grid.OrientationSin2[nr, nc];
+                            if (grid.Coherence[r, c] >= OrientationMinCoherence
+                                && grid.Coherence[nr, nc] >= OrientationMinCoherence)
+                            {
+                                double dot = c2a * c2b + s2a * s2b;
+                                if (dot < maxCosTurn) continue;
+                            }
+                        }
+                        else
+                        {
+                            if (ntype == 1 && blobWeight < lineWeight * 0.8) continue;
                         }
                     }
                     else
                     {
-                        if (ntype == 1 && blobWeight < lineWeight * 0.8) continue;
+                        if (!grid.HasStructure[nr, nc]) continue;
+                        byte ntype = grid.DominantType[nr, nc];
+                        double lineWeight = Math.Abs(grid.LineHeight[nr, nc]);
+                        double blobWeight = Math.Abs(grid.BlobHeight[nr, nc]);
+                        if (labelType == 1)
+                        {
+                            if (ntype != 1 && lineWeight < blobWeight * 0.8) continue;
+                            if (grid.SupportLength[nr, nc] < MinLineGrowSupport) continue;
+                            if (grid.SupportRatio[nr, nc] < MinLineGrowSupportRatio) continue;
+                            double c2a = grid.OrientationCos2[r, c], s2a = grid.OrientationSin2[r, c];
+                            double c2b = grid.OrientationCos2[nr, nc], s2b = grid.OrientationSin2[nr, nc];
+                            if (grid.Coherence[r, c] >= OrientationMinCoherence
+                                && grid.Coherence[nr, nc] >= OrientationMinCoherence)
+                            {
+                                double dot = c2a * c2b + s2a * s2b;
+                                if (dot < maxCosTurn) continue;
+                            }
+                        }
+                        else
+                        {
+                            if (ntype == 1 && blobWeight < lineWeight * 0.8) continue;
+                        }
                     }
                     labels[nidx] = label;
                     heap.Push(nidx);

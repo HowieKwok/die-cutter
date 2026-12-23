@@ -238,8 +238,8 @@ namespace Plugin.FastDefectCoat.Models
 
         /// <summary>
         /// 判定分数（检测分数）：范围 0.01~1，默认 0.10。
-        /// 显著性曲线 score=V³/(V³+2³)：0=灰度极度均匀，V=1（检测门限）≈0.111，V=2=0.5（明显缺陷参考），1=极度尖锐。
-        /// 内部山丘/弱斑检测阈值固定，本值只做最终 score≥S 切点；旧曲线 XML 的 0.50/0.15 默认值加载时迁移为 0.10。
+        /// 显著性单曲线：统一尺度空间响应 z 峰值按 score=V³/(V³+2³) 评分（z/8.55=V），门限 z=8.55≈0.111、z=17.1=0.5、上限0.999。
+        /// 内部检测阈值固定，本值只做最终 score≥S 切点；旧曲线 XML 的 0.50/0.15 默认值加载时迁移为 0.10，版本 2/3 显式值保留并提示复核。
         /// </summary>
         [Description("检测分数")]
         public double ObviousnessThreshold { get; set; } = GrayHillDetectionParams.DefaultObviousnessThreshold;

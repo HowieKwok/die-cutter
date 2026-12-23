@@ -161,59 +161,156 @@ namespace DefectCoatEval
             }, ref failures);
 
             CheckAdaptiveCase("candidate-score-mapping", () =>
-                Math.Abs(GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.5) - 1.0 / 9.0) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef) - 0.5) < 1e-9
-                && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.7) > 1.0 / 9.0
-                && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.7) < 0.90
-                && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(1e9) <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
-                && GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(1e9) < 1.0
+                Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(
+                    GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold) - 1.0 / 9.0) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef) - 0.5) < 1e-9
+                && GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef * 2.0)
+                    > GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef)
+                && GrayHillDetectionParams.MapUnifiedZToScore(1e9) <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
+                && GrayHillDetectionParams.MapUnifiedZToScore(1e9) > 0.99
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(1.0) - 0.99) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(0.5) - 0.50) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(0.75, 1.0) - 1.0 / 9.0) < 1e-9
-                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0) > 0.90
-                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0) < 0.999
-                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(2.5, 1.0) > 0.50
-                && GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(2.5, 1.0)
-                    < GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0)
                 && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(1.0) - 1.0 / 9.0) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(2.0) - 0.50) < 1e-9
                 && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(4.0) > 0.70
                 && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(4.0) < 1.0,
                 ref failures);
 
-            CheckAdaptiveCase("weak-spot-refine-disable-and-shrink", () =>
+            CheckAdaptiveCase("unified-detector-synthetic-blob", () =>
             {
-                const int w = 64, h = 64;
+                // Phase 1：弱斑独立路线已合并，统一尺度空间证据应由 Normalizer 构建并检出合成斑块
+                const int w = 120, h = 120;
                 byte[] gray = new byte[w * h];
                 for (int i = 0; i < gray.Length; i++) gray[i] = 180;
-                // 12 灰度对比度：线性映射下响应峰值落在 0.75~5 区间内，可观察到面积随阈值收缩
-                for (int r = 20; r < 44; r++)
-                    for (int c = 20; c < 44; c++) gray[r * w + c] = 168;
-                GrayRoiSource src = new GrayRoiSource { Width = w, Height = h, GrayBytes = gray };
+                for (int r = 38; r < 82; r++)
+                    for (int c = 38; c < 82; c++) gray[r * w + c] = 158;
+                GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = gray };
+                GraySurfaceData data = GraySurfaceNormalizer.Build(src, null, 64, CancellationToken.None,
+                    GrayFeatureEnhancer.DefaultContrast, GrayAnomalyEnhancer.DefaultRoiBrightnessGray, false, false);
+                if (data == null || data.StructureGrid == null || data.StructureGrid.HasCoarseBlob == null)
+                    return false;
+                GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data,
+                    new GrayHillDefectOptions { StandardThreshold = 0.5, MinAreaPx2 = 0 }, CancellationToken.None);
+                List<GrayRefinedDefectRegion> regions = GrayDefectRefiner.Refine(data, hill, src,
+                    new GrayDefectRefineOptions());
+                if (regions == null || regions.Count == 0) return false;
+                foreach (GrayRefinedDefectRegion r in regions)
+                    if (r != null && r.Score > 0 && r.Score <= GrayHillDetectionParams.MaxCandidateScore + 1e-12)
+                        return true;
+                return false;
+            }, ref failures);
+
+            CheckAdaptiveCase("unified-coarse-polarity-ignores-fine-dominance", () =>
+            {
+                // 粗尺度暗响应弱于细尺度时，旧实现因 maxCoarseSigned=0 误把粗尺度高度记成正极性
+                const int w = 64, h = 64;
+                float[] work = new float[w * h];
+                for (int i = 0; i < work.Length; i++) work[i] = 180f;
+                for (int r = 29; r <= 34; r++)
+                    for (int c = 29; c <= 34; c++) work[r * w + c] = 160f;
+                float[] fine = new float[w * h];
+                for (int i = 0; i < fine.Length; i++) fine[i] = -1000f;
+                float[] col = new float[w];
+                for (int c = 0; c < w; c++) col[c] = 180f;
+                bool[] valid = new bool[w * h];
+                for (int i = 0; i < valid.Length; i++) valid[i] = true;
+                float[,] heights = new float[h, w];
+                float[,] raw = new float[h, w];
+                for (int r = 0; r < h; r++)
+                    for (int c = 0; c < w; c++) { heights[r, c] = -1f; raw[r, c] = -1000f; }
                 GraySurfaceData data = new GraySurfaceData
                 {
-                    SourceWidth = w,
-                    SourceHeight = h,
-                    SourceRow0 = 0,
-                    SourceCol0 = 0,
-                    GridWidth = 1,
-                    GridHeight = 1,
-                    Heights = new float[1, 1],
-                    DetectHeights = new float[1, 1],
-                    Masked = new bool[1, 1]
+                    GridWidth = w, GridHeight = h, SourceRow0 = 0, SourceCol0 = 0,
+                    SourceWidth = w, SourceHeight = h, FeatureWidth = w, FeatureHeight = h,
+                    SourceFeature = fine, FeatureValid = valid,
+                    SourceWorkGray = work, SourceColumnProfile = col,
+                    Heights = heights, DetectHeights = heights, DetectRawSnr = raw,
+                    RoiBrightnessGray = GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
+                    ThresholdScale = 1.0
                 };
-                long areaDefault = WeakBlobArea(data, src, 0.15);
-                long areaPrev = areaDefault;
-                bool shrunk = false;
-                foreach (double t in new[] { 0.25, 0.40, 0.60, 0.80, 0.95 })
+                if (!UnifiedScaleSpaceEvidence.Apply(data, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold, null))
+                    return false;
+                GrayStructureGrid grid = data.StructureGrid;
+                if (grid == null || grid.HasCoarseBlob == null || grid.CoarseBlobHeight == null) return false;
+                double maxAbs = 0;
+                float atMax = 0f;
+                bool anyNegative = false;
+                for (int r = 0; r < h; r++)
                 {
-                    long area = WeakBlobArea(data, src, t);
-                    if (area > areaPrev) return false;
-                    if (area < areaPrev) shrunk = true;
-                    areaPrev = area;
+                    for (int c = 0; c < w; c++)
+                    {
+                        if (!grid.HasCoarseBlob[r, c]) continue;
+                        float v = grid.CoarseBlobHeight[r, c];
+                        if (v < 0) anyNegative = true;
+                        double abs = Math.Abs(v);
+                        if (abs > maxAbs) { maxAbs = abs; atMax = v; }
+                    }
                 }
-                long areaMax = WeakBlobArea(data, src, 1.0);
-                return areaDefault > 0 && shrunk && areaMax == 0;
+                return anyNegative && maxAbs > 1e-3 && atMax < 0f;
+            }, ref failures);
+
+            CheckAdaptiveCase("unified-coarse-threshold-score-stable", () =>
+            {
+                const int w = 160, h = 160;
+                byte[] gray = new byte[w * h];
+                for (int i = 0; i < gray.Length; i++) gray[i] = 180;
+                for (int r = 72; r < 88; r++)
+                    for (int c = 72; c < 88; c++) gray[r * w + c] = 176;
+                GrayRoiSource src = new GrayRoiSource { Row0 = 0, Col0 = 0, Width = w, Height = h, GrayBytes = gray };
+                GraySurfaceData d1 = GraySurfaceNormalizer.Build(src, null, 128, CancellationToken.None,
+                    GrayFeatureEnhancer.DefaultContrast, GrayAnomalyEnhancer.DefaultRoiBrightnessGray, false, false,
+                    weakSpotPeakThreshold: 0.15);
+                GraySurfaceData d2 = GraySurfaceNormalizer.Build(src, null, 128, CancellationToken.None,
+                    GrayFeatureEnhancer.DefaultContrast, GrayAnomalyEnhancer.DefaultRoiBrightnessGray, false, false,
+                    weakSpotPeakThreshold: 0.30);
+                if (d1 == null || d2 == null || d1.SourceFeature == null || d2.SourceFeature == null
+                    || d1.SourceFeature.Length != d2.SourceFeature.Length) return false;
+                for (int i = 0; i < d1.SourceFeature.Length; i++)
+                    if (Math.Abs(d1.SourceFeature[i] - d2.SourceFeature[i]) > 1e-5) return false;
+                GrayStructureGrid g1 = d1.StructureGrid, g2 = d2.StructureGrid;
+                if (g1 == null || g2 == null || g1.CoarseBlobHeight == null || g2.CoarseBlobHeight == null)
+                    return false;
+                double maxDiff = 0;
+                for (int r = 0; r < g1.Height; r++)
+                    for (int c = 0; c < g1.Width; c++)
+                        maxDiff = Math.Max(maxDiff, Math.Abs(g1.CoarseBlobHeight[r, c] - g2.CoarseBlobHeight[r, c]));
+                return maxDiff > 1e-4;
+            }, ref failures);
+
+            CheckAdaptiveCase("unified-coarse-masked-uniform-zero-response", () =>
+            {
+                // 有效区域残差恒为 10、中心 8×8 无效：归一化卷积不应让无效区按 0 参与模糊而造出粗尺度边界响应
+                const int w = 64, h = 64;
+                float[] work = new float[w * h];
+                for (int i = 0; i < work.Length; i++) work[i] = 190f;
+                float[] col = new float[w];
+                for (int c = 0; c < w; c++) col[c] = 180f;
+                bool[] valid = new bool[w * h];
+                for (int i = 0; i < valid.Length; i++) valid[i] = true;
+                for (int r = 28; r <= 35; r++)
+                    for (int c = 28; c <= 35; c++) valid[r * w + c] = false;
+                float[] fine = new float[w * h];
+                float[,] heights = new float[h, w];
+                float[,] raw = new float[h, w];
+                GraySurfaceData data = new GraySurfaceData
+                {
+                    GridWidth = w, GridHeight = h, SourceRow0 = 0, SourceCol0 = 0,
+                    SourceWidth = w, SourceHeight = h, FeatureWidth = w, FeatureHeight = h,
+                    SourceFeature = fine, FeatureValid = valid,
+                    SourceWorkGray = work, SourceColumnProfile = col,
+                    Heights = heights, DetectHeights = heights, DetectRawSnr = raw,
+                    RoiBrightnessGray = GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
+                    ThresholdScale = 1.0
+                };
+                if (!UnifiedScaleSpaceEvidence.Apply(data, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold, null))
+                    return false;
+                GrayStructureGrid grid = data.StructureGrid;
+                if (grid == null || grid.HasCoarseBlob == null || grid.CoarseBlobHeight == null) return false;
+                for (int r = 0; r < h; r++)
+                    for (int c = 0; c < w; c++)
+                        if (grid.HasCoarseBlob[r, c] && Math.Abs(grid.CoarseBlobHeight[r, c]) > 1e-3f)
+                            return false;
+                return true;
             }, ref failures);
 
             return failures == 0 ? 0 : 1;

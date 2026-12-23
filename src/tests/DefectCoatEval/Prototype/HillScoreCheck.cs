@@ -148,8 +148,7 @@ namespace DefectCoatEval
                     GrayDefectRefineOptions refineOptions = new GrayDefectRefineOptions
                     {
                         WeakSpotPeakThreshold = weakThreshold,
-                        RoiBrightnessGray = opt.Brightness,
-                        WeakHysteresisLowRatio = 0.5
+                        RoiBrightnessGray = opt.Brightness
                     };
                     List<GrayRefinedDefectRegion> regions = GrayDefectRefiner.Refine(data, hill, source, refineOptions)
                         ?? new List<GrayRefinedDefectRegion>();
@@ -169,8 +168,17 @@ namespace DefectCoatEval
                             if (region.Source == GrayRefinedRegionSource.Hill)
                             {
                                 HillScoreResult pr = HillScorePrototype.Evaluate(data, hill, region, hillThreshold, variants[vi]);
+                                // baseline 对齐当前插件口径（统一响应 z + 山丘带映射）；其余变体保留历史口径对照
+                                if (vi == baselineIndex)
+                                {
+                                    pr.Score = region.Score;
+                                    scores[vi][i] = region.Score;
+                                }
+                                else
+                                {
+                                    scores[vi][i] = pr.Score;
+                                }
                                 diag[vi][i] = pr;
-                                scores[vi][i] = pr.Score;
                             }
                             else
                             {
@@ -537,7 +545,7 @@ namespace DefectCoatEval
                 GraySurfaceData data = MakeHillScoreTestData(gw, gh, h, raw, out hill);
                 GrayRefinedDefectRegion region = new GrayRefinedDefectRegion { HillLabel = 1, IsLight = true, PeakHeight = 1.0 };
                 HillScoreResult res = HillScorePrototype.Evaluate(data, hill, region, 0.5, baseline);
-                double expected = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(20.0);
+                double expected = HillScorePrototype.LegacyHillRawScore(20.0);
                 return Math.Abs(res.Score - expected) < 1e-12 && res.MainPeakCount == 1 && !res.UsedFallback
                     && res.Score >= 0.5 && res.Score <= 0.999;
             }, ref failures);
@@ -561,7 +569,7 @@ namespace DefectCoatEval
                 HillScoreResult follow05 = HillScorePrototype.Evaluate(data, hill, region, 0.5, topKVariant);
                 HillScoreResult maxFollow07 = HillScorePrototype.Evaluate(data, hill, region, 0.74, baseline);
                 HillScoreResult maxFollow05 = HillScorePrototype.Evaluate(data, hill, region, 0.5, baseline);
-                double expectedMax = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(1.0 * GrayAnomalyEnhancer.ZRef);
+                double expectedMax = HillScorePrototype.LegacyHillRawScore(1.0 * GrayAnomalyEnhancer.ZRef);
                 bool topKOk = follow07.MainPeakCount == 1 && fixedAt07.MainPeakCount == 2 && follow05.MainPeakCount == 2
                     && Math.Abs(fixedAt07.Score - follow05.Score) < 1e-12
                     && fixedAt07.Score < follow07.Score - 1e-6;
@@ -627,7 +635,7 @@ namespace DefectCoatEval
                 GraySurfaceData data = MakeHillScoreTestData(gw, gh, h, raw, out hill);
                 GrayRefinedDefectRegion region = new GrayRefinedDefectRegion { HillLabel = 1, IsLight = true, PeakHeight = 1.0 };
                 HillScoreResult mx = HillScorePrototype.Evaluate(data, hill, region, 0.5, maxVariant);
-                bool maxOk = Math.Abs(mx.Score - GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(20.0)) < 1e-12;
+                bool maxOk = Math.Abs(mx.Score - HillScorePrototype.LegacyHillRawScore(20.0)) < 1e-12;
 
                 // 兜底路径：峰值高度未达主丘门槛时回退 PeakHeight * ZRef
                 int gw2 = 16, gh2 = 6;
@@ -639,7 +647,7 @@ namespace DefectCoatEval
                 GraySurfaceData data2 = MakeHillScoreTestData(gw2, gh2, h2, raw2, out hill2);
                 GrayRefinedDefectRegion region2 = new GrayRefinedDefectRegion { HillLabel = 1, IsLight = true, PeakHeight = 0.6 };
                 HillScoreResult fb = HillScorePrototype.Evaluate(data2, hill2, region2, 0.9, baseline);
-                double expectedFb = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(0.6 * GrayAnomalyEnhancer.ZRef);
+                double expectedFb = HillScorePrototype.LegacyHillRawScore(0.6 * GrayAnomalyEnhancer.ZRef);
                 bool fallbackOk = fb.UsedFallback && fb.MainPeakCount == 0 && Math.Abs(fb.Score - expectedFb) < 1e-12;
 
                 // 单调与边界：原始响应递增，分数应从 [0.5, 0.999] 非递减且不出界
@@ -678,8 +686,8 @@ namespace DefectCoatEval
                 GrayRefinedDefectRegion region = new GrayRefinedDefectRegion { HillLabel = 1, IsLight = true, PeakHeight = 1.0 };
                 HillScoreResult heightRes = HillScorePrototype.Evaluate(data, hill, region, 0.5, baseline);
                 HillScoreResult rawRes = HillScorePrototype.Evaluate(data, hill, region, 0.5, rawTerrain);
-                bool scoreHeightOk = Math.Abs(heightRes.Score - GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(25.0)) < 1e-12;
-                bool scoreRawOk = Math.Abs(rawRes.Score - GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(24.5)) < 1e-12;
+                bool scoreHeightOk = Math.Abs(heightRes.Score - HillScorePrototype.LegacyHillRawScore(25.0)) < 1e-12;
+                bool scoreRawOk = Math.Abs(rawRes.Score - HillScorePrototype.LegacyHillRawScore(24.5)) < 1e-12;
                 return heightRes.MainPeakCount == 1 && rawRes.MainPeakCount == 2
                     && heightRes.SaturatedCells == 17 && rawRes.SaturatedCells == 17
                     && !heightRes.MixedPolarity && scoreHeightOk && scoreRawOk;

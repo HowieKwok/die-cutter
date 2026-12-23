@@ -42,7 +42,9 @@ namespace Plugin.FastDefectCoat.ViewModels
             SelectedNgType = RuleConfig.NgTypes.FirstOrDefault();
             SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
             if (RuleConfig.UsesScoreFeature())
-                saveStatusText = "提示：规则使用了 score 特征，评分口径已更新（显著性曲线，默认判定0.10，0.5≈明显缺陷），请复核旧阈值";
+                saveStatusText = "提示：规则使用了 score 特征，评分口径已更新（统一响应 z 单曲线，默认判定0.10），请复核旧阈值";
+            if (RuleConfig.UsesLegacySourceFeature())
+                saveStatusText += (saveStatusText.Length > 0 ? "；" : "") + "规则使用了 region_source/weak_spot 诊断来源，统一尺度空间检测后其语义已改为主导证据诊断，请复核旧规则";
         }
 
         /// <summary>窗口正在编辑的规则配置副本。</summary>

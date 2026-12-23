@@ -32,8 +32,7 @@ namespace DefectCoatEval
             {
                 WeakSpotPeakThreshold = weakPeak,
                 RoiBrightnessGray = roiBrightnessGray,
-                ThresholdScale = thresholdScale,
-                EnableWeakExtremumValidation = opt == null || opt.WeakExtremumEnabled
+                ThresholdScale = thresholdScale
             };
             List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, hill, source, options);
             if (refined == null) return list;

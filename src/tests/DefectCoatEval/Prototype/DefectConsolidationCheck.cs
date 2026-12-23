@@ -75,6 +75,86 @@ namespace DefectCoatEval
                     && result[0].DarkMaskRuns[0].Col1 == 9 && result[0].DarkMaskRuns[0].Col2 == 12;
             }, ref failures);
 
+            CheckAdaptiveCase("consolidation-nested-small-not-vetoed-by-bbox-ratio", () =>
+            {
+                // 大候选（竖向框）包含小候选（横向框）且掩码相邻：不再因粗外接框 2:1 走向判定而阻止大吞小
+                int w = 30, h = 30;
+                float[] work = MakeUniformWork(w, h, 100f);
+                bool[] valid = MakeAllValid(w * h);
+                float[] col = new float[w];
+                for (int i = 0; i < w; i++) col[i] = 100f;
+                GrayRefinedDefectRegion large = MakeRegion(GrayRefinedRegionSource.Hill, 2, 8, 19, 16, false, 0.60, 1);
+                GrayRefinedDefectRegion small = MakeRegion(GrayRefinedRegionSource.Hill, 8, 11, 10, 16, true, 0.40, 2);
+                List<DefectProposal> ps = new List<DefectProposal>
+                {
+                    MakeProposal(large, 1, DefectInstanceConsolidator.BuildRectRuns(4, 17, 10, 12), 0),
+                    MakeProposal(small, 2, DefectInstanceConsolidator.BuildRectRuns(8, 10, 13, 16), 1)
+                };
+                List<GrayRefinedDefectRegion> result = DefectInstanceConsolidator.Consolidate(
+                    ps, new GrayDefectRefineOptions(), work, valid, w, h, col, w, h, 0, 0);
+                return result.Count == 1;
+            }, ref failures);
+
+            CheckAdaptiveCase("consolidation-opposite-nested-after-confidence-trim", () =>
+            {
+                // 异极性亮暗伴生：原始粗框覆盖率 < 0.5，但掩码邻近且置信提纯后小亮核落在大暗框内 -> 应合并
+                int w = 40, h = 30;
+                float[] work = MakeUniformWork(w, h, 100f);
+                bool[] valid = MakeAllValid(w * h);
+                float[] col = new float[w];
+                for (int i = 0; i < w; i++) col[i] = 100f;
+                // 大暗框 rows 8..22, cols 10..22，带中心空洞容纳小亮核；亮点尾部弱残差（4）与被剔核心（20）
+                for (int r = 8; r <= 22; r++)
+                    for (int c = 10; c <= 22; c++)
+                        work[r * w + c] = 80f;
+                for (int r = 10; r <= 12; r++)
+                    for (int c = 12; c <= 14; c++)
+                    {
+                        work[r * w + c] = 120f;
+                        for (int c2 = 10; c2 <= 22; c2++)
+                        {
+                            bool hole = r >= 10 && r <= 12 && c2 >= 12 && c2 <= 14;
+                            if (!hole) work[r * w + c2] = 80f;
+                        }
+                    }
+                for (int r = 2; r <= 20; r++)
+                    for (int c = 2; c <= 9; c++)
+                        work[r * w + c] = 104f;
+                for (int r = 10; r <= 12; r++)
+                    for (int c = 12; c <= 14; c++)
+                        work[r * w + c] = 120f;
+                List<MaskRun> lightRuns = new List<MaskRun>();
+                for (int r = 2; r <= 20; r++)
+                {
+                    lightRuns.Add(new MaskRun { Row = r, Col1 = 2, Col2 = 9 });
+                    if (r >= 10 && r <= 12)
+                        lightRuns.Add(new MaskRun { Row = r, Col1 = 12, Col2 = 14 });
+                }
+                List<MaskRun> darkRuns = new List<MaskRun>();
+                for (int r = 8; r <= 22; r++)
+                {
+                    if (r >= 10 && r <= 12)
+                    {
+                        darkRuns.Add(new MaskRun { Row = r, Col1 = 10, Col2 = 11 });
+                        darkRuns.Add(new MaskRun { Row = r, Col1 = 15, Col2 = 22 });
+                    }
+                    else
+                    {
+                        darkRuns.Add(new MaskRun { Row = r, Col1 = 10, Col2 = 22 });
+                    }
+                }
+                GrayRefinedDefectRegion light = MakeRegion(GrayRefinedRegionSource.Hill, 2, 2, 20, 16, true, 0.55, 1);
+                GrayRefinedDefectRegion dark = MakeRegion(GrayRefinedRegionSource.Hill, 8, 10, 22, 22, false, 0.50, 2);
+                List<DefectProposal> ps = new List<DefectProposal>
+                {
+                    MakeProposal(light, 1, lightRuns.ToArray(), 0),
+                    MakeProposal(dark, 2, darkRuns.ToArray(), 1)
+                };
+                List<GrayRefinedDefectRegion> result = DefectInstanceConsolidator.Consolidate(
+                    ps, new GrayDefectRefineOptions(), work, valid, w, h, col, w, h, 0, 0);
+                return result.Count == 1;
+            }, ref failures);
+
             CheckAdaptiveCase("consolidation-keep-separated", () =>
             {
                 int w = 20, h = 20;
@@ -184,7 +264,8 @@ namespace DefectCoatEval
                 int count = 0;
                 foreach (GrayRefinedDefectRegion region in regions)
                 {
-                    if (region == null || region.Source != GrayRefinedRegionSource.EdgeDarkBand || region.IsLight) continue;
+                    if (region == null) continue;
+                    if (region.Source != GrayRefinedRegionSource.EdgeDarkBand || region.IsLight) continue;
                     bool isWholeRoi = region.Col1 <= 0 && region.Col2 >= w - 1
                         && region.Row1 <= 0 && region.Row2 >= h - 1;
                     if (isWholeRoi) return false;

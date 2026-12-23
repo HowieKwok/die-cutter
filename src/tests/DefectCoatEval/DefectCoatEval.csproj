@@ -75,6 +75,9 @@
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayConspicuityScorer.cs">
       <Link>Algo\GrayConspicuityScorer.cs</Link>
     </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\UnifiedScaleSpaceEvidence.cs">
+      <Link>Algo\UnifiedScaleSpaceEvidence.cs</Link>
+    </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayDefectRefiner.cs">
       <Link>Algo\GrayDefectRefiner.cs</Link>
     </Compile>

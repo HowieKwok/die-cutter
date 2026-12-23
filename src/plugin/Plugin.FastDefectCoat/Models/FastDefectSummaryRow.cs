@@ -84,8 +84,8 @@ namespace Plugin.FastDefectCoat.Models
             if (double.IsNaN(value)) return string.Empty;
             switch ((int)Math.Round(value))
             {
-                case 0: return "山丘";
-                case 1: return "弱斑";
+                case 0: return "结构主导";
+                case 1: return "粗尺度匹配滤波";
                 case 2: return "竖向条带";
                 case 3: return "边缘暗带";
                 default: return value.ToString("F0");

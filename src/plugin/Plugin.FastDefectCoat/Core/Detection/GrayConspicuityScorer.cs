@@ -3,11 +3,10 @@ using System;
 namespace Plugin.FastDefectCoat.Core.Detection
 {
     /// <summary>
-    /// 统一显著性/明显度评分层（不含面积）：
-    /// 观测量 V = 候选幅值/噪声 相对检测门限的倍数，V=1 恰好位于检测门限；
-    /// 各来源门限均按噪声缩放（山丘=局部噪声归一 raw z 门限 ZRef×0.5；弱斑=ROI 噪声缩放响应门限；剖面=噪声缩放灰度门限），
-    /// 曲线 score = V^n / (V^n + V50^n)，V50=2.0、n=3：
-    /// V=0（灰度极度均匀）→0；V=1（检测门限）≈0.111；V=2→0.5（明显缺陷参考）；V 越大越尖锐，渐近并钳位 0.999。
+    /// 显著性评分曲线基础层（不含面积）：
+    /// MapVToScore 保留 Naka–Rushton 曲线 V^n/(V^n+V50^n)（V50=2、n=3，V=1≈0.111，V=2=0.5），
+    /// 剖面通道强度比（MapSupplementStrengthToObviousnessScore）与统一响应 z 峰值（MapUnifiedZToScore）共用此曲线。
+    /// 二维候选统一使用单一曲线：统一响应场 z 峰值 / (ZRef×0.5)，不再区分山丘/弱斑路线或分数分带。
     /// 检测内部阈值固定，界面判定分数 S 只做 score≥S 切点。
     /// </summary>
     public static class GrayConspicuityScorer
@@ -46,5 +45,35 @@ namespace Plugin.FastDefectCoat.Core.Detection
         {
             return MapVToScore(ComputeV(amplitude, threshold));
         }
+
+        /// <summary>统一物理观测量：候选掩码内 极性×结构归一化响应 z 的峰值（山丘/弱斑共用同一口径）。</summary>
+        internal static double ComputeUnifiedZ(MaskRun[] runs, bool isLight, float[] response,
+            bool[] valid, int workW, int workH)
+        {
+            if (runs == null || runs.Length == 0 || response == null || workW <= 0 || workH <= 0) return 0;
+            double sign = isLight ? 1.0 : -1.0;
+            int total = workW * workH;
+            double peak = 0;
+            for (int i = 0; i < runs.Length; i++)
+            {
+                MaskRun run = runs[i];
+                if (run.Row < 0 || run.Row >= workH) continue;
+                int c1 = run.Col1 < 0 ? 0 : run.Col1;
+                int c2 = run.Col2 >= workW ? workW - 1 : run.Col2;
+                if (c2 < c1) continue;
+                int off = run.Row * workW;
+                for (int x = c1; x <= c2; x++)
+                {
+                    int idx = off + x;
+                    if (idx < 0 || idx >= total || idx >= response.Length) continue;
+                    if (valid != null && (idx >= valid.Length || !valid[idx])) continue;
+                    double e = sign * response[idx];
+                    if (double.IsNaN(e) || double.IsInfinity(e) || e <= peak) continue;
+                    peak = e;
+                }
+            }
+            return peak;
+        }
+
     }
 }

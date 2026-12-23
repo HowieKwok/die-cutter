@@ -8,8 +8,8 @@ namespace DefectCoatEval
 {
     /// <summary>
     /// 评分层自检（--score-check）：
-    /// 显著性曲线 score=V³/(V³+2³) 性质（零起点/单调/无平台/上限，V=1≈0.111、V=2=0.5）、阈值解耦与旧 XML 迁移常量、
-    /// S 仅切分不改变内部候选与分数、合成注入（不同对比/极性/弱斑）下分数单调且弱斑低于 0.5。
+    /// 统一显著性单曲线 score=V³/(V³+2³)（V=z/8.55，零起点/单调/上限，V=1≈0.111、V=2=0.5）、阈值解耦与旧 XML 迁移常量、
+    /// S 仅切分不改变内部候选与分数、合成注入（不同对比/极性/统一斑块）下分数单调。
     /// </summary>
     internal static partial class Program
     {
@@ -39,36 +39,22 @@ namespace DefectCoatEval
                     && GrayConspicuityScorer.MapVToScore(1e9) < 1.0;
             }, ref failures);
 
-            CheckAdaptiveCase("score-hill-no-050-plateau", () =>
+            CheckAdaptiveCase("score-unified-single-curve", () =>
             {
-                double atThreshold = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef * 0.5);
-                if (Math.Abs(atThreshold - 1.0 / 9.0) > 1e-9) return false;
-                if (Math.Abs(GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(GrayAnomalyEnhancer.ZRef) - 0.5) > 1e-9)
-                    return false;
-                double prev = atThreshold;
-                foreach (double raw in new[] { 8.576, 8.9, 9.45, 12.0, 17.1, 20.4, 26.8, 54.3 })
+                if (Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(0.0)) > 1e-12) return false;
+                double gateZ = GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold;
+                if (Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(gateZ) - 1.0 / 9.0) > 1e-9) return false;
+                if (Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef) - 0.5) > 1e-9) return false;
+                double prev = 0;
+                foreach (double z in new[] { 0.5, 1.0, 2.0, 4.0, 8.55, 12.0, 17.1, 20.0, 40.0, 100.0, 10000.0 })
                 {
-                    double s = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(raw);
-                    if (s <= prev) return false;
+                    double s = GrayHillDetectionParams.MapUnifiedZToScore(z);
+                    if (s < prev || s > GrayHillDetectionParams.MaxCandidateScore + 1e-12) return false;
+                    if (z > 0.5 && s <= prev) return false;
                     prev = s;
                 }
-                string f8576 = GrayHillDetectionParams.FormatCandidateScore(
-                    GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(8.576));
-                string f945 = GrayHillDetectionParams.FormatCandidateScore(
-                    GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(9.45));
-                return f8576 != "0.500" && f945 != "0.500" && f8576 != f945;
-            }, ref failures);
-
-            CheckAdaptiveCase("score-weak-no-05-clamp", () =>
-            {
-                double atThreshold = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(0.75, 1.0);
-                double strong = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0);
-                double stronger = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(15.0, 1.0);
-                return Math.Abs(atThreshold - 1.0 / 9.0) < 1e-9
-                    && atThreshold < 0.2
-                    && strong > 0.9 && stronger > strong
-                    && stronger <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
-                    && GrayHillDetectionParams.FormatCandidateScore(strong) != "0.500";
+                return GrayHillDetectionParams.MapUnifiedZToScore(1e9) <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
+                    && GrayHillDetectionParams.MapUnifiedZToScore(1e9) > 0.99;
             }, ref failures);
 
             CheckAdaptiveCase("score-constants-decoupled", () =>
@@ -82,12 +68,15 @@ namespace DefectCoatEval
                 ref failures);
 
             CheckAdaptiveCase("score-legacy-xml-migration", () =>
-                GrayHillDetectionParams.CurrentScoreCurveVersion == 2
+                GrayHillDetectionParams.CurrentScoreCurveVersion == 4
                 && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 0) - 0.10) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.15, 0) - 0.10) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.30, 0) - 0.30) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.10, 1) - 0.10) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 2) - 0.50) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.15, 2) - 0.15) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.10, 2) - 0.10) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 3) - 0.50) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(double.NaN, 0) - 0.10) < 1e-9,
                 ref failures);
 
@@ -100,9 +89,12 @@ namespace DefectCoatEval
                 List<GrayRefinedDefectRegion> regions = RunScoreSyntheticDetect(img, w, h);
                 if (regions.Count == 0) return false;
                 // 内部阈值固定：所有生成候选显著性≥1、分数≥门限处分数（默认 S=0.10 全保留）
-                double minScore = GrayConspicuityScorer.MapVToScore(1.0);
                 foreach (GrayRefinedDefectRegion r in regions)
-                    if (r == null || r.Score + 1e-9 < minScore || r.Significance + 1e-9 < 1.0) return false;
+                {
+                    if (r == null) return false;
+                    if (r.Score < 0 || r.Score > GrayHillDetectionParams.MaxCandidateScore + 1e-12) return false;
+                    if (r.Score < GrayHillDetectionParams.DefaultObviousnessThreshold - 1e-9) return false;
+                }
                 int defaultRetained = 0;
                 double defaultCut = GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(
                     GrayHillDetectionParams.DefaultObviousnessThreshold);
@@ -174,10 +166,10 @@ namespace DefectCoatEval
                     && Math.Abs(rb.Score - rd.Score) < 0.08;
             }, ref failures);
 
-            CheckAdaptiveCase("score-injection-weak-spot-monotonic", () =>
+            CheckAdaptiveCase("score-injection-unified-blob-monotonic", () =>
             {
                 const int w = 320, h = 240;
-                // 关闭山丘通道，单独验证弱斑来源：门限处≈0.111、幅度增大分数严格递增且弱斑低于 0.5
+                // Phase 1 统一尺度空间检测：同一曲线下响应随注入幅度严格递增，不再限制弱斑 <0.5 分带
                 double[] amps = { -12, -14, -16, -20, -24 };
                 double prev = -1;
                 double firstScore = -1;
@@ -186,17 +178,16 @@ namespace DefectCoatEval
                 {
                     byte[] img = MakeCheckBackground(w, h, 21);
                     DrawGaussianBlob(img, w, h, 160, 120, 3.0, amp);
-                    List<GrayRefinedDefectRegion> regions = RunScoreSyntheticDetect(img, w, h, false);
+                    List<GrayRefinedDefectRegion> regions = RunScoreSyntheticDetect(img, w, h, true);
                     GrayRefinedDefectRegion hit = FindScoreRegionNear(regions, 160, 120, 30);
                     if (hit == null) continue;
-                    if (hit.Source != GrayRefinedRegionSource.WeakBlob) return false;
-                    if (hit.Score <= prev || hit.Significance + 1e-9 < 1.0) return false;
-                    if (hit.Score > GrayHillDetectionParams.MaxCandidateScore + 1e-12) return false;
+                    if (hit.Score <= prev) return false;
+                    if (hit.Score <= 0 || hit.Score > GrayHillDetectionParams.MaxCandidateScore + 1e-12) return false;
                     if (hits == 0) firstScore = hit.Score;
                     prev = hit.Score;
                     hits++;
                 }
-                return hits >= 3 && firstScore < 0.5 && prev > firstScore;
+                return hits >= 3 && prev > firstScore;
             }, ref failures);
 
             Console.WriteLine("score-check 完成：failures=" + failures);
@@ -215,8 +206,7 @@ namespace DefectCoatEval
             {
                 WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
                 RoiBrightnessGray = data.RoiBrightnessGray > 0 ? data.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray,
-                ThresholdScale = data.ThresholdScale > 0 ? data.ThresholdScale : 1.0,
-                EnableWeakExtremumValidation = true
+                ThresholdScale = data.ThresholdScale > 0 ? data.ThresholdScale : 1.0
             };
             return GrayDefectRefiner.Refine(data, hill, source, refineOptions) ?? new List<GrayRefinedDefectRegion>();
         }

@@ -29,36 +29,36 @@ namespace DefectCoatEval
 
             int failures = 0;
 
-            // 1) 统一显著性评分曲线探针（当前口径 V50=2.0、n=3：V=0→0，V=1≈0.111，V=2=0.5，渐近 0.999）
-            report.AppendLine("## 1. 统一显著性评分曲线探针（当前口径 V50=2.0、n=3）");
+            // 1) 统一显著性评分曲线探针（统一响应 z 单曲线）
+            report.AppendLine("## 1. 统一显著性评分曲线探针（统一响应 z 单曲线）");
             report.AppendLine();
-            report.AppendLine("| raw z | 统一分数 (F6) | F3 显示 | 备注 |");
-            report.AppendLine("|---|---|---|---|");
-            double[] rawSamples = { 8.55, 8.576, 8.599, 8.914, 9.245, 9.45, 9.495, 15.131, 20.415, 21.338, 26.84, 40.0, 54.3, 68.7 };
-            bool noPlateau = true;
-            double prevRawScore = 0;
-            foreach (double raw in rawSamples)
+            report.AppendLine("| 统一 z | 统一分数 (F6) | 备注 |");
+            report.AppendLine("|---|---:|---|");
+            double[] zSamples = { 0.0, 1.0, 2.2, 4.0, 6.0, 8.55, 12.0, 20.0, 40.0, 80.0 };
+            bool curveMonotonic = true;
+            double prevCurve = -1;
+            foreach (double z in zSamples)
             {
-                double q = GrayHillDetectionParams.MapHillRawResponseToObviousnessScore(raw);
-                string f3 = GrayHillDetectionParams.FormatCandidateScore(q);
-                string note = "";
-                if (raw > 8.55 && (q <= 1.0 / 9.0 + 1e-9 || f3 == "0.500")) noPlateau = false;
-                if (raw <= 8.55) note = "检测门限 V=1 score≈0.111";
-                if (q + 1e-12 < prevRawScore) noPlateau = false;
-                prevRawScore = q;
-                report.AppendLine(string.Format(CultureInfo.InvariantCulture, "| {0:F3} | {1:F6} | {2} | {3} |", raw, q, f3, note));
+                double q = GrayHillDetectionParams.MapUnifiedZToScore(z);
+                string note = z <= 0 ? "零起点" : (Math.Abs(z - 8.55) < 0.01 ? "山丘/粗斑检测门限 z≈8.55" : "");
+                if (q + 1e-12 < prevCurve || q < 0 || q > GrayHillDetectionParams.MaxCandidateScore + 1e-12)
+                    curveMonotonic = false;
+                prevCurve = q;
+                report.AppendLine(string.Format(CultureInfo.InvariantCulture, "| {0:F2} | {1:F6} | {2} |", z, q, note));
             }
-            double weakExact = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(5.0, 1.0);
-            double weakSmall = GrayHillDetectionParams.MapWeakPeakResponseToObviousnessScore(0.75, 1.0);
+            double gateZ = GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold;
+            double gateScore = GrayHillDetectionParams.MapUnifiedZToScore(gateZ);
+            double capScore = GrayHillDetectionParams.MapUnifiedZToScore(1e9);
             report.AppendLine();
             report.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "- 弱斑: peak=5.0,b=1 -> Score={0:F6}（t>=1 不再钳位）；peak=0.75,b=1 -> Score={1:F6}（门限 V=1≈0.111）",
-                weakExact, weakSmall));
-            CheckAdaptiveCase("phase0-score-no-050-plateau", () => noPlateau, ref failures);
-            CheckAdaptiveCase("phase0-score-weak-threshold-anchor-low",
-                () => Math.Abs(weakSmall - 1.0 / 9.0) < 1e-9 && weakSmall < 0.2, ref failures);
-            CheckAdaptiveCase("phase0-score-weak-not-clamped",
-                () => weakExact > 0.9 && weakExact <= GrayHillDetectionParams.MaxCandidateScore + 1e-12,
+                "- 统一单曲线: z=ZRef×0.5({0:F2}) -> Score={1:F6}（≈0.111）；z=ZRef({2:F2}) -> Score={3:F6}（=0.5）；z→∞ -> {4:F6}（上限 0.999）",
+                gateZ, gateScore, GrayAnomalyEnhancer.ZRef,
+                GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef), capScore));
+            CheckAdaptiveCase("phase0-score-single-curve-monotonic", () => curveMonotonic, ref failures);
+            CheckAdaptiveCase("phase0-score-threshold-anchor",
+                () => Math.Abs(gateScore - 1.0 / 9.0) < 1e-9 && gateScore < 0.2, ref failures);
+            CheckAdaptiveCase("phase0-score-cap",
+                () => capScore <= GrayHillDetectionParams.MaxCandidateScore + 1e-12 && capScore > 0.99,
                 ref failures);
 
             // 2) 1D 边界延拓探针：镜像在斜坡边界制造 V 形二阶导尖峰
@@ -189,8 +189,7 @@ namespace DefectCoatEval
             {
                 WeakSpotPeakThreshold = probWeakThreshold,
                 RoiBrightnessGray = probData.RoiBrightnessGray,
-                ThresholdScale = probData.ThresholdScale,
-                EnableWeakExtremumValidation = true
+                ThresholdScale = probData.ThresholdScale
             };
             List<GrayRefinedDefectRegion> probRegions = GrayDefectRefiner.Refine(probData, probHill, probSrc, probRefine)
                 ?? new List<GrayRefinedDefectRegion>();

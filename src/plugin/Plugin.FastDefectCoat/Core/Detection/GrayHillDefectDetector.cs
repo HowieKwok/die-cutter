@@ -94,7 +94,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     request.UseNoiseThresholdScale,
                     advanced.NoiseReferenceSigma,
                     GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
-                    advanced.CreateProfileChannelOptions());
+                    advanced.CreateProfileChannelOptions(),
+                    advanced.WeakSpotPeakThreshold,
+                    advanced.CreateUnifiedScaleSpaceOptions());
                 if (data == null || data.IsEmpty)
                 {
                     result.Success = true;
@@ -156,14 +158,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 int regionCount = refinedRegions == null ? 0 : refinedRegions.Count;
                 double autoLow = hill == null ? 0 : hill.AdaptiveLowThreshold;
                 string weakSpotText = GrayHillDetectionParams.IsWeakSpotDisabled(refineOptions.WeakSpotPeakThreshold)
-                    ? string.Format("{0:F2}（关闭弱斑）", refineOptions.WeakSpotPeakThreshold)
+                    ? string.Format("{0:F2}（关闭粗尺度补充）", refineOptions.WeakSpotPeakThreshold)
                     : string.Format("{0:F2}", refineOptions.WeakSpotPeakThreshold);
                 result.PreprocessInfo = string.Format(
-                    "三维检测：网格={0}，标准阈值={1:F3}，自适应低阈值={2:F3}，弱斑峰值阈值={3}",
+                    "三维检测：网格={0}，标准阈值={1:F3}，自适应低阈值={2:F3}，粗尺度阈值={3}",
                     gridSize, hillOptions.StandardThreshold, autoLow, weakSpotText);
                 result.CandidateCount = regionCount;
                 result.DebugLogs.Add(string.Format(
-                    "三维检测：ROI=({0},{1})-({2},{3})，网格={4}x{5}，候选区域={6}（山丘保留{7}+优化补充{8}）",
+                    "三维检测：ROI=({0},{1})-({2},{3})，网格={4}x{5}，候选区域={6}（统一二维{7}+剖面{8}）",
                     data.SourceRow0, data.SourceCol0,
                     data.SourceRow0 + data.SourceHeight - 1,
                     data.SourceCol0 + data.SourceWidth - 1,
@@ -568,7 +570,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         }
 
         /// <summary>
-        /// 将满足条件的山丘缺陷单元合并为一个输出区域。
+        /// 将满足条件的候选缺陷单元合并为一个输出区域。
         /// polarity=0 表示全部单元；1 只取亮单元；-1 只取暗单元。
         /// </summary>
         private static HObject BuildPolarityUnion(GraySurfaceData data, GrayHillDefectResult hill,
@@ -711,8 +713,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         /// <summary>
         /// 按最小面积筛选优化后的候选区域。
-        /// 山丘区域按网格 cell 像素面积求和（跳过屏蔽 cell，旋转 ROI 按未裁剪近似）；
-        /// 弱斑补充区域按外接矩形面积近似（忽略 mask/ROI 裁剪）。
+        /// 统一二维区域按网格 cell 像素面积求和（跳过屏蔽 cell，旋转 ROI 按未裁剪近似）；
+        /// 剖面通道区域按外接矩形面积近似（忽略 mask/ROI 裁剪）。
         /// </summary>
         private static void FilterRefinedRegionsByMinArea(GraySurfaceData data, GrayHillDefectResult hill,
             List<GrayRefinedDefectRegion> refinedRegions, double minAreaPx)

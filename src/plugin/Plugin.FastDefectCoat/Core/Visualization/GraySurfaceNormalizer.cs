@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Plugin.FastDefectCoat.Core.Detection;
 
 namespace Plugin.FastDefectCoat.Core.Visualization
 {
@@ -160,7 +161,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             bool useNoiseThresholdScale = false,
             double noiseReferenceSigma = GrayAnomalyEnhancer.DefaultRoiNoiseSigma,
             double noiseCalibrationBandRatio = GrayAnomalyEnhancer.RoiNoiseCalibrationBandRatio,
-            GrayProfileChannelOptions profileOptions = null)
+            GrayProfileChannelOptions profileOptions = null,
+            double weakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
+            UnifiedScaleSpaceOptions unifiedScaleSpaceOptions = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (maxGrid < 1) maxGrid = DefaultMaxGridSize;
@@ -224,7 +227,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
                 clippedMasks, gridWidth, gridHeight, contrast, roiBrightnessGray, cancellationToken,
                 reuseBuffers, computeEnhanced, useNoiseThresholdScale, noiseReferenceSigma, noiseCalibrationBandRatio,
-                profileOptions);
+                profileOptions, weakSpotPeakThreshold, unifiedScaleSpaceOptions);
         }
 
         /// <summary>
@@ -236,7 +239,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int gridWidth, int gridHeight, double contrast, double roiBrightnessGray, CancellationToken cancellationToken,
             bool reuseBuffers, bool computeEnhanced,
             bool useNoiseThresholdScale, double noiseReferenceSigma, double noiseCalibrationBandRatio,
-            GrayProfileChannelOptions profileOptions = null)
+            GrayProfileChannelOptions profileOptions = null,
+            double weakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
+            UnifiedScaleSpaceOptions unifiedScaleSpaceOptions = null)
         {
             int width = source.Width;
             int height = source.Height;
@@ -620,7 +625,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     HasStructure = hasStructureGrid
                 };
             }
-            return new GraySurfaceData
+            GraySurfaceData result = new GraySurfaceData
             {
                 GridWidth = gridWidth,
                 GridHeight = gridHeight,
@@ -671,6 +676,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 FeatureEdgeGateMax = localField != null ? localField.EdgeGateMax : feature.EdgeGate,
                 FeatureNoiseSigma = localField != null ? localField.SigmaMedian : feature.NoiseSigma
             };
+            UnifiedScaleSpaceEvidence.Apply(result, weakSpotPeakThreshold, unifiedScaleSpaceOptions);
+            return result;
         }
 
         /// <summary>用坐标压缩法计算 ROI 局部屏蔽矩形并集覆盖的像素数。</summary>

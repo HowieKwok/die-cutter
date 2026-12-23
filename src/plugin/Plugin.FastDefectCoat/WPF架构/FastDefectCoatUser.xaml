@@ -294,16 +294,16 @@
                                             <ctrl:NumericBox Value="{Binding Params.PixelToMmV, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.000001" Increment="0.001" DecimalPlaces="6"/>
                                             <TextBlock Text="检测分数"/>
                                             <ctrl:NumericBox Value="{Binding ObviousnessThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.01" Maximum="1" Increment="0.01" DecimalPlaces="2"
-                                                             ToolTip="检测分数（0.01~1，默认0.10，越大越严格）：分数=显著性（0=灰度极度均匀，1=极度尖锐；检测门限V=1≈0.111，V=2=0.5为明显缺陷参考）；内部山丘/弱斑阈值固定，本值仅做最终score切点；旧XML默认0.50/0.15自动迁移为0.10，其余旧值请按新口径复核"/>
+                                                             ToolTip="检测分数（0.01~1，默认0.10，越大越严格）：分数=统一响应场z峰值经单曲线映射（z=8.55≈0.111，z=17.1=0.5，0.999上限，不再按山丘/弱斑路线分带）；内部检测阈值固定，本值仅做最终score切点；旧XML默认0.50/0.15自动迁移为0.10，旧版本显式值请按新口径复核"/>
                                         </UniformGrid>
                                     </GroupBox>
                                     <TextBlock Text="判定标准：同时用于正式缺陷检测与三维统计图显示；执行检测或修改参数后自动刷新三维窗口。"
                                                TextWrapping="Wrap" Margin="0,8,0,4" Opacity="0.82"/>
-                                    <TextBlock Text="检测分数：范围0.01~1，默认0.10（对应检测门限V=1处score≈0.111，保留全部通过内部阈值的候选）；内部山丘标准固定0.5、弱斑阈值固定0.15，不随本值变化；分数为显著性曲线 score=V³/(V³+2³)（幅值/噪声相对检测门限倍数，0=灰度极度均匀，1=极度尖锐，0.5≈明显缺陷，0~0.999不出现1，与面积/长宽无关），本值只做最终 score 切点，1=只保留分数≥0.99的极尖锐缺陷；旧XML的0.50/0.15旧默认值自动迁移为0.10；最小候选面积在“分类规则设置”窗口中配置；灰度均值按当前 ROI 典型灰度自动估计，阈值缩放按 ROI 噪声σ自动校准，无需手工设置"
+                                    <TextBlock Text="检测分数：范围0.01~1，默认0.10（保留全部通过内部阈值的候选）；内部结构标准固定0.5、粗尺度匹配滤波阈值固定0.15，不随本值变化；二维候选统一按统一尺度空间响应z峰值经单曲线评分（score=V³/(V³+2³)，V=z/8.55，z=8.55≈0.111、z=17.1=0.5，上限0.999，与面积/长宽无关，不再分路线带），本值只做最终 score 切点，1=只保留分数≥0.99的极尖锐缺陷；旧XML的0.50/0.15旧默认值自动迁移为0.10；最小候选面积在“分类规则设置”窗口中配置；灰度均值按当前 ROI 典型灰度自动估计，阈值缩放按 ROI 噪声σ自动校准，无需手工设置"
                                                TextWrapping="Wrap" Margin="0,0,0,4" Opacity="0.82"/>
 
                                     <Button Content="高级参数设置..." Command="{Binding ShowAdvancedSettingsCommand}" HorizontalAlignment="Left" Margin="0,6,0,10"
-                                            ToolTip="开发调试用：噪声σ基准、山丘与弱斑阈值、ROI保护、剖面通道、实例合并、结构生长等高级参数" />
+                                            ToolTip="开发调试用：噪声σ基准、结构/粗尺度阈值、ROI保护、剖面通道、实例合并、结构生长等高级参数" />
 
                                     <GroupBox Header="分类操作" Style="{StaticResource GroupBoxStyle}">
                                         <StackPanel>

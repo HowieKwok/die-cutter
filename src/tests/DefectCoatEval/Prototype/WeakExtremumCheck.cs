@@ -184,44 +184,6 @@ namespace DefectCoatEval
                 return !accepted[0];
             }, ref failures);
 
-            CheckAdaptiveCase("weak-extremum-refine-adjacent-bipolar-keep", () =>
-            {
-                int w = 160, h = 100;
-                float[] residual = new float[w * h];
-                AddGaussianResidual(residual, w, h, 50, 58, 8.0, 4.0);
-                AddGaussianResidual(residual, w, h, 50, 82, -8.0, 4.0);
-                float[] work = new float[w * h];
-                float[] col = new float[w];
-                for (int x = 0; x < w; x++) col[x] = 100f;
-                for (int i = 0; i < work.Length; i++) work[i] = 100f + residual[i];
-                List<GrayRefinedDefectRegion> refined = RefineSyntheticWeak(work, AllTrue(w * h), col, w, h, true);
-                if (refined == null || refined.Count != 2) return false;
-                bool hasLight = false, hasDark = false;
-                foreach (GrayRefinedDefectRegion r in refined)
-                {
-                    if (r.Source != GrayRefinedRegionSource.WeakBlob) continue;
-                    if (r.IsLight) hasLight = true; else hasDark = true;
-                }
-                return hasLight && hasDark;
-            }, ref failures);
-
-            CheckAdaptiveCase("weak-extremum-refine-side-lobe-suppressed", () =>
-            {
-                int w = 200, h = 120;
-                float[] residual = new float[w * h];
-                for (int y = 25; y <= 48; y++)
-                    for (int x = 10; x <= 189; x++) residual[y * w + x] = 1.5f;
-                for (int y = 50; y <= 79; y++)
-                    for (int x = 10; x <= 189; x++) residual[y * w + x] = -6f;
-                float[] work = new float[w * h];
-                float[] col = new float[w];
-                for (int x = 0; x < w; x++) col[x] = 100f;
-                for (int i = 0; i < work.Length; i++) work[i] = 100f + residual[i];
-                List<GrayRefinedDefectRegion> refined = RefineSyntheticWeak(work, AllTrue(w * h), col, w, h, true);
-                if (refined == null || refined.Count != 1) return false;
-                return refined[0].Source == GrayRefinedRegionSource.WeakBlob && !refined[0].IsLight;
-            }, ref failures);
-
             return failures;
         }
 
@@ -261,7 +223,6 @@ namespace DefectCoatEval
             };
             GrayDefectRefineOptions options = new GrayDefectRefineOptions
             {
-                EnableWeakExtremumValidation = enableValidation,
                 WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
                 RoiBrightnessGray = 73.0,
                 AbsoluteAmplitudeThreshold = 0,

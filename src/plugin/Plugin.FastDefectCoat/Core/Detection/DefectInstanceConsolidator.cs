@@ -24,7 +24,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public int WorkMaxRow = -1;
         public int WorkMinCol = int.MaxValue;
         public int WorkMaxCol = -1;
-        /// <summary>弱斑候选的原始残差独立极值证据；其他来源为 null。</summary>
+        /// <summary>历史极值证据字段（仅离线兼容）；统一生产路径不依赖该字段。</summary>
         public WeakExtremumEvidence? ExtremumEvidence;
         /// <summary>外接框列背景残差均值缓存（配对比较时复用，避免重复扫描工作图）。</summary>
         public double CachedResidualMean;
@@ -61,7 +61,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
     /// <summary>
     /// 统一实例合并器：所有来源提案进入同一连通图合并，作为唯一跨路径去重入口。
-    /// 同极性使用掩码重叠 + 灰度相似；异极性使用 bbox 高重叠/包含 + 掩码邻近配对。
+    /// 同极性使用原始掩码重叠 + 灰度相似；异极性使用置信提纯后的紧致框高重叠/包含 + 掩码邻近配对。
     /// </summary>
     internal static class DefectInstanceConsolidator
     {
@@ -73,7 +73,6 @@ namespace Plugin.FastDefectCoat.Core.Detection
             List<GrayRefinedDefectRegion> output = new List<GrayRefinedDefectRegion>();
             if (proposals == null || proposals.Count == 0) return output;
             double maskCoverageMin = options == null ? 0.30 : options.ConsolidationMaskCoverageMin;
-            double hillCoverageMin = options == null ? 0.35 : options.ConsolidationHillCoverageMin;
             double oppositeBoxCoverageMin = options == null ? 0.50 : options.ConsolidationOppositeBoxCoverageMin;
             int maskGapMax = options == null ? 2 : Math.Max(0, options.ConsolidationMaskGapMax);
             double nestedPeakRatio = options == null ? 1.05 : options.ConsolidationNestedPeakRatio;
@@ -88,6 +87,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 parent[i] = i;
                 if (proposals[i].MaskArea <= 0) proposals[i].FinalizeMask();
             }
+            // 异极性配对按置信提纯后的紧致掩码/框判定（惰性计算），避免粗网格外接框稀释覆盖率导致嵌套漏合并
+            TrimProbe[] trimProbes = new TrimProbe[n];
+            bool[] trimReady = new bool[n];
 
             for (int i = 0; i < n; i++)
             {
@@ -99,7 +101,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     if (b == null || b.Region == null) continue;
                     if (Find(parent, i) == Find(parent, j)) continue;
                     if (!BboxesOverlap(a.Region, b.Region)) continue;
-                    // 均带独立极值证据的弱斑：仅同一原始极值坐标视为重复并合并，其余保持独立实例
+                    // 历史离线兼容：均带独立极值证据的重复提案合并
                     if (a.Source == GrayRefinedRegionSource.WeakBlob
                         && b.Source == GrayRefinedRegionSource.WeakBlob
                         && a.ExtremumEvidence.HasValue && b.ExtremumEvidence.HasValue)
@@ -111,20 +113,19 @@ namespace Plugin.FastDefectCoat.Core.Detection
                             Union(parent, i, j);
                         continue;
                     }
-                    if (GrayDefectRefiner.OrientationConflict(a.Region, b.Region)) continue;
-                    if (IsProtectedNested(a, b, nestedPeakRatio)) continue;
                     bool samePol = a.IsLight == b.IsLight;
-                    bool merge = false;
-
                     long interMask = IntersectRuns(a.Runs, b.Runs);
+                    if (GrayDefectRefiner.OrientationConflict(a.Region, a.Runs, b.Region, b.Runs)) continue;
+                    if (IsProtectedNested(a, b, nestedPeakRatio)) continue;
+                    bool merge = false;
                     if (interMask > 0 && a.MaskArea > 0 && b.MaskArea > 0)
                     {
                         double minArea = Math.Min(a.MaskArea, b.MaskArea);
                         double coverageMin = interMask / minArea;
-                        bool hillCoverage = false;
-                        if (a.Source == GrayRefinedRegionSource.Hill && interMask >= hillCoverageMin * a.MaskArea) hillCoverage = true;
-                        if (b.Source == GrayRefinedRegionSource.Hill && interMask >= hillCoverageMin * b.MaskArea) hillCoverage = true;
-                        if (coverageMin >= maskCoverageMin || hillCoverage)
+                        bool strongOverlap = false;
+                        if (IsTwoDimSource(a.Source) && interMask >= 0.35 * a.MaskArea) strongOverlap = true;
+                        if (IsTwoDimSource(b.Source) && interMask >= 0.35 * b.MaskArea) strongOverlap = true;
+                        if (coverageMin >= maskCoverageMin || strongOverlap)
                         {
                             if (!samePol || GraySimilar(a, b, work, workValid, workW, workH, colProfile,
                                     srcW, srcH, originRow, originCol, grayMaxDiff))
@@ -133,19 +134,53 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     }
                     if (!merge)
                     {
-                        long boxInter = BoxIntersectionArea(a.Region, b.Region);
-                        long boxMin = Math.Min(BoxArea(a.Region), BoxArea(b.Region));
-                        double boxCoverageMin = boxMin > 0 ? (double)boxInter / boxMin : 0;
-                        if (boxCoverageMin >= oppositeBoxCoverageMin)
+                        if (!samePol)
                         {
-                            if (!samePol)
+                            // 异极性成对缺陷（亮暗伴生/DoG 正负旁瓣）：掩码邻近且框高重叠/包含时合并为复合实例；
+                            // 框覆盖率同时看原始粗框与置信提纯紧致框，避免提纯后包含的伴生对因粗框覆盖率略低而漏合并
+                            if (MaskGapWithin(a.Runs, b.Runs, maskGapMax))
                             {
-                                // 异极性成对缺陷（亮暗伴生/DoG 正负旁瓣）：bbox 高重叠/包含且掩码邻近时合并为复合实例
-                                if (MaskGapWithin(a.Runs, b.Runs, maskGapMax)) merge = true;
+                                long rawInter = BoxIntersectionArea(a.Region, b.Region);
+                                long rawMin = Math.Min(BoxArea(a.Region), BoxArea(b.Region));
+                                double rawCoverage = rawMin > 0 ? (double)rawInter / rawMin : 0;
+                                if (rawCoverage >= oppositeBoxCoverageMin)
+                                {
+                                    merge = true;
+                                }
+                                else
+                                {
+                                    if (!trimReady[i])
+                                    {
+                                        trimProbes[i] = BuildTrimProbe(a, work, workValid, colProfile,
+                                            workW, workH, srcW, srcH, originRow, originCol);
+                                        trimReady[i] = true;
+                                    }
+                                    if (!trimReady[j])
+                                    {
+                                        trimProbes[j] = BuildTrimProbe(b, work, workValid, colProfile,
+                                            workW, workH, srcW, srcH, originRow, originCol);
+                                        trimReady[j] = true;
+                                    }
+                                    TrimProbe ta = trimProbes[i];
+                                    TrimProbe tb = trimProbes[j];
+                                    long trimInter = BoxIntersectionArea(ta.Row1, ta.Col1, ta.Row2, ta.Col2,
+                                        tb.Row1, tb.Col1, tb.Row2, tb.Col2);
+                                    long trimMin = Math.Min(BoxArea(ta.Row1, ta.Col1, ta.Row2, ta.Col2),
+                                        BoxArea(tb.Row1, tb.Col1, tb.Row2, tb.Col2));
+                                    double trimCoverage = trimMin > 0 ? (double)trimInter / trimMin : 0;
+                                    if (trimCoverage >= oppositeBoxCoverageMin) merge = true;
+                                }
                             }
-                            else if (a.Source == b.Source && MaskGapWithin(a.Runs, b.Runs, maskGapMax))
+                        }
+                        else
+                        {
+                            long boxInter = BoxIntersectionArea(a.Region, b.Region);
+                            long boxMin = Math.Min(BoxArea(a.Region), BoxArea(b.Region));
+                            double boxCoverageMin = boxMin > 0 ? (double)boxInter / boxMin : 0;
+                            if (boxCoverageMin >= oppositeBoxCoverageMin
+                                && a.Source == b.Source && MaskGapWithin(a.Runs, b.Runs, maskGapMax))
                             {
-                                // 同源同极性且掩码相邻的碎片合并，仍需灰度相似
+                                // 同源同极性且 bbox 高重叠、掩码相邻的碎片合并，仍需灰度相似
                                 if (GraySimilar(a, b, work, workValid, workW, workH, colProfile,
                                         srcW, srcH, originRow, originCol, grayMaxDiff))
                                     merge = true;
@@ -211,6 +246,63 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return output;
         }
 
+        private struct TrimProbe
+        {
+            public MaskRun[] Runs;
+            public int Row1;
+            public int Col1;
+            public int Row2;
+            public int Col2;
+        }
+
+        /// <summary>构建单提案置信提纯后的紧致掩码与源图框（剖面来源不提纯，直接沿用原掩码/框）。</summary>
+        private static TrimProbe BuildTrimProbe(DefectProposal proposal,
+            float[] work, bool[] workValid, float[] colProfile,
+            int workW, int workH, int srcW, int srcH, int originRow, int originCol)
+        {
+            GrayRefinedDefectRegion region = proposal.Region;
+            TrimProbe raw = new TrimProbe
+            {
+                Runs = proposal.Runs,
+                Row1 = region.Row1,
+                Col1 = region.Col1,
+                Row2 = region.Row2,
+                Col2 = region.Col2
+            };
+            if (proposal.Source == GrayRefinedRegionSource.VerticalSliver
+                || proposal.Source == GrayRefinedRegionSource.EdgeDarkBand
+                || proposal.Runs == null || proposal.Runs.Length == 0)
+                return raw;
+            GrayRefinedDefectRegion probe = new GrayRefinedDefectRegion
+            {
+                Source = region.Source,
+                IsLight = region.IsLight,
+                HillLabel = region.HillLabel,
+                Row1 = region.Row1,
+                Col1 = region.Col1,
+                Row2 = region.Row2,
+                Col2 = region.Col2,
+                PeakRow = region.PeakRow,
+                PeakCol = region.PeakCol,
+                PeakHeight = region.PeakHeight,
+                SignedPeak = region.SignedPeak,
+                HillCells = region.HillCells,
+                Score = region.Score,
+                WorkMaskRuns = proposal.Runs
+            };
+            GrayDefectGeometryRefiner.TrimRegionMaskByConfidence(probe, work, workValid, colProfile,
+                workW, workH, srcW, srcH, originRow, originCol);
+            if (probe.WorkMaskRuns == null || probe.WorkMaskRuns.Length == 0) return raw;
+            return new TrimProbe
+            {
+                Runs = probe.WorkMaskRuns,
+                Row1 = probe.Row1,
+                Col1 = probe.Col1,
+                Row2 = probe.Row2,
+                Col2 = probe.Col2
+            };
+        }
+
         /// <summary>合并组内所有提案掩码为工作尺度并集行游程（按行合并重叠/相邻区间，避免重复计数）。</summary>
         private static MaskRun[] BuildUnionRuns(List<DefectProposal> group)
         {
@@ -262,6 +354,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
             merged.Add(cur);
             return merged.ToArray();
+        }
+
+        private static bool IsTwoDimSource(GrayRefinedRegionSource source)
+        {
+            return source == GrayRefinedRegionSource.Hill || source == GrayRefinedRegionSource.WeakBlob;
         }
 
         private static bool BetterRepresentative(DefectProposal a, DefectProposal b)
@@ -337,20 +434,31 @@ namespace Plugin.FastDefectCoat.Core.Detection
 
         private static long BoxArea(GrayRefinedDefectRegion r)
         {
-            return Math.Max(1L, (long)(r.Col2 - r.Col1 + 1) * (r.Row2 - r.Row1 + 1));
+            return BoxArea(r.Row1, r.Col1, r.Row2, r.Col2);
+        }
+
+        private static long BoxArea(int row1, int col1, int row2, int col2)
+        {
+            return Math.Max(1L, (long)(col2 - col1 + 1) * (row2 - row1 + 1));
         }
 
         private static long BoxIntersectionArea(GrayRefinedDefectRegion a, GrayRefinedDefectRegion b)
         {
-            int ix1 = Math.Max(a.Col1, b.Col1);
-            int ix2 = Math.Min(a.Col2, b.Col2);
-            int iy1 = Math.Max(a.Row1, b.Row1);
-            int iy2 = Math.Min(a.Row2, b.Row2);
+            return BoxIntersectionArea(a.Row1, a.Col1, a.Row2, a.Col2, b.Row1, b.Col1, b.Row2, b.Col2);
+        }
+
+        private static long BoxIntersectionArea(int aRow1, int aCol1, int aRow2, int aCol2,
+            int bRow1, int bCol1, int bRow2, int bCol2)
+        {
+            int ix1 = Math.Max(aCol1, bCol1);
+            int ix2 = Math.Min(aCol2, bCol2);
+            int iy1 = Math.Max(aRow1, bRow1);
+            int iy2 = Math.Min(aRow2, bRow2);
             if (ix2 < ix1 || iy2 < iy1) return 0;
             return (long)(ix2 - ix1 + 1) * (iy2 - iy1 + 1);
         }
 
-        private static long IntersectRuns(MaskRun[] a, MaskRun[] b)
+        internal static long IntersectRuns(MaskRun[] a, MaskRun[] b)
         {
             if (a == null || b == null || a.Length == 0 || b.Length == 0) return 0;
             long total = 0;

@@ -28,6 +28,7 @@ namespace DefectCoatEval
             public bool IsLight;
             public double V;
             public double ScoreV1N2;
+            public double UnifiedZ;
             public int Row1, Col1, Row2, Col2;
             public long Area;
             public double PeakHeight;
@@ -100,9 +101,11 @@ namespace DefectCoatEval
                 if (roiX1 <= roiX0) { roiX0 = 0; roiX1 = w - 1; }
                 TryApplyRoiOverride(opt, w, h, ref roiX0, ref roiX1);
                 GrayRoiSource source = CropCalibRoi(gray, w, h, 0, roiX0, h - 1, roiX1);
+                double weakPeak = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                    opt.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
                 GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid,
                     CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
-                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
+                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand, weakSpotPeakThreshold: weakPeak);
                 GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
                 {
                     StandardThreshold = opt.TStd,
@@ -116,14 +119,11 @@ namespace DefectCoatEval
                 double thresholdScale = data != null && data.ThresholdScale > 0
                     ? data.ThresholdScale
                     : resolvedBrightness / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
-                double weakPeak = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
-                    opt.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
                 GrayDefectRefineOptions refineOpt = new GrayDefectRefineOptions
                 {
                     WeakSpotPeakThreshold = weakPeak,
                     RoiBrightnessGray = resolvedBrightness,
-                    ThresholdScale = thresholdScale,
-                    EnableWeakExtremumValidation = opt.WeakExtremumEnabled
+                    ThresholdScale = thresholdScale
                 };
                 List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, hill, source, refineOpt)
                     ?? new List<GrayRefinedDefectRegion>();
@@ -205,8 +205,7 @@ namespace DefectCoatEval
                         {
                             WeakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
                             RoiBrightnessGray = resolvedBrightness,
-                            ThresholdScale = thresholdScale,
-                            EnableWeakExtremumValidation = true
+                            ThresholdScale = thresholdScale
                         };
                         List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, hill, source, refineOpt)
                             ?? new List<GrayRefinedDefectRegion>();
@@ -270,6 +269,7 @@ namespace DefectCoatEval
                 IsLight = rr.IsLight,
                 V = v,
                 ScoreV1N2 = rr.Score,
+                UnifiedZ = rr.UnifiedZ,
                 Row1 = rr.Row1,
                 Col1 = rr.Col1,
                 Row2 = rr.Row2,
@@ -731,7 +731,7 @@ namespace DefectCoatEval
         private static void WriteCalibCandidatesCsv(string path, List<CalibImage> images)
         {
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("dataset,group,file,is_ok,source,is_light,V,current_score,row1,col1,row2,col2,bbox_area_px2,peak_height,hill_cells,matched_gt");
+            sb.AppendLine("dataset,group,file,is_ok,source,is_light,V,current_score,unified_z,row1,col1,row2,col2,bbox_area_px2,peak_height,hill_cells,matched_gt");
             foreach (CalibImage img in images)
             {
                 foreach (CalibCandidate c in img.Candidates)
@@ -742,6 +742,7 @@ namespace DefectCoatEval
                         Csv(SourceLabel(c.Source)), c.IsLight ? "1" : "0",
                         c.V.ToString("F4", CultureInfo.InvariantCulture),
                         c.ScoreV1N2.ToString("F4", CultureInfo.InvariantCulture),
+                        c.UnifiedZ.ToString("F4", CultureInfo.InvariantCulture),
                         c.Row1.ToString(CultureInfo.InvariantCulture), c.Col1.ToString(CultureInfo.InvariantCulture),
                         c.Row2.ToString(CultureInfo.InvariantCulture), c.Col2.ToString(CultureInfo.InvariantCulture),
                         c.Area.ToString(CultureInfo.InvariantCulture),

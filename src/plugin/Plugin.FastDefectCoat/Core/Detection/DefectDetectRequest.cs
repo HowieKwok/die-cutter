@@ -76,7 +76,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             set => Advanced.HillStandardThreshold = value;
         }
 
-        /// <summary>弱斑匹配滤波峰值阈值（默认 0.15；归一化 0.01~1，1=关闭弱斑）；代理到 Advanced。</summary>
+        /// <summary>粗尺度匹配滤波（原弱斑 DoG）峰值阈值（默认 0.15；归一化 0.01~1，1=关闭粗尺度补充）；代理到 Advanced。</summary>
         public double WeakSpotPeakThreshold
         {
             get => Advanced.WeakSpotPeakThreshold;

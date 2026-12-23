@@ -1320,7 +1320,13 @@ namespace
         const int scaleCount = 4;
         const double scales[scaleCount] = { 3.0, 6.5, 9.0, 12.0 };
         const int blurCount = scaleCount * 2;
-        size_t need = (size_t)n * (size_t)(blurCount * 3);
+        bool anyInvalid = false;
+        for (int i = 0; i < n; ++i)
+        {
+            if (!valid[i]) { anyInvalid = true; break; }
+        }
+        int arraysPerTask = anyInvalid ? 6 : 3;
+        size_t need = (size_t)n * (size_t)(blurCount * arraysPerTask);
         if (g_blobArena.size() < need) g_blobArena.resize(need);
         float* base = g_blobArena.data();
 
@@ -1332,9 +1338,32 @@ namespace
                 double sigma = scales[si] * ((task & 1) == 0 ? 1.0 : 1.6);
                 int box = BoxSizeForSigma(sigma);
                 float* out = base + (size_t)task * n;
-                float* bufA = base + (size_t)(blurCount + task) * n;
-                float* bufB = base + (size_t)(blurCount * 2 + task) * n;
-                BoxBlur3N(residual, out, bufA, bufB, w, h, box);
+                if (!anyInvalid)
+                {
+                    float* bufA = base + (size_t)(blurCount + task) * n;
+                    float* bufB = base + (size_t)(blurCount * 2 + task) * n;
+                    BoxBlur3N(residual, out, bufA, bufB, w, h, box);
+                }
+                else
+                {
+                    // 归一化卷积：只统计有效像素，避免屏蔽/无效像素按 0 参与模糊产生边缘伪响应
+                    size_t extraBase = (size_t)blurCount + (size_t)task * 5;
+                    float* numDst = base + (extraBase + 0) * n;
+                    float* denSrc = base + (extraBase + 1) * n;
+                    float* denDst = base + (extraBase + 2) * n;
+                    float* scratchA = base + (extraBase + 3) * n;
+                    float* scratchB = base + (extraBase + 4) * n;
+                    for (int i = 0; i < n; ++i)
+                    {
+                        unsigned char ok = valid[i];
+                        out[i] = ok ? residual[i] : 0.0f;
+                        denSrc[i] = ok ? 1.0f : 0.0f;
+                    }
+                    BoxBlur3N(out, numDst, scratchA, scratchB, w, h, box);
+                    BoxBlur3N(denSrc, denDst, out, scratchB, w, h, box);
+                    for (int i = 0; i < n; ++i)
+                        out[i] = denDst[i] > 1e-6f ? numDst[i] / denDst[i] : 0.0f;
+                }
             }
         });
 

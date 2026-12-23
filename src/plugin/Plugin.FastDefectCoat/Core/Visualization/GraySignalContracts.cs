@@ -61,6 +61,11 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public byte[,] DominantType;
         public sbyte[,] Polarity;
         public bool[,] HasStructure;
+        /// <summary>统一尺度空间粗尺度斑证据（旧手工/合成数据可为 null）。</summary>
+        public float[,] CoarseBlobHeight;
+        public float[,] CoarseBlobContrast;
+        public float[,] CoarseBlobScale;
+        public bool[,] HasCoarseBlob;
     }
 
     /// <summary>核心剖面通道证据：ROI 分位与一维竖向条带/贴边背景暗带区段。</summary>

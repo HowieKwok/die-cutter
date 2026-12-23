@@ -5,7 +5,7 @@ using System.Collections.Generic;
 namespace Plugin.FastDefectCoat.Core.Detection
 {
     /// <summary>
-    /// 高级检测参数（开发调试）：只保留高价值的 12 项托管层可调阈值/比例，默认值即生产标定口径。
+    /// 高级检测参数（开发调试）：保留 16 项托管层可调阈值/比例，默认值即生产标定口径。
     /// 随插件主参数 XML（ParamsFastDefectCoat）一并持久化；属性变化时通过 Changed 通知界面实时应用。
     /// </summary>
     [Serializable]
@@ -25,6 +25,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
         private double minLineSeedContrastGray = 2.0;
         private double minBlobSeedContrastGray = 2.5;
         private double backgroundSigmaMultiplier = 3.0;
+        private double coarseBlobScale = 1.0;
+        private double coarseBlobOverwriteRatio = 0.9;
+        private double coarseBlobMinProminence = 0.8;
+        private double coarseBlobNoiseSigmaMultiple = 1.5;
         private bool suppressChanged;
 
         #endregion
@@ -38,7 +42,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double NoiseReferenceSigma { get => noiseReferenceSigma; set => SetValue(ref noiseReferenceSigma, value); }
         /// <summary>山丘标准阈值 [0,1]：|h| 严格大于该值的峰才可能成为缺陷种子；只影响候选集合，不改变分数（评分基准固定 0.50）。</summary>
         public double HillStandardThreshold { get => hillStandardThreshold; set => SetValue(ref hillStandardThreshold, value); }
-        /// <summary>弱斑匹配滤波峰值阈值（0.01~1，默认 0.15，1=关闭弱斑）。</summary>
+        /// <summary>粗尺度匹配滤波（原弱斑 DoG）峰值阈值（0.01~1，默认 0.15，1=关闭粗尺度补充）。</summary>
         public double WeakSpotPeakThreshold { get => weakSpotPeakThreshold; set => SetValue(ref weakSpotPeakThreshold, value); }
         /// <summary>绝对幅值保护：候选相对 ROI 主体亮度（P75）的最小绝对灰度差；0=关闭。</summary>
         public double AbsoluteAmplitudeThreshold { get => absoluteAmplitudeThreshold; set => SetValue(ref absoluteAmplitudeThreshold, value); }
@@ -58,6 +62,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double MinBlobSeedContrastGray { get => minBlobSeedContrastGray; set => SetValue(ref minBlobSeedContrastGray, value); }
         /// <summary>山丘自适应低阈值背景σ倍数（低阈值=中值+倍数×1.4826×MAD）。</summary>
         public double BackgroundSigmaMultiplier { get => backgroundSigmaMultiplier; set => SetValue(ref backgroundSigmaMultiplier, value); }
+        /// <summary>统一粗尺度斑响应相对门限的 z 缩放系数（默认 1.0）。</summary>
+        public double CoarseBlobScale { get => coarseBlobScale; set => SetValue(ref coarseBlobScale, value); }
+        /// <summary>粗尺度斑覆盖细结构格判定比例（默认 0.9）。</summary>
+        public double CoarseBlobOverwriteRatio { get => coarseBlobOverwriteRatio; set => SetValue(ref coarseBlobOverwriteRatio, value); }
+        /// <summary>粗尺度斑统一极值校验最小 prominence（灰度级，默认 0.8）。</summary>
+        public double CoarseBlobMinProminence { get => coarseBlobMinProminence; set => SetValue(ref coarseBlobMinProminence, value); }
+        /// <summary>粗尺度斑统一极值校验噪声σ倍数（默认 1.5）。</summary>
+        public double CoarseBlobNoiseSigmaMultiple { get => coarseBlobNoiseSigmaMultiple; set => SetValue(ref coarseBlobNoiseSigmaMultiple, value); }
 
         #endregion
 
@@ -121,7 +133,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 && grayMergeMaxDiff == other.grayMergeMaxDiff
                 && minLineSeedContrastGray == other.minLineSeedContrastGray
                 && minBlobSeedContrastGray == other.minBlobSeedContrastGray
-                && backgroundSigmaMultiplier == other.backgroundSigmaMultiplier;
+                && backgroundSigmaMultiplier == other.backgroundSigmaMultiplier
+                && coarseBlobScale == other.coarseBlobScale
+                && coarseBlobOverwriteRatio == other.coarseBlobOverwriteRatio
+                && coarseBlobMinProminence == other.coarseBlobMinProminence
+                && coarseBlobNoiseSigmaMultiple == other.coarseBlobNoiseSigmaMultiple;
         }
 
         /// <summary>按约定范围归一化所有字段，非法值回退默认值；有变化时触发一次 Changed。</summary>
@@ -146,6 +162,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
             changed |= SetValue(ref minLineSeedContrastGray, ClampFinite(minLineSeedContrastGray, 2.0, 0.0, 255.0));
             changed |= SetValue(ref minBlobSeedContrastGray, ClampFinite(minBlobSeedContrastGray, 2.5, 0.0, 255.0));
             changed |= SetValue(ref backgroundSigmaMultiplier, ClampFinite(backgroundSigmaMultiplier, 3.0, 0.0, 10.0));
+            changed |= SetValue(ref coarseBlobScale, ClampFinite(coarseBlobScale, 1.0, 0.1, 5.0));
+            changed |= SetValue(ref coarseBlobOverwriteRatio, ClampFinite(coarseBlobOverwriteRatio, 0.9, 0.1, 3.0));
+            changed |= SetValue(ref coarseBlobMinProminence, ClampFinite(coarseBlobMinProminence, 0.8, 0.0, 20.0));
+            changed |= SetValue(ref coarseBlobNoiseSigmaMultiple, ClampFinite(coarseBlobNoiseSigmaMultiple, 1.5, 0.0, 10.0));
             suppressChanged = oldSuppress;
             if (changed && !oldSuppress) Changed?.Invoke(this, EventArgs.Empty);
         }
@@ -161,6 +181,19 @@ namespace Plugin.FastDefectCoat.Core.Detection
             };
         }
 
+        /// <summary>转换为统一尺度空间标定参数。</summary>
+        public UnifiedScaleSpaceOptions CreateUnifiedScaleSpaceOptions()
+        {
+            AdvancedDetectionParams p = CloneNormalized();
+            return new UnifiedScaleSpaceOptions
+            {
+                CoarseScale = p.CoarseBlobScale,
+                CoarseOverwriteRatio = p.CoarseBlobOverwriteRatio,
+                ValidationMinProminence = p.CoarseBlobMinProminence,
+                ValidationNoiseSigmaMultiple = p.CoarseBlobNoiseSigmaMultiple
+            };
+        }
+
         /// <summary>转换为精修参数（亮度基准与阈值缩放由调用方按当前帧回填，其余使用生产默认值）。</summary>
         public GrayDefectRefineOptions CreateRefineOptions()
         {
@@ -171,7 +204,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 AbsoluteAmplitudeThreshold = p.AbsoluteAmplitudeThreshold,
                 ConsolidationMaskCoverageMin = p.ConsolidationMaskCoverageMin,
                 GrayMergeMaxDiff = p.GrayMergeMaxDiff,
-                BoundaryBackgroundMarginWork = p.BoundaryBackgroundMarginWork
+                BoundaryBackgroundMarginWork = p.BoundaryBackgroundMarginWork,
+                UnifiedScaleSpace = p.CreateUnifiedScaleSpaceOptions()
             };
         }
 
@@ -197,6 +231,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
             minLineSeedContrastGray = source.minLineSeedContrastGray;
             minBlobSeedContrastGray = source.minBlobSeedContrastGray;
             backgroundSigmaMultiplier = source.backgroundSigmaMultiplier;
+            coarseBlobScale = source.coarseBlobScale;
+            coarseBlobOverwriteRatio = source.coarseBlobOverwriteRatio;
+            coarseBlobMinProminence = source.coarseBlobMinProminence;
+            coarseBlobNoiseSigmaMultiple = source.coarseBlobNoiseSigmaMultiple;
         }
 
         private static double ClampFinite(double value, double fallback, double min, double max)

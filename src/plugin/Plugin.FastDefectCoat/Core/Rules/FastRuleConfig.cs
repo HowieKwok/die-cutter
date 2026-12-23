@@ -165,6 +165,22 @@ namespace Plugin.FastDefectCoat.Core.Rules
         }
 
         /// <summary>规则中是否引用了 score 特征（评分口径变更后用于迁移提示）。</summary>
+        /// <summary>规则是否引用了来源/弱斑诊断特征（语义已改为统一尺度空间主导证据诊断）。</summary>
+        public bool UsesLegacySourceFeature()
+        {
+            foreach (FastNgTypeRule ng in NgTypes)
+            {
+                if (ng == null || ng.Features == null) continue;
+                foreach (FastFeatureRule f in ng.Features)
+                {
+                    if (f == null) continue;
+                    if (f.FeatureKey == FastFeatureCatalog.RegionSource || f.FeatureKey == FastFeatureCatalog.WeakSpot)
+                        return true;
+                }
+            }
+            return false;
+        }
+
         public bool UsesScoreFeature()
         {
             if (NgTypes == null) return false;

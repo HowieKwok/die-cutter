@@ -105,6 +105,7 @@
     <Compile Include="Core\Detection\DefectInstanceConsolidator.cs" />
     <Compile Include="Core\Detection\GrayHillDetectionParams.cs" />
     <Compile Include="Core\Detection\GrayConspicuityScorer.cs" />
+    <Compile Include="Core\Detection\UnifiedScaleSpaceEvidence.cs" />
     <Compile Include="Core\Detection\GrayHillInputPlanner.cs" />
     <Compile Include="Core\Detection\IDefectDetector.cs" />
     <Compile Include="Core\Pipeline\DefectDetectPipeline.cs" />

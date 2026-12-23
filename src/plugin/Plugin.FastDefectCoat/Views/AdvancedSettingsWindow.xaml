@@ -29,7 +29,7 @@
         <!-- 参数说明文案：集中定义，标签与输入控件共用同一份 Tooltip 资源 -->
         <sys:String x:Key="TipNoiseReferenceSigma">衡量图片本身噪点大小的基准（默认 0.26）。换相机、换材料或噪点明显变化时调整：调大检测更宽松，调小更严格、误检更少。</sys:String>
         <sys:String x:Key="TipHillStandardThreshold">山丘类缺陷的入门门槛（默认 0.50）。调低更容易发现弱缺陷但误检增多，调高只保留明显缺陷。只影响检出哪些缺陷，不改变已检出缺陷的分数。</sys:String>
-        <sys:String x:Key="TipWeakSpotPeakThreshold">控制小面积低对比“弱斑”的灵敏度（默认 0.15）。数值越小越敏感，调大只保留更明显的弱斑，设为 1 表示关闭弱斑检测。</sys:String>
+        <sys:String x:Key="TipWeakSpotPeakThreshold">控制统一尺度空间中粗尺度匹配滤波补充的灵敏度（默认 0.15）。数值越小越敏感，调大只保留更强粗尺度响应，设为 1 表示关闭粗尺度补充。</sys:String>
         <sys:String x:Key="TipAbsoluteAmplitudeThreshold">候选缺陷与检测区域正常亮度至少要差多少灰度才算缺陷（默认 4.0）。调大过滤暗噪声，调小更容易检出低对比缺陷；0 表示关闭。</sys:String>
         <sys:String x:Key="TipVerticalSliverDeviationThreshold">检测整列明暗条带的灵敏度（默认 15 灰度级）。某一列亮度比附近列偏离超过该值时作为竖向条带缺陷报出；调小更容易检出淡竖纹。</sys:String>
         <sys:String x:Key="TipBackgroundBandGrayDrop">检测图像边缘黑色区域的灵敏度（默认 30 灰度级）。边缘区域比正常区域平均暗超过该值才报缺陷；调小更容易检出边缘暗带。</sys:String>
@@ -39,6 +39,10 @@
         <sys:String x:Key="TipMinLineSeedContrastGray">线条状缺陷要多明显才会被当作起点（默认 2.0 灰度级）。调小更容易发现淡线，调大只保留明显的线状缺陷。</sys:String>
         <sys:String x:Key="TipMinBlobSeedContrastGray">斑点状缺陷要多明显才会被当作起点（默认 2.5 灰度级）。调小更容易发现淡斑，调大只保留明显的斑点。</sys:String>
         <sys:String x:Key="TipBackgroundSigmaMultiplier">自动计算弱缺陷起点时，取背景波动多少倍作为下限（默认 3.0）。调大更严格、误检少；调小更容易检出微弱缺陷、误检可能增加。</sys:String>
+        <sys:String x:Key="TipCoarseBlobScale">粗尺度匹配滤波（原弱斑 DoG）响应换算到统一 z 刻度的倍率（默认 1.0）。</sys:String>
+        <sys:String x:Key="TipCoarseBlobOverwriteRatio">粗尺度响应覆盖细结构格并成为主导证据的比例（默认 0.9）。</sys:String>
+        <sys:String x:Key="TipCoarseBlobMinProminence">粗尺度斑候选统一极值校验的最小原始残差 prominence（默认 0.8 灰度级）。</sys:String>
+        <sys:String x:Key="TipCoarseBlobNoiseSigmaMultiple">粗尺度斑候选统一极值校验要求的局部噪声 σ 倍数（默认 1.5）。</sys:String>
     </Window.Resources>
 
     <DockPanel Margin="10">
@@ -56,7 +60,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                    <TextBlock FontWeight="Bold" Text="高级参数设置（开发调试，12 项常用参数）" />
+                    <TextBlock FontWeight="Bold" Text="高级参数设置（开发调试，16 项常用参数）" />
                     <TextBlock
                         Margin="0,4,0,0"
                         Foreground="{DynamicResource State.Ok}"
@@ -87,7 +91,7 @@
                     Margin="4,4,4,8"
                     Foreground="{DynamicResource Text.Secondary}"
                     TextWrapping="Wrap"
-                    Text="说明：以下为开发调试用的托管层算法参数，默认值即生产标定口径；修改后立即应用到正式检测与三维统计图，点击“保存”写入插件参数文件 ParamsFastDefectCoat.xml；关闭窗口时如有未保存修改会提示。修改“山丘标准阈值”会改变明显度分数的归一基准，请先用 DefectCoatEval 复核。" />
+                    Text="说明：以下为开发调试用的托管层算法参数，默认值即生产标定口径；修改后立即应用到正式检测与三维统计图，点击“保存”写入插件参数文件 ParamsFastDefectCoat.xml；关闭窗口时如有未保存修改会提示。标准阈值与粗尺度阈值只影响候选集合，不改变评分基准（固定 z=ZRef×0.5）；修改后请先用 DefectCoatEval 复核。" />
                 <TabControl Grid.Row="1">
                     <TabItem Header="阈值与保护">
                         <Border Padding="10" Background="{StaticResource PanelBg2}">
@@ -111,7 +115,7 @@
                                                 Minimum="0.05"
                                                 ToolTip="{StaticResource TipHillStandardThreshold}"
                                                 Value="{Binding Values.HillStandardThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            <TextBlock VerticalAlignment="Center" Text="弱斑峰值阈值" ToolTip="{StaticResource TipWeakSpotPeakThreshold}" />
+                                            <TextBlock VerticalAlignment="Center" Text="粗尺度斑阈值" ToolTip="{StaticResource TipWeakSpotPeakThreshold}" />
                                             <ctrl:NumericBox
                                                 DecimalPlaces="2"
                                                 Increment="0.01"
@@ -119,6 +123,22 @@
                                                 Minimum="0.01"
                                                 ToolTip="{StaticResource TipWeakSpotPeakThreshold}"
                                                 Value="{Binding Values.WeakSpotPeakThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="粗尺度斑 z 缩放" ToolTip="{StaticResource TipCoarseBlobScale}" />
+                                            <ctrl:NumericBox DecimalPlaces="2" Increment="0.05" Maximum="5" Minimum="0.1"
+                                                ToolTip="{StaticResource TipCoarseBlobScale}"
+                                                Value="{Binding Values.CoarseBlobScale, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="粗尺度覆盖比例" ToolTip="{StaticResource TipCoarseBlobOverwriteRatio}" />
+                                            <ctrl:NumericBox DecimalPlaces="2" Increment="0.05" Maximum="3" Minimum="0.1"
+                                                ToolTip="{StaticResource TipCoarseBlobOverwriteRatio}"
+                                                Value="{Binding Values.CoarseBlobOverwriteRatio, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="粗尺度极值 prominence" ToolTip="{StaticResource TipCoarseBlobMinProminence}" />
+                                            <ctrl:NumericBox DecimalPlaces="2" Increment="0.1" Maximum="20" Minimum="0"
+                                                ToolTip="{StaticResource TipCoarseBlobMinProminence}"
+                                                Value="{Binding Values.CoarseBlobMinProminence, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="粗尺度极值噪声σ倍数" ToolTip="{StaticResource TipCoarseBlobNoiseSigmaMultiple}" />
+                                            <ctrl:NumericBox DecimalPlaces="2" Increment="0.1" Maximum="10" Minimum="0"
+                                                ToolTip="{StaticResource TipCoarseBlobNoiseSigmaMultiple}"
+                                                Value="{Binding Values.CoarseBlobNoiseSigmaMultiple, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                         </UniformGrid>
                                     </GroupBox>
 
