@@ -40,6 +40,13 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public byte[] DominantType;
         public sbyte[] Polarity;
         public float[] LocalNoise;
+        /// <summary>v3 原生统一尺度空间输出：粗尺度响应（含门限增益）、统一响应场、统一高度与粗尺度索引。</summary>
+        public float[] UnifiedCoarseZ;
+        public float[] UnifiedZ;
+        public float[] UnifiedHeight;
+        public byte[] UnifiedDogScale;
+        /// <summary>本帧是否由原生 v3 产出统一尺度空间数组（复用工作区时避免误用上一帧残留）。</summary>
+        public bool HasNativeUnified;
     }
 
     /// <summary>结构帧聚合到判定网格后的结构化证据，供区域生长、所有权仲裁和诊断使用。</summary>

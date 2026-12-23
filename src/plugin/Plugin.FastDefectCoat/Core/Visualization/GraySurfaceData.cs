@@ -60,6 +60,13 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         internal GrayProfileEvidence ProfileEvidence { get; set; }
         /// <summary>聚合到判定网格的方向无关结构证据；手工构造/旧路径为 null 时判定层退化为旧实现。</summary>
         internal GrayStructureGrid StructureGrid { get; set; }
+        /// <summary>原生 v3 已产出的统一尺度空间像素数组（复用工作区，仅本次检测生命周期有效）。</summary>
+        internal float[] NativeUnifiedCoarseZ { get; set; }
+        internal float[] NativeUnifiedZ { get; set; }
+        internal float[] NativeUnifiedHeight { get; set; }
+        internal byte[] NativeUnifiedDogScale { get; set; }
+        /// <summary>统一尺度空间证据是否已完成网格合并（替代旧 HasCoarseBlob 判空幂等标记）。</summary>
+        internal bool UnifiedEvidenceApplied { get; set; }
         /// <summary>局部统计参数场。</summary>
         public GrayLocalField FeatureLocalField { get; set; }
         /// <summary>特征图工作宽度（可能小于 ROI 原始宽度）。</summary>

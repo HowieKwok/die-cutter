@@ -244,8 +244,8 @@ namespace Plugin.FastDefectCoat.Models
                 bool success = LastRunResult.DetectResult.Success;
                 Params.m_bRunSuccess = success;
                 string runMessage = LastRunResult.DetectResult.Message;
-                if (success && LastRunResult.Results != null && LastRunResult.Results.Count > 0)
-                    runMessage = BuildDefectStatusMessage(LastRunResult.Results);
+                if (success && Params.NgResults != null && Params.NgResults.Count > 0)
+                    runMessage = BuildDefectStatusMessage(Params.NgResults);
                 Params.m_strRunMessage = runMessage;
                 Params.m_fElapsedMs = watch.ElapsedMilliseconds;
                 watch.Stop();
@@ -307,7 +307,8 @@ namespace Plugin.FastDefectCoat.Models
         {
             if (LastRunResult == null || LastRunResult.DetectResult == null)
                 return new List<NgDefectResult>();
-            return pipeline.Classify(Params, LastRunResult.DetectResult, fastRuleConfig, LastRunResult.DetectResult.PreprocessImage);
+            return pipeline.Classify(Params, LastRunResult.DetectResult, fastRuleConfig,
+                Params.ho_PreprocessImage ?? Params.ho_Image);
         }
 
         /// <summary>保存主检测参数，默认保存到 Config/Plugin.FastDefectCoat。</summary>
@@ -469,17 +470,25 @@ namespace Plugin.FastDefectCoat.Models
             Params.EffectiveRoiBrightnessGray = detect.RoiBrightnessGray > 0
                 ? detect.RoiBrightnessGray : GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
             Params.PreprocessInfo = detect.PreprocessInfo ?? "预处理：--";
-            Params.ho_PreprocessImage = CopyHObject(detect.PreprocessImage);
-            Params.ho_DarkRegion = CopyHObject(detect.DarkRegion);
-            Params.ho_LightRegion = CopyHObject(detect.LightRegion);
-            Params.ho_DetectRegion = CopyHObject(detect.RoiRegion);
-            Params.ho_MaskRoiRegion = CopyHObject(detect.MaskRoiRegion);
-            Params.ho_ResultRegion = CopyHObject(detect.ResultRegion);
+            // 输出 HObject 与结果对象所有权直接移交参数层，避免整幅图/候选 Region 二次复制
+            Params.ho_PreprocessImage = detect.PreprocessImage;
+            detect.PreprocessImage = null;
+            Params.ho_DarkRegion = detect.DarkRegion;
+            detect.DarkRegion = null;
+            Params.ho_LightRegion = detect.LightRegion;
+            detect.LightRegion = null;
+            Params.ho_DetectRegion = detect.RoiRegion;
+            detect.RoiRegion = null;
+            Params.ho_MaskRoiRegion = detect.MaskRoiRegion;
+            detect.MaskRoiRegion = null;
+            Params.ho_ResultRegion = detect.ResultRegion;
+            detect.ResultRegion = null;
 
             if (runResult.Results != null)
             {
                 foreach (NgDefectResult item in runResult.Results)
-                    Params.NgResults.Add(CloneResult(item));
+                    Params.NgResults.Add(item);
+                runResult.Results.Clear();
             }
             BuildClassifiedDisplayRegions(Params.NgResults);
         }
@@ -546,7 +555,7 @@ namespace Plugin.FastDefectCoat.Models
             }
         }
 
-        /// <summary>复制一个缺陷结果给 Params.NgResults。</summary>
+        /// <summary>复制一个缺陷结果给 Params.NgResults（保留兼容入口）。</summary>
         private static NgDefectResult CloneResult(NgDefectResult source)
         {
             NgDefectResult clone = new NgDefectResult

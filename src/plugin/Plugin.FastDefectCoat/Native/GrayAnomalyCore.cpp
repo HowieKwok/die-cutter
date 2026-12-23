@@ -183,6 +183,9 @@ namespace
     static std::vector<float> g_arena;
     static std::vector<unsigned char> g_validArena;
     static std::vector<float> g_blobArena;
+    static std::vector<float> g_dogRespArena;
+    static std::vector<signed char> g_dogSignArena;
+    static std::vector<unsigned char> g_dogScaleArena;
 
     // ---------------- 基础工具 ----------------
     static inline float fast_median_select(std::vector<float>& v)
@@ -1308,13 +1311,12 @@ namespace
         BoxVerticalN(bufA, dst, w, h, size);
     }
 
-    static int RunBlobResponse(const float* residual, const unsigned char* valid, int w, int h,
+    static int RunBlobResponseCore(const float* residual, const unsigned char* valid, int w, int h,
         float* outResp, signed char* outSign, unsigned char* outScale)
     {
         if (residual == nullptr || valid == nullptr || outResp == nullptr
             || outSign == nullptr || outScale == nullptr || w <= 0 || h <= 0)
             return 1;
-        std::lock_guard<std::mutex> callLock(g_callMutex);
         WorkPool& pool = WorkPool::Instance();
         const int n = w * h;
         const int scaleCount = 4;
@@ -1406,6 +1408,130 @@ namespace
                 }
             }
         });
+        return 0;
+    }
+
+    static int RunBlobResponse(const float* residual, const unsigned char* valid, int w, int h,
+        float* outResp, signed char* outSign, unsigned char* outScale)
+    {
+        std::lock_guard<std::mutex> callLock(g_callMutex);
+        return RunBlobResponseCore(residual, valid, w, h, outResp, outSign, outScale);
+    }
+
+    // ---------------- 精确双精度盒式模糊（供弱斑极值校验平滑复用，与托管 BoxBlur3 逐位一致） ----------------
+#pragma float_control(push)
+#pragma float_control(precise, on)
+    static void BoxHorizontalExactRow(const float* src, float* dst, int w, int size,
+        int half, int addOffset, double inv, int y)
+    {
+        size_t off = (size_t)y * (size_t)w;
+        double sum = 0.0;
+        for (int k = 0; k < size; ++k)
+        {
+            int idx = k - half;
+            if (idx < 0) idx = 0;
+            else if (idx >= w) idx = w - 1;
+            sum += (double)src[off + idx];
+        }
+        int x = 0;
+        int leftEnd = half < w ? half : w;
+        for (; x < leftEnd; ++x)
+        {
+            dst[off + x] = (float)(sum * inv);
+            int addIdx = x + addOffset;
+            if (addIdx >= w) addIdx = w - 1;
+            float diff = src[off + addIdx] - src[off];
+            sum += (double)diff;
+        }
+        int upper = w - 1 - addOffset;
+        for (; x <= upper; ++x)
+        {
+            dst[off + x] = (float)(sum * inv);
+            float diff = src[off + x + addOffset] - src[off + x - half];
+            sum += (double)diff;
+        }
+        for (; x < w; ++x)
+        {
+            dst[off + x] = (float)(sum * inv);
+            float diff = src[off + w - 1] - src[off + x - half];
+            sum += (double)diff;
+        }
+    }
+
+    static void BoxVerticalExactCol(const float* src, float* dst, int w, int h, int size,
+        int half, int addOffset, double inv, int x)
+    {
+        double sum = 0.0;
+        for (int k = 0; k < size; ++k)
+        {
+            int idx = k - half;
+            if (idx < 0) idx = 0;
+            else if (idx >= h) idx = h - 1;
+            sum += (double)src[(size_t)idx * (size_t)w + x];
+        }
+        int y = 0;
+        int topEnd = half < h ? half : h;
+        for (; y < topEnd; ++y)
+        {
+            dst[(size_t)y * (size_t)w + x] = (float)(sum * inv);
+            int addIdx = y + addOffset;
+            if (addIdx >= h) addIdx = h - 1;
+            float diff = src[(size_t)addIdx * (size_t)w + x] - src[x];
+            sum += (double)diff;
+        }
+        int upper = h - 1 - addOffset;
+        for (; y <= upper; ++y)
+        {
+            dst[(size_t)y * (size_t)w + x] = (float)(sum * inv);
+            float diff = src[(size_t)(y + addOffset) * (size_t)w + x] - src[(size_t)(y - half) * (size_t)w + x];
+            sum += (double)diff;
+        }
+        for (; y < h; ++y)
+        {
+            dst[(size_t)y * (size_t)w + x] = (float)(sum * inv);
+            float diff = src[(size_t)(h - 1) * (size_t)w + x] - src[(size_t)(y - half) * (size_t)w + x];
+            sum += (double)diff;
+        }
+    }
+#pragma float_control(pop)
+
+    static void BoxHorizontalExact(const float* src, float* dst, int w, int h, int size, WorkPool& pool)
+    {
+        (void)pool;
+        int half = size / 2;
+        int addOffset = size - half;
+        double inv = 1.0 / size;
+        for (int y = 0; y < h; ++y)
+            BoxHorizontalExactRow(src, dst, w, size, half, addOffset, inv, y);
+    }
+
+    static void BoxVerticalExact(const float* src, float* dst, int w, int h, int size, WorkPool& pool)
+    {
+        (void)pool;
+        int half = size / 2;
+        int addOffset = size - half;
+        double inv = 1.0 / size;
+        for (int x = 0; x < w; ++x)
+            BoxVerticalExactCol(src, dst, w, h, size, half, addOffset, inv, x);
+    }
+
+    static int RunBoxBlur3Exact(const float* src, float* dst, float* bufA, float* bufB,
+        int w, int h, int size)
+    {
+        if (src == nullptr || dst == nullptr || bufA == nullptr || bufB == nullptr || w <= 0 || h <= 0)
+            return 1;
+        if (size <= 1)
+        {
+            std::memcpy(dst, src, sizeof(float) * (size_t)w * (size_t)h);
+            return 0;
+        }
+        WorkPool& pool = WorkPool::Instance();
+        BoxHorizontalExact(src, bufA, w, h, size, pool);
+        BoxVerticalExact(bufA, bufB, w, h, size, pool);
+        BoxHorizontalExact(bufB, bufA, w, h, size, pool);
+        BoxVerticalExact(bufA, bufB, w, h, size, pool);
+        BoxHorizontalExact(bufB, bufA, w, h, size, pool);
+        BoxVerticalExact(bufA, dst, w, h, size, pool);
         return 0;
     }
 }
@@ -1915,6 +2041,18 @@ namespace
         unsigned char* dominantType;
         signed char* polarity;
         float* localNoise;
+        // v3 统一尺度空间输出（可选；为空时行为与 v2 一致）
+        float* coarseZ;
+        float* unifiedZ;
+        float* unifiedHeight;
+        unsigned char* dogScale;
+        bool computeUnified;
+        double detectGain;
+        double scoreGain;
+        int marginLeft;
+        int marginRight;
+        int marginTop;
+        int marginBottom;
     };
 
     static int RunAlgorithmV2(const void* gray, int isFloat, int srcW, int srcH, int srcStride,
@@ -2230,9 +2368,12 @@ namespace
                     double c2 = out.cos2[idx];
                     double s2 = out.sin2[idx];
                     if (std::isnan(c2) || std::isnan(s2)) { c2 = 1.0; s2 = 0.0; }
-                    double theta = 0.5 * std::atan2(s2, c2);
-                    double tx = std::cos(theta);
-                    double ty = std::sin(theta);
+                    double cosHalf = 0.5 * (1.0 + c2);
+                    double sinHalf = 0.5 * (1.0 - c2);
+                    double tx = cosHalf > 0.0 ? std::sqrt(cosHalf) : 0.0;
+                    double tyAbs = sinHalf > 0.0 ? std::sqrt(sinHalf) : 0.0;
+                    bool sinNegative = s2 < 0.0 || (s2 == 0.0 && std::signbit(s2));
+                    double ty = sinNegative ? -tyAbs : tyAbs;
                     double threshold = absCenter * 0.35;
                     int sign = center > 0.0f ? 1 : -1;
                     int scale = (int)out.lineScale[idx];
@@ -2246,8 +2387,8 @@ namespace
                         {
                             px += dir * tx;
                             py += dir * ty;
-                            int ix = (int)std::nearbyint(px);
-                            int iy = (int)std::nearbyint(py);
+                            int ix = _mm_cvtsd_si32(_mm_set_sd(px));
+                            int iy = _mm_cvtsd_si32(_mm_set_sd(py));
                             if (ix < 0 || ix >= workW || iy < 0 || iy >= workH) break;
                             int ni = iy * workW + ix;
                             if (ni == idx || !workValid[ni]) break;
@@ -2340,6 +2481,65 @@ namespace
                 }
             }
         });
+        // 8.1) 统一尺度空间粗尺度 DoG + 统一响应场（与 v2 细尺度结果同帧一次产出）
+        if (out.computeUnified && out.coarseZ != nullptr && out.unifiedZ != nullptr
+            && out.unifiedHeight != nullptr && out.dogScale != nullptr && out.combinedZ != nullptr)
+        {
+            size_t nNeed = (size_t)workCount;
+            if (g_dogRespArena.size() < nNeed) g_dogRespArena.resize(nNeed);
+            if (g_dogSignArena.size() < nNeed) g_dogSignArena.resize(nNeed);
+            if (g_dogScaleArena.size() < nNeed) g_dogScaleArena.resize(nNeed);
+            float* dogResp = g_dogRespArena.data();
+            signed char* dogSign = g_dogSignArena.data();
+            unsigned char* dogScale = g_dogScaleArena.data();
+            // 粗尺度 DoG 与旧托管口径一致：输入为 work - colProfile 原始列背景残差，而非细尺度照明基线残差
+            float* blobResidual = tempA;
+            for (int y = 0; y < workH; ++y)
+            {
+                int off = y * workW;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int idx = off + x;
+                    blobResidual[idx] = workValid[idx] ? (work[idx] - colProfile[x]) : 0.0f;
+                }
+            }
+            RunBlobResponseCore(blobResidual, workValid, workW, workH, dogResp, dogSign, dogScale);
+            int interiorX0 = std::min(out.marginLeft, workW);
+            int interiorX1 = std::max(interiorX0, workW - out.marginRight);
+            int interiorY0 = std::min(out.marginTop, workH);
+            int interiorY1 = std::max(interiorY0, workH - out.marginBottom);
+            for (int y = 0; y < workH; ++y)
+            {
+                int off = y * workW;
+                bool yInside = y >= interiorY0 && y < interiorY1;
+                for (int x = 0; x < workW; ++x)
+                {
+                    int i = off + x;
+                    if (!workValid[i])
+                    {
+                        out.coarseZ[i] = 0.0f;
+                        out.unifiedZ[i] = 0.0f;
+                        out.unifiedHeight[i] = 0.0f;
+                        out.dogScale[i] = 0;
+                        continue;
+                    }
+                    out.dogScale[i] = dogScale[i];
+                    bool inside = yInside && x >= interiorX0 && x < interiorX1;
+                    double sign = inside ? (double)dogSign[i] : 0.0;
+                    double czDetect = sign * (double)dogResp[i] * out.detectGain;
+                    out.coarseZ[i] = (float)czDetect;
+                    double czScore = sign * (double)dogResp[i] * out.scoreGain;
+                    float fineValue = out.combinedZ[i];
+                    double fz = std::isfinite(fineValue) ? (double)fineValue : 0.0;
+                    double uz = std::fabs(czScore) > std::fabs(fz) ? czScore : fz;
+                    if (std::isnan(uz) || std::isinf(uz)) uz = 0.0;
+                    out.unifiedZ[i] = (float)uz;
+                    double absZ = std::fabs(uz);
+                    double h = absZ > 0.0 ? std::min(1.0, absZ / kZRef) : 0.0;
+                    out.unifiedHeight[i] = (float)(uz < 0.0 ? -h : h);
+                }
+            }
+        }
         // 9) 有效掩膜/显示底图/工作灰度输出
         for (int i = 0; i < workCount; ++i) out.valid[i] = workValid[i] ? 1 : 0;
         if (out.enhanced != nullptr)
@@ -2395,6 +2595,12 @@ extern "C" __declspec(dllexport) int __cdecl fd_blob_response(
     return RunBlobResponse(residual, valid, w, h, outResp, outSign, outScale);
 }
 
+extern "C" __declspec(dllexport) int __cdecl fd_box_blur3_exact(
+    const float* src, float* dst, float* bufA, float* bufB, int w, int h, int size)
+{
+    return RunBoxBlur3Exact(src, dst, bufA, bufB, w, h, size);
+}
+
 extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze(
     const void* gray, int isFloat, int srcW, int srcH,
     const int* masks, int maskCount, int workW, int workH,
@@ -2418,7 +2624,7 @@ extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze_strided(
 
 extern "C" __declspec(dllexport) int __cdecl fd_algo_abi_version()
 {
-    return 2;
+    return 3;
 }
 
 extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze_v2(
@@ -2456,6 +2662,74 @@ extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze_v2(
     out.dominantType = outDominantType;
     out.polarity = outPolarity;
     out.localNoise = outLocalNoise;
+    out.coarseZ = nullptr;
+    out.unifiedZ = nullptr;
+    out.unifiedHeight = nullptr;
+    out.dogScale = nullptr;
+    out.computeUnified = false;
+    out.detectGain = 0.0;
+    out.scoreGain = 0.0;
+    out.marginLeft = 0;
+    out.marginRight = 0;
+    out.marginTop = 0;
+    out.marginBottom = 0;
+    return RunAlgorithmV2(gray, isFloat, srcW, srcH, srcStride, masks, maskCount, workW, workH,
+        out, roiBrightnessGray);
+}
+
+// v3：在 v2 细尺度结构输出基础上同帧计算粗尺度 DoG 与统一响应场，避免二次 P/Invoke 与整幅托管中间缓冲
+extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze_v3(
+    const void* gray, int isFloat, int srcW, int srcH, int srcStride,
+    const int* masks, int maskCount, int workW, int workH,
+    unsigned char* outValid, unsigned char* outEnhanced, double roiBrightnessGray,
+    float* outWork, float* outColProfile,
+    float* outLineZ, float* outBlobZ, float* outCombinedZ,
+    float* outLineHeight, float* outBlobHeight, float* outCombinedHeight,
+    float* outLineContrast, float* outBlobContrast,
+    float* outCos2, float* outSin2, float* outCoherence, float* outSupportLength, float* outSupportRatio,
+    unsigned char* outLineScale, unsigned char* outBlobScale, unsigned char* outDominantType,
+    signed char* outPolarity, float* outLocalNoise,
+    float* outCoarseZ, float* outUnifiedZ, float* outUnifiedHeight, unsigned char* outDogScale,
+    double detectGain, double scoreGain,
+    int marginLeft, int marginRight, int marginTop, int marginBottom)
+{
+    V2Outputs out;
+    out.valid = outValid;
+    out.enhanced = outEnhanced;
+    out.work = outWork;
+    out.colProfile = outColProfile;
+    out.lineZ = outLineZ;
+    out.blobZ = outBlobZ;
+    out.combinedZ = outCombinedZ;
+    out.lineHeight = outLineHeight;
+    out.blobHeight = outBlobHeight;
+    out.combinedHeight = outCombinedHeight;
+    out.lineContrast = outLineContrast;
+    out.blobContrast = outBlobContrast;
+    out.cos2 = outCos2;
+    out.sin2 = outSin2;
+    out.coherence = outCoherence;
+    out.supportLength = outSupportLength;
+    out.supportRatio = outSupportRatio;
+    out.lineScale = outLineScale;
+    out.blobScale = outBlobScale;
+    out.dominantType = outDominantType;
+    out.polarity = outPolarity;
+    out.localNoise = outLocalNoise;
+    out.coarseZ = outCoarseZ;
+    out.unifiedZ = outUnifiedZ;
+    out.unifiedHeight = outUnifiedHeight;
+    out.dogScale = outDogScale;
+    out.computeUnified = outCoarseZ != nullptr && outUnifiedZ != nullptr
+        && outUnifiedHeight != nullptr && outDogScale != nullptr
+        && std::isfinite(detectGain) && std::isfinite(scoreGain)
+        && (detectGain > 0.0 || scoreGain > 0.0);
+    out.detectGain = detectGain;
+    out.scoreGain = scoreGain;
+    out.marginLeft = marginLeft;
+    out.marginRight = marginRight;
+    out.marginTop = marginTop;
+    out.marginBottom = marginBottom;
     return RunAlgorithmV2(gray, isFloat, srcW, srcH, srcStride, masks, maskCount, workW, workH,
         out, roiBrightnessGray);
 }

@@ -1163,6 +1163,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 Array.Copy(src, dst, src.Length);
                 return;
             }
+            if (GrayAnomalyEnhancer.TryBoxBlur3Exact(src, dst, bufA, bufB, w, h, size))
+                return;
             BoxHorizontal(src, bufA, w, h, size);
             BoxVertical(bufA, bufB, w, h, size);
             BoxHorizontal(bufB, bufA, w, h, size);

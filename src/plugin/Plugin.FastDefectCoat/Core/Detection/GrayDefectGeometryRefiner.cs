@@ -43,7 +43,28 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (data == null || regions == null || regions.Count == 0
                 || workW <= 0 || workH <= 0 || srcW <= 0 || srcH <= 0) return;
             float[] bgCol = BuildSourceColumnBackground(colProfile, workW, srcW);
-            SourceReader reader = SourceReader.TryCreate(source, srcW, srcH, originRow, originCol);
+            if (regions.Count >= 4)
+            {
+                // 各候选几何精修互相独立：并行处理以缩短多候选图像的插件耗时
+                int degree = Math.Min(8, regions.Count);
+                System.Threading.Tasks.Parallel.For(0, regions.Count,
+                    new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = degree }, i =>
+                {
+                    GrayRefinedDefectRegion region = regions[i];
+                    if (region == null) return;
+                    SourceReader reader = SourceReader.TryCreate(source, srcW, srcH, originRow, originCol);
+                    if (region.Source != GrayRefinedRegionSource.VerticalSliver
+                        && region.Source != GrayRefinedRegionSource.EdgeDarkBand)
+                    {
+                        TrimRegionMaskByConfidence(region, work, workValid, colProfile,
+                            workW, workH, srcW, srcH, originRow, originCol);
+                    }
+                    ComputeRegionGeometry(region, region.WorkMaskRuns, reader, bgCol,
+                        workW, workH, srcW, srcH, originRow, originCol);
+                });
+                return;
+            }
+            SourceReader seqReader = SourceReader.TryCreate(source, srcW, srcH, originRow, originCol);
             for (int i = 0; i < regions.Count; i++)
             {
                 GrayRefinedDefectRegion region = regions[i];
@@ -55,7 +76,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     TrimRegionMaskByConfidence(region, work, workValid, colProfile,
                         workW, workH, srcW, srcH, originRow, originCol);
                 }
-                ComputeRegionGeometry(region, region.WorkMaskRuns, reader, bgCol,
+                ComputeRegionGeometry(region, region.WorkMaskRuns, seqReader, bgCol,
                     workW, workH, srcW, srcH, originRow, originCol);
             }
         }
@@ -437,23 +458,32 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 if (sc0 < minSc) minSc = sc0;
                 if (sc1 > maxSc) maxSc = sc1;
                 int count = sc1 - sc0 + 1;
-                for (int sr = sr0; sr <= sr1; sr++)
+                if (reader.IsNativePointer)
                 {
-                    if (!reader.CopyRow(sr, sc0, count)) continue;
-                    for (int k = 0; k < count; k++)
+                    for (int sr = sr0; sr <= sr1; sr++)
+                        reader.AccumulateWeightedRow(sr, sc0, count, sign, bgCol,
+                            ref sumW, ref sumX, ref sumY, ref sumXX, ref sumXY, ref sumYY);
+                }
+                else
+                {
+                    for (int sr = sr0; sr <= sr1; sr++)
                     {
-                        double gray = reader.Get(k);
-                        if (double.IsNaN(gray) || double.IsInfinity(gray)) continue;
-                        int c = sc0 + k;
-                        double d = sign * (gray - bgCol[c]);
-                        if (d <= 0) continue;
-                        double w = d;
-                        sumW += w;
-                        sumX += w * c;
-                        sumY += w * sr;
-                        sumXX += w * c * c;
-                        sumXY += w * c * sr;
-                        sumYY += w * sr * sr;
+                        if (!reader.CopyRow(sr, sc0, count)) continue;
+                        for (int k = 0; k < count; k++)
+                        {
+                            double gray = reader.Get(k);
+                            if (double.IsNaN(gray) || double.IsInfinity(gray)) continue;
+                            int c = sc0 + k;
+                            double d = sign * (gray - bgCol[c]);
+                            if (d <= 0) continue;
+                            double w = d;
+                            sumW += w;
+                            sumX += w * c;
+                            sumY += w * sr;
+                            sumXX += w * c * c;
+                            sumXY += w * c * sr;
+                            sumYY += w * sr * sr;
+                        }
                     }
                 }
             }
@@ -643,6 +673,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
             private byte[] rowBytes = new byte[0];
             private float[] rowFloats = new float[0];
             private int rowBase;
+            private unsafe byte* ptrBytes;
+            private unsafe float* ptrFloats;
+
+            public bool IsNativePointer { get { return kind == 3 || kind == 4; } }
 
             public static SourceReader TryCreate(GrayRoiSource source, int srcW, int srcH,
                 int originRow, int originCol)
@@ -655,14 +689,67 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 if (source.Gray != null && source.Gray.Length >= count)
                     return new SourceReader { kind = 2, floats = source.Gray, width = srcW };
                 if (source.HasNativePointer)
-                    return new SourceReader
+                {
+                    SourceReader reader = new SourceReader
                     {
                         kind = source.PixelIsFloat ? 4 : 3,
                         pointer = source.PixelPointer,
                         stride = source.Stride,
                         width = srcW
                     };
+                    unsafe
+                    {
+                        if (reader.kind == 3) reader.ptrBytes = (byte*)source.PixelPointer.ToPointer();
+                        else reader.ptrFloats = (float*)source.PixelPointer.ToPointer();
+                    }
+                    return reader;
+                }
                 return null;
+            }
+
+            /// <summary>原生指针模式逐行累加源图残差矩，避免每行 Marshal.Copy 托管拷贝。</summary>
+            public unsafe void AccumulateWeightedRow(int localRow, int colStart, int count, double sign,
+                float[] bgCol, ref double sumW, ref double sumX, ref double sumY,
+                ref double sumXX, ref double sumXY, ref double sumYY)
+            {
+                if (count <= 0 || localRow < 0 || colStart < 0 || colStart + count > width) return;
+                if (kind == 3)
+                {
+                    byte* row = ptrBytes + (long)localRow * stride + colStart;
+                    for (int k = 0; k < count; k++)
+                    {
+                        int c = colStart + k;
+                        double d = sign * (row[k] - bgCol[c]);
+                        if (d <= 0) continue;
+                        double w = d;
+                        sumW += w;
+                        sumX += w * c;
+                        sumY += w * localRow;
+                        sumXX += w * c * c;
+                        sumXY += w * c * localRow;
+                        sumYY += w * localRow * localRow;
+                    }
+                    return;
+                }
+                if (kind == 4)
+                {
+                    float* row = (float*)((byte*)ptrFloats + (long)localRow * stride) + colStart;
+                    for (int k = 0; k < count; k++)
+                    {
+                        double gray = row[k];
+                        if (double.IsNaN(gray) || double.IsInfinity(gray)) continue;
+                        int c = colStart + k;
+                        double d = sign * (gray - bgCol[c]);
+                        if (d <= 0) continue;
+                        double w = d;
+                        sumW += w;
+                        sumX += w * c;
+                        sumY += w * localRow;
+                        sumXX += w * c * c;
+                        sumXY += w * c * localRow;
+                        sumYY += w * localRow * localRow;
+                    }
+                }
             }
 
             public bool CopyRow(int localRow, int colStart, int count)

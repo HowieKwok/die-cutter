@@ -95,11 +95,16 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     BlobScale = new byte[pixels],
                     DominantType = new byte[pixels],
                     Polarity = new sbyte[pixels],
-                    LocalNoise = new float[pixels]
+                    LocalNoise = new float[pixels],
+                    UnifiedCoarseZ = new float[pixels],
+                    UnifiedZ = new float[pixels],
+                    UnifiedHeight = new float[pixels],
+                    UnifiedDogScale = new byte[pixels]
                 };
             }
             Frame.Width = width;
             Frame.Height = height;
+            Frame.HasNativeUnified = false;
         }
     }
 }

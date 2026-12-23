@@ -22,6 +22,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         {
             DefectDetectResult result = new DefectDetectResult();
             HObject gray = null;
+            bool grayTransferred = false;
             GrayHillInputPlan plan = null;
             try
             {
@@ -61,7 +62,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 result.PixelToMmH = pixelToMmH;
                 result.PixelToMmV = pixelToMmV;
                 result.ReferenceGray = DefaultReferenceGray;
-                result.PreprocessImage = gray.CopyObj(1, -1);
+                // 预处理图所有权直接移交结果对象，避免每帧再复制整幅图
+                result.PreprocessImage = gray;
+                grayTransferred = true;
                 result.RoiRegion = CopyHObject(plan.RoiRegion);
                 result.MaskRoiRegion = CopyHObject(plan.MaskRegion);
 
@@ -223,7 +226,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
             finally
             {
-                gray?.Dispose();
+                if (!grayTransferred) gray?.Dispose();
                 plan?.Dispose();
             }
         }
@@ -245,6 +248,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 || data.SourceWidth <= 0 || data.SourceHeight <= 0) return;
             if (refinedRegions == null || refinedRegions.Count == 0) return;
 
+            List<HObject> resultParts = new List<HObject>(refinedRegions.Count);
+            List<HObject> darkParts = new List<HObject>(refinedRegions.Count);
+            List<HObject> lightParts = new List<HObject>(refinedRegions.Count);
             foreach (GrayRefinedDefectRegion rr in refinedRegions)
             {
                 if (rr == null) continue;
@@ -322,14 +328,15 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     double shortSide = Math.Min(width, height);
 
                     // 裁剪小图与灰度均值移出检测热路径，由 ResultDetailMaterializer 按需补算
+                    // 掩码 Region 直接移交候选对象，避免逐个候选二次复制
                     DefectCandidate candidate = new DefectCandidate
                     {
                         Index = result.Candidates.Count + 1,
                         Polarity = polarity,
-                        Region = region.CopyObj(1, -1),
+                        Region = region,
                         CropImage = null,
-                        DarkRegion = darkRegion == null ? null : darkRegion.CopyObj(1, -1),
-                        LightRegion = lightRegion == null ? null : lightRegion.CopyObj(1, -1),
+                        DarkRegion = darkRegion,
+                        LightRegion = lightRegion,
                         InvalidRegion = plan.MaskRegion == null ? null : plan.MaskRegion.CopyObj(1, -1),
                         WidthPx = widthPx,
                         HeightPx = heightPx,
@@ -337,6 +344,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         PixelToMmV = pixelToMmV,
                         ReferenceGray = DefaultReferenceGray
                     };
+                    region = null;
+                    darkRegion = null;
+                    lightRegion = null;
                     WriteBaseFeatures(candidate, areaMm, areaPx, length, shortSide, height, width,
                         heightPx, widthPx, row, col, polarity);
                     // 三维统计与候选来源写入候选特征袋，供 Fast 规则特征提取
@@ -359,9 +369,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         candidate.Features.Set(GrayDefectGeometryRefiner.RectLength2Key, rr.RectLength2);
                     }
                     result.Candidates.Add(candidate);
-                    result.ResultRegion = AppendOutputRegion(result.ResultRegion, candidate.Region);
-                    result.DarkRegion = AppendOutputRegion(result.DarkRegion, candidate.DarkRegion);
-                    result.LightRegion = AppendOutputRegion(result.LightRegion, candidate.LightRegion);
+                    if (GrayHillInputPlanner.HasRegion(candidate.Region)) resultParts.Add(candidate.Region);
+                    if (GrayHillInputPlanner.HasRegion(candidate.DarkRegion)) darkParts.Add(candidate.DarkRegion);
+                    if (GrayHillInputPlanner.HasRegion(candidate.LightRegion)) lightParts.Add(candidate.LightRegion);
                     result.DebugLogs.Add(string.Format(
                         "候选#{0}：{1} Area={2:F2}px² L={3:F2} W={4:F2} PeakH={5:F3} Row={6:F2} Col={7:F2} Score={8:F3}",
                         candidate.Index, polarity, areaPx, length, shortSide, rr.PeakHeight, row, col, rr.Score));
@@ -372,6 +382,45 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     darkRegion?.Dispose();
                     lightRegion?.Dispose();
                 }
+            }
+            // 所有候选掩码收集后一次 union1 合并输出区域，替代逐候选多次 Union2 的累积拷贝
+            result.ResultRegion = UnionRegionParts(resultParts);
+            result.DarkRegion = UnionRegionParts(darkParts);
+            result.LightRegion = UnionRegionParts(lightParts);
+        }
+
+        /// <summary>将多个候选 Region 拼成对象元组后一次 union1，空列表返回 null。</summary>
+        private static HObject UnionRegionParts(List<HObject> parts)
+        {
+            if (parts == null || parts.Count == 0) return null;
+            if (parts.Count == 1) return parts[0].CopyObj(1, -1);
+            HObject tuple = null;
+            HObject union = null;
+            try
+            {
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    HObject part = parts[i];
+                    if (!GrayHillInputPlanner.HasRegion(part)) continue;
+                    if (tuple == null)
+                    {
+                        tuple = part.CopyObj(1, -1);
+                    }
+                    else
+                    {
+                        HObject merged;
+                        HOperatorSet.ConcatObj(tuple, part, out merged);
+                        tuple.Dispose();
+                        tuple = merged;
+                    }
+                }
+                if (tuple == null) return null;
+                HOperatorSet.Union1(tuple, out union);
+                return union;
+            }
+            finally
+            {
+                tuple?.Dispose();
             }
         }
 
@@ -420,24 +469,62 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 HOperatorSet.GenEmptyRegion(out region);
                 return region;
             }
-            List<MaskRun> sorted = new List<MaskRun>(runs.Length);
+            // 常规候选掩码已按行/列有序：跳过 List 复制与排序；乱序或含非法段时回退排序
+            bool ordered = true;
+            int validRuns = 0;
+            MaskRun prev = default(MaskRun);
             for (int i = 0; i < runs.Length; i++)
             {
                 MaskRun run = runs[i];
-                if (run.Col2 >= run.Col1 && run.Row >= 0 && run.Row < workH)
-                    sorted.Add(run);
+                if (run.Col2 < run.Col1 || run.Row < 0 || run.Row >= workH) { ordered = false; break; }
+                if (validRuns > 0)
+                {
+                    if (run.Row < prev.Row
+                        || (run.Row == prev.Row && (run.Col1 < prev.Col1
+                            || (run.Col1 == prev.Col1 && run.Col2 < prev.Col2))))
+                    {
+                        ordered = false;
+                        break;
+                    }
+                }
+                prev = run;
+                validRuns++;
             }
-            if (sorted.Count == 0)
+            MaskRun[] sortedArr;
+            int sortedCount;
+            if (ordered)
+            {
+                sortedArr = runs;
+                sortedCount = runs.Length;
+            }
+            else
+            {
+                List<MaskRun> sorted = new List<MaskRun>(runs.Length);
+                for (int i = 0; i < runs.Length; i++)
+                {
+                    MaskRun run = runs[i];
+                    if (run.Col2 >= run.Col1 && run.Row >= 0 && run.Row < workH)
+                        sorted.Add(run);
+                }
+                if (sorted.Count == 0)
+                {
+                    HOperatorSet.GenEmptyRegion(out region);
+                    return region;
+                }
+                sorted.Sort((a, b) =>
+                {
+                    if (a.Row != b.Row) return a.Row.CompareTo(b.Row);
+                    if (a.Col1 != b.Col1) return a.Col1.CompareTo(b.Col1);
+                    return a.Col2.CompareTo(b.Col2);
+                });
+                sortedArr = sorted.ToArray();
+                sortedCount = sortedArr.Length;
+            }
+            if (sortedCount == 0)
             {
                 HOperatorSet.GenEmptyRegion(out region);
                 return region;
             }
-            sorted.Sort((a, b) =>
-            {
-                if (a.Row != b.Row) return a.Row.CompareTo(b.Row);
-                if (a.Col1 != b.Col1) return a.Col1.CompareTo(b.Col1);
-                return a.Col2.CompareTo(b.Col2);
-            });
             List<int> rows = new List<int>();
             List<int> colBegins = new List<int>();
             List<int> colEnds = new List<int>();
@@ -448,19 +535,19 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int maxRow = originRow + srcH - 1;
             int maxCol = originCol + srcW - 1;
             int idx = 0;
-            while (idx < sorted.Count)
+            while (idx < sortedCount)
             {
-                int wy = sorted[idx].Row;
+                int wy = sortedArr[idx].Row;
                 int sr0 = originRow + (int)((long)wy * srcH / workH);
                 int sr1 = originRow + (int)((long)(wy + 1) * srcH / workH) - 1;
                 if (sr0 < originRow) sr0 = originRow;
                 if (sr1 > maxRow) sr1 = maxRow;
                 if (sr1 < sr0) sr1 = sr0;
                 workSegs.Clear();
-                while (idx < sorted.Count && sorted[idx].Row == wy)
+                while (idx < sortedCount && sortedArr[idx].Row == wy)
                 {
-                    int c1 = sorted[idx].Col1;
-                    int c2 = sorted[idx].Col2;
+                    int c1 = sortedArr[idx].Col1;
+                    int c2 = sortedArr[idx].Col2;
                     if (c1 < 0) c1 = 0;
                     if (c2 >= workW) c2 = workW - 1;
                     if (c2 >= c1)

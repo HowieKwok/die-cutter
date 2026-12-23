@@ -39,7 +39,22 @@ namespace Plugin.FastDefectCoat.Core.Detection
         private static extern int fd_blob_response(IntPtr residual, IntPtr valid, int w, int h,
             IntPtr outResp, IntPtr outSign, IntPtr outScale);
 
-        /// <summary>在曲面数据上构建统一尺度空间证据（幂等：已构建过粗尺度数组时直接返回）。</summary>
+        [ThreadStatic]
+        private static double[] tlsPosMags;
+        [ThreadStatic]
+        private static double[] tlsNegMags;
+        [ThreadStatic]
+        private static double[] tlsPosHeights;
+        [ThreadStatic]
+        private static double[] tlsNegHeights;
+        [ThreadStatic]
+        private static int[] tlsCoarseLabels;
+        [ThreadStatic]
+        private static byte[] tlsCoarsePeakScale;
+        [ThreadStatic]
+        private static float[] tlsCoarseResidual;
+
+        /// <summary>在曲面数据上构建统一尺度空间证据（幂等：已完成网格合并时直接返回）。</summary>
         public static bool Apply(GraySurfaceData data,
             double weakPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
             UnifiedScaleSpaceOptions options = null)
@@ -48,7 +63,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 || data.GridWidth <= 0 || data.GridHeight <= 0
                 || data.SourceWorkGray == null || data.SourceColumnProfile == null || data.FeatureValid == null)
                 return false;
-            if (data.StructureGrid != null && data.StructureGrid.HasCoarseBlob != null)
+            if (data.UnifiedEvidenceApplied)
                 return true;
             double earlyPeak = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
                 weakPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
@@ -61,92 +76,129 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 || data.SourceColumnProfile.Length < ww)
                 return false;
 
-            float[] residual = new float[n];
-            byte[] validBytes = new byte[n];
-            for (int y = 0; y < wh; y++)
-            {
-                int off = y * ww;
-                for (int x = 0; x < ww; x++)
-                {
-                    int idx = off + x;
-                    if (!data.FeatureValid[idx]) { residual[idx] = 0f; validBytes[idx] = 0; continue; }
-                    residual[idx] = data.SourceWorkGray[idx] - data.SourceColumnProfile[x];
-                    validBytes[idx] = 1;
-                }
-            }
-            float[] dogResp = new float[n];
-            sbyte[] dogSign = new sbyte[n];
-            byte[] dogScale = new byte[n];
-            if (!ComputeBlobResponse(residual, validBytes, ww, wh, dogResp, dogSign, dogScale))
-                return false;
-
-            double b = data.ThresholdScale > 0 && !double.IsNaN(data.ThresholdScale) && !double.IsInfinity(data.ThresholdScale)
-                ? data.ThresholdScale
-                : (data.RoiBrightnessGray > 0
-                    ? GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(data.RoiBrightnessGray) / GrayAnomalyEnhancer.DefaultRoiBrightnessGray
-                    : 1.0);
-            double weakScale = Math.Max(b, GrayHillDetectionParams.MinWeakSpotThresholdScale);
-            double weakPeak = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
-                weakPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
-            double weakThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeak, weakScale);
-            // 检测高度使用当前阈值归一化（保留阈值对候选集合的作用）；
-            // 统一响应/评分固定按默认粗尺度阈值标定，避免调阈值改变已有候选的分数刻度。
-            double weakReference = GrayHillDetectionParams.MapWeakSpotResponseThreshold(
-                GrayHillDetectionParams.DefaultWeakSpotPeakThreshold, weakScale);
-            double zGate = GrayHillDetectionParams.ObviousnessReferenceThreshold * GrayAnomalyEnhancer.ZRef;
-            double coarseScale = options != null && options.CoarseScale > 0 && !double.IsNaN(options.CoarseScale)
-                ? options.CoarseScale : CoarseScale;
             double overwriteRatio = options != null && options.CoarseOverwriteRatio > 0
                 && !double.IsNaN(options.CoarseOverwriteRatio) ? options.CoarseOverwriteRatio : CoarseOverwriteRatio;
-            double detectGain = zGate / Math.Max(1e-6, weakThreshold) * coarseScale;
-            double scoreGain = zGate / Math.Max(1e-6, weakReference) * coarseScale;
 
-            float[] fineZ = data.SourceFeature;
-            int fineLen = fineZ == null ? 0 : fineZ.Length;
-            float[] unifiedZ = new float[n];
-            float[] unifiedHeight = new float[n];
-            float[] coarseZ = new float[n];
-            int interiorX0 = Math.Min(MarginLeft, ww);
-            int interiorX1 = Math.Max(interiorX0, ww - MarginRight);
-            int interiorY0 = Math.Min(MarginTop, wh);
-            int interiorY1 = Math.Max(interiorY0, wh - MarginBottom);
-            for (int y = 0; y < wh; y++)
+            float[] unifiedZ;
+            float[] unifiedHeight;
+            float[] coarseZ;
+            byte[] dogScale;
+            bool nativeUnified = data.NativeUnifiedCoarseZ != null && data.NativeUnifiedZ != null
+                && data.NativeUnifiedHeight != null && data.NativeUnifiedDogScale != null
+                && data.NativeUnifiedCoarseZ.Length >= n && data.NativeUnifiedZ.Length >= n
+                && data.NativeUnifiedHeight.Length >= n && data.NativeUnifiedDogScale.Length >= n;
+            if (nativeUnified)
             {
-                int off = y * ww;
-                bool yInside = y >= interiorY0 && y < interiorY1;
-                for (int x = 0; x < ww; x++)
+                // v3 原生路径已同帧产出统一响应/粗尺度数组，这里不再分配整幅像素缓冲或二次 P/Invoke
+                coarseZ = data.NativeUnifiedCoarseZ;
+                unifiedZ = data.NativeUnifiedZ;
+                unifiedHeight = data.NativeUnifiedHeight;
+                dogScale = data.NativeUnifiedDogScale;
+            }
+            else
+            {
+                // 托管回退：与 v3 同公式的残差/DoG/统一响应计算
+                float[] residual = new float[n];
+                byte[] validBytes = new byte[n];
+                for (int y = 0; y < wh; y++)
                 {
-                    int i = off + x;
-                    if (!data.FeatureValid[i]) { unifiedZ[i] = 0f; unifiedHeight[i] = 0f; coarseZ[i] = 0f; continue; }
-                    bool inside = yInside && x >= interiorX0 && x < interiorX1;
-                    double sign = inside ? dogSign[i] : 0.0;
-                    double czDetect = sign * (double)dogResp[i] * detectGain;
-                    coarseZ[i] = (float)czDetect;
-                    double czScore = sign * (double)dogResp[i] * scoreGain;
-                    double fz = i < fineLen && !float.IsNaN(fineZ[i]) && !float.IsInfinity(fineZ[i]) ? fineZ[i] : 0.0;
-                    double uz = Math.Abs(czScore) > Math.Abs(fz) ? czScore : fz;
-                    if (double.IsNaN(uz) || double.IsInfinity(uz)) uz = 0;
-                    unifiedZ[i] = (float)uz;
-                    unifiedHeight[i] = (float)GrayStructureScoreAdapter.ZToHeight(uz);
+                    int off = y * ww;
+                    for (int x = 0; x < ww; x++)
+                    {
+                        int idx = off + x;
+                        if (!data.FeatureValid[idx]) { residual[idx] = 0f; validBytes[idx] = 0; continue; }
+                        residual[idx] = data.SourceWorkGray[idx] - data.SourceColumnProfile[x];
+                        validBytes[idx] = 1;
+                    }
+                }
+                float[] dogResp = new float[n];
+                sbyte[] dogSign = new sbyte[n];
+                dogScale = new byte[n];
+                if (!ComputeBlobResponse(residual, validBytes, ww, wh, dogResp, dogSign, dogScale))
+                    return false;
+
+                double b = data.ThresholdScale > 0 && !double.IsNaN(data.ThresholdScale) && !double.IsInfinity(data.ThresholdScale)
+                    ? data.ThresholdScale
+                    : (data.RoiBrightnessGray > 0
+                        ? GrayAnomalyEnhancer.NormalizeRoiBrightnessGray(data.RoiBrightnessGray) / GrayAnomalyEnhancer.DefaultRoiBrightnessGray
+                        : 1.0);
+                double weakScale = Math.Max(b, GrayHillDetectionParams.MinWeakSpotThresholdScale);
+                double weakPeak = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                    weakPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
+                double weakThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeak, weakScale);
+                // 检测高度使用当前阈值归一化（保留阈值对候选集合的作用）；
+                // 统一响应/评分固定按默认粗尺度阈值标定，避免调阈值改变已有候选的分数刻度。
+                double weakReference = GrayHillDetectionParams.MapWeakSpotResponseThreshold(
+                    GrayHillDetectionParams.DefaultWeakSpotPeakThreshold, weakScale);
+                double zGate = GrayHillDetectionParams.ObviousnessReferenceThreshold * GrayAnomalyEnhancer.ZRef;
+                double coarseScale = options != null && options.CoarseScale > 0 && !double.IsNaN(options.CoarseScale)
+                    ? options.CoarseScale : CoarseScale;
+                double detectGain = zGate / Math.Max(1e-6, weakThreshold) * coarseScale;
+                double scoreGain = zGate / Math.Max(1e-6, weakReference) * coarseScale;
+
+                float[] fineZ = data.SourceFeature;
+                int fineLen = fineZ == null ? 0 : fineZ.Length;
+                unifiedZ = new float[n];
+                unifiedHeight = new float[n];
+                coarseZ = new float[n];
+                int interiorX0 = Math.Min(MarginLeft, ww);
+                int interiorX1 = Math.Max(interiorX0, ww - MarginRight);
+                int interiorY0 = Math.Min(MarginTop, wh);
+                int interiorY1 = Math.Max(interiorY0, wh - MarginBottom);
+                for (int y = 0; y < wh; y++)
+                {
+                    int off = y * ww;
+                    bool yInside = y >= interiorY0 && y < interiorY1;
+                    for (int x = 0; x < ww; x++)
+                    {
+                        int i = off + x;
+                        if (!data.FeatureValid[i]) { unifiedZ[i] = 0f; unifiedHeight[i] = 0f; coarseZ[i] = 0f; continue; }
+                        bool inside = yInside && x >= interiorX0 && x < interiorX1;
+                        double sign = inside ? dogSign[i] : 0.0;
+                        double czDetect = sign * (double)dogResp[i] * detectGain;
+                        coarseZ[i] = (float)czDetect;
+                        double czScore = sign * (double)dogResp[i] * scoreGain;
+                        double fz = i < fineLen && !float.IsNaN(fineZ[i]) && !float.IsInfinity(fineZ[i]) ? fineZ[i] : 0.0;
+                        double uz = Math.Abs(czScore) > Math.Abs(fz) ? czScore : fz;
+                        if (double.IsNaN(uz) || double.IsInfinity(uz)) uz = 0;
+                        unifiedZ[i] = (float)uz;
+                        unifiedHeight[i] = (float)GrayStructureScoreAdapter.ZToHeight(uz);
+                    }
                 }
             }
 
+            // 网格聚合：复用结构网格与线程本地临时数组，避免克隆整份网格与逐格分配 List
             int gw = data.GridWidth;
             int gh = data.GridHeight;
             float[,] origHeights = data.DetectHeights ?? data.Heights;
             float[,] origRaw = data.DetectRawSnr;
-            GrayStructureGrid srcGrid = data.StructureGrid;
-            if (srcGrid == null || srcGrid.Width != gw || srcGrid.Height != gh)
-                srcGrid = CreateBlankStructureGrid(gw, gh);
-            GrayStructureGrid grid = CloneStructureGrid(srcGrid, gw, gh);
-            grid.CoarseBlobHeight = new float[gh, gw];
-            grid.CoarseBlobContrast = new float[gh, gw];
-            grid.CoarseBlobScale = new float[gh, gw];
-            grid.HasCoarseBlob = new bool[gh, gw];
-            float[,] newHeights = new float[gh, gw];
-            float[,] newRaw = new float[gh, gw];
-            for (int gy = 0; gy < gh; gy++)
+            GrayStructureGrid grid = data.StructureGrid;
+            if (grid == null || grid.Width != gw || grid.Height != gh)
+                grid = CreateBlankStructureGrid(gw, gh);
+            if (grid.CoarseBlobHeight == null) grid.CoarseBlobHeight = new float[gh, gw];
+            if (grid.CoarseBlobContrast == null) grid.CoarseBlobContrast = new float[gh, gw];
+            if (grid.CoarseBlobScale == null) grid.CoarseBlobScale = new float[gh, gw];
+            if (grid.HasCoarseBlob == null) grid.HasCoarseBlob = new bool[gh, gw];
+            bool inPlace = origHeights != null && origRaw != null && ReferenceEquals(data.Heights, data.DetectHeights);
+            float[,] newHeights = origHeights != null && inPlace ? origHeights : new float[gh, gw];
+            float[,] newRaw = origRaw != null && inPlace ? origRaw : new float[gh, gw];
+            float[] workGray = data.SourceWorkGray;
+            float[] colProfile = data.SourceColumnProfile;
+            bool[] featureValid = data.FeatureValid;
+            bool[,] masked = data.Masked;
+            int maxCellW = (ww + gw - 1) / gw + 1;
+            int maxCellH = (wh + gh - 1) / gh + 1;
+            int cellCapacity = Math.Max(1, maxCellW * maxCellH);
+            ParallelWork.RunByWork(gh, gw * gh, 1024, System.Threading.CancellationToken.None, gy =>
             {
+                double[] posMags = tlsPosMags;
+                if (posMags == null || posMags.Length < cellCapacity) { posMags = new double[cellCapacity]; tlsPosMags = posMags; }
+                double[] negMags = tlsNegMags;
+                if (negMags == null || negMags.Length < cellCapacity) { negMags = new double[cellCapacity]; tlsNegMags = negMags; }
+                double[] posHeights = tlsPosHeights;
+                if (posHeights == null || posHeights.Length < cellCapacity) { posHeights = new double[cellCapacity]; tlsPosHeights = posHeights; }
+                double[] negHeights = tlsNegHeights;
+                if (negHeights == null || negHeights.Length < cellCapacity) { negHeights = new double[cellCapacity]; tlsNegHeights = negHeights; }
                 int frStart = gy * wh / gh;
                 int frEnd = (gy + 1) * wh / gh;
                 if (frEnd <= frStart) frEnd = Math.Min(wh, frStart + 1);
@@ -154,8 +206,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 if (frEnd > wh) frEnd = wh;
                 for (int gx = 0; gx < gw; gx++)
                 {
-                    if (data.Masked != null && gy < data.Masked.GetLength(0) && gx < data.Masked.GetLength(1)
-                        && data.Masked[gy, gx])
+                    grid.HasCoarseBlob[gy, gx] = false;
+                    grid.CoarseBlobHeight[gy, gx] = 0f;
+                    grid.CoarseBlobContrast[gy, gx] = 0f;
+                    grid.CoarseBlobScale[gy, gx] = 0f;
+                    if (masked != null && gy < masked.GetLength(0) && gx < masked.GetLength(1) && masked[gy, gx])
                     {
                         newHeights[gy, gx] = 0f;
                         newRaw[gy, gx] = 0f;
@@ -167,10 +222,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     if (fcStart >= ww) fcStart = ww - 1;
                     if (fcEnd > ww) fcEnd = ww;
                     // 正负极性分开聚合：符号、尺度与对比度均取同一主导极性，避免混合幅值后按单点赋号
-                    List<double> coarsePosMags = new List<double>();
-                    List<double> coarseNegMags = new List<double>();
-                    List<double> coarsePosHeights = new List<double>();
-                    List<double> coarseNegHeights = new List<double>();
+                    int posCount = 0, negCount = 0;
                     double posMaxAbs = 0, negMaxAbs = 0;
                     double posContrast = 0, negContrast = 0;
                     double posScale = 0, negScale = 0;
@@ -180,45 +232,47 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         for (int c = fcStart; c < fcEnd; c++)
                         {
                             int idx = off + c;
-                            if (!data.FeatureValid[idx]) continue;
+                            if (!featureValid[idx]) continue;
                             double cz = coarseZ[idx];
                             if (cz > 0)
                             {
-                                coarsePosMags.Add(cz);
-                                coarsePosHeights.Add(Math.Abs(GrayStructureScoreAdapter.ZToHeight(cz)));
+                                posMags[posCount] = cz;
+                                posHeights[posCount] = Math.Abs(GrayStructureScoreAdapter.ZToHeight(cz));
                                 if (cz > posMaxAbs)
                                 {
                                     posMaxAbs = cz;
                                     posScale = dogScale[idx];
-                                    posContrast = residual[idx];
+                                    posContrast = workGray[idx] - colProfile[c];
                                 }
+                                posCount++;
                             }
                             else if (cz < 0)
                             {
                                 double mag = -cz;
-                                coarseNegMags.Add(mag);
-                                coarseNegHeights.Add(Math.Abs(GrayStructureScoreAdapter.ZToHeight(cz)));
+                                negMags[negCount] = mag;
+                                negHeights[negCount] = Math.Abs(GrayStructureScoreAdapter.ZToHeight(cz));
                                 if (mag > negMaxAbs)
                                 {
                                     negMaxAbs = mag;
                                     negScale = dogScale[idx];
-                                    negContrast = residual[idx];
+                                    negContrast = workGray[idx] - colProfile[c];
                                 }
+                                negCount++;
                             }
                         }
                     }
-                    double posTop = TopTenMean(coarsePosMags);
-                    double negTop = TopTenMean(coarseNegMags);
+                    double posTop = TopTenMean(posMags, posCount);
+                    double negTop = TopTenMean(negMags, negCount);
                     bool light = posTop >= negTop;
                     double coarseRawTop = light ? posTop : negTop;
-                    double coarseHeightTop = TopTenMean(light ? coarsePosHeights : coarseNegHeights);
+                    double coarseHeightTop = TopTenMean(light ? posHeights : negHeights, light ? posCount : negCount);
                     double coarseContrastAtMax = light ? posContrast : negContrast;
                     double coarseScaleAtMax = light ? posScale : negScale;
-                    double fineRawMag = origRaw != null && gy < origRaw.GetLength(0) && gx < origRaw.GetLength(1)
-                        ? Math.Abs(origRaw[gy, gx]) : 0.0;
+                    bool hasOrigRaw = origRaw != null && gy < origRaw.GetLength(0) && gx < origRaw.GetLength(1);
+                    double fineRawMag = hasOrigRaw ? Math.Abs(origRaw[gy, gx]) : 0.0;
                     bool coarseDominates = coarseRawTop > fineRawMag * overwriteRatio && coarseRawTop > 0.1;
-                    if (coarseDominates && origHeights != null
-                        && gy < origHeights.GetLength(0) && gx < origHeights.GetLength(1))
+                    bool hasOrigHeights = origHeights != null && gy < origHeights.GetLength(0) && gx < origHeights.GetLength(1);
+                    if (coarseDominates && hasOrigHeights)
                     {
                         double fineHeight = origHeights[gy, gx];
                         double coarseSign = light ? 1.0 : -1.0;
@@ -241,19 +295,18 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     }
                     else
                     {
-                        newRaw[gy, gx] = origRaw != null && gy < origRaw.GetLength(0) && gx < origRaw.GetLength(1)
-                            ? origRaw[gy, gx] : 0f;
-                        newHeights[gy, gx] = origHeights != null && gy < origHeights.GetLength(0) && gx < origHeights.GetLength(1)
-                            ? origHeights[gy, gx] : 0f;
+                        newRaw[gy, gx] = hasOrigRaw ? origRaw[gy, gx] : 0f;
+                        newHeights[gy, gx] = hasOrigHeights ? origHeights[gy, gx] : 0f;
                     }
                 }
-            }
+            });
             data.Heights = newHeights;
             data.DetectHeights = newHeights;
             data.DetectRawSnr = newRaw;
             data.StructureGrid = grid;
             data.SourceFeature = unifiedZ;
             data.SourceFeatureHeight = unifiedHeight;
+            data.UnifiedEvidenceApplied = true;
             return true;
         }
 
@@ -292,9 +345,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
             if (coarseRegionIdx.Count == 0) return regions;
 
-            int[] labels = new int[n];
+            int[] labels = tlsCoarseLabels;
+            if (labels == null || labels.Length < n) { labels = new int[n]; tlsCoarseLabels = labels; }
             for (int i = 0; i < n; i++) labels[i] = -1;
-            byte[] peakScale = new byte[n];
+            byte[] peakScale = tlsCoarsePeakScale;
+            if (peakScale == null || peakScale.Length < n) { peakScale = new byte[n]; tlsCoarsePeakScale = peakScale; }
+            else Array.Clear(peakScale, 0, n);
             List<HysteresisRegion> raws = new List<HysteresisRegion>();
             bool[] accepted = new bool[coarseRegionIdx.Count];
             for (int k = 0; k < coarseRegionIdx.Count; k++)
@@ -363,7 +419,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 });
                 accepted[k] = true;
             }
-            float[] residual = new float[n];
+            float[] residual = tlsCoarseResidual;
+            if (residual == null || residual.Length < n) { residual = new float[n]; tlsCoarseResidual = residual; }
             for (int y = 0; y < workH; y++)
             {
                 int off = y * workW;
@@ -522,13 +579,38 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return true;
         }
 
-        private static double TopTenMean(List<double> values)
+        private static double TopTenMean(double[] values, int count)
         {
-            if (values == null || values.Count == 0) return 0;
-            values.Sort();
-            int top = Math.Max(1, (values.Count + 9) / 10);
+            if (values == null || count <= 0) return 0;
+            int top = Math.Max(1, (count + 9) / 10);
+            if (top >= count)
+            {
+                for (int i = 1; i < count; i++)
+                {
+                    double v = values[i];
+                    int j = i - 1;
+                    while (j >= 0 && values[j] > v) { values[j + 1] = values[j]; j--; }
+                    values[j + 1] = v;
+                }
+                double total = 0;
+                for (int i = 0; i < count; i++) total += values[i];
+                return total / count;
+            }
+            if (top == 1)
+            {
+                double max = values[0];
+                for (int i = 1; i < count; i++) if (values[i] > max) max = values[i];
+                return max;
+            }
+            for (int i = 1; i < count; i++)
+            {
+                double v = values[i];
+                int j = i - 1;
+                while (j >= 0 && values[j] > v) { values[j + 1] = values[j]; j--; }
+                values[j + 1] = v;
+            }
             double sum = 0;
-            for (int i = values.Count - top; i < values.Count; i++) sum += values[i];
+            for (int i = count - top; i < count; i++) sum += values[i];
             return sum / top;
         }
 

@@ -2,6 +2,7 @@ using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Plugin.FastDefectCoat.Core.Detection
 {
@@ -54,6 +55,29 @@ namespace Plugin.FastDefectCoat.Core.Detection
             public byte[] DomainB;
             public float[] Samples;
             public SearchBest[] SearchCandidates;
+            // 多尺度并发平滑缓冲（最多 3 个唯一 sigma）
+            public float[][] SmoothSlots;
+            public float[][] SmoothScratchA;
+            public float[][] SmoothScratchB;
+        }
+
+        private static void EnsureSmoothSlots(Buffers buf, int n)
+        {
+            if (buf.SmoothSlots == null)
+            {
+                buf.SmoothSlots = new float[3][];
+                buf.SmoothScratchA = new float[3][];
+                buf.SmoothScratchB = new float[3][];
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                if (buf.SmoothSlots[i] == null || buf.SmoothSlots[i].Length < n)
+                {
+                    buf.SmoothSlots[i] = new float[n];
+                    buf.SmoothScratchA[i] = new float[n];
+                    buf.SmoothScratchB[i] = new float[n];
+                }
+            }
         }
 
         private static SearchBest[] EnsureSearchCandidates(Buffers buf, int count)
@@ -119,33 +143,130 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 regionScale[i] = (byte)sc;
                 needScale[sc] = true;
             }
+            double[] uniqueSigmas = new double[scaleCount];
+            int[] scaleSlot = new int[scaleCount];
+            int uniqueCount = 0;
+            for (int sc = 0; sc < scaleCount; sc++)
+            {
+                if (!needScale[sc]) { scaleSlot[sc] = -1; continue; }
+                double sigma = Math.Min(4.0, Math.Max(1.5, 0.5 * scales[sc]));
+                int slot = -1;
+                for (int u = 0; u < uniqueCount; u++)
+                    if (Math.Abs(uniqueSigmas[u] - sigma) <= 1e-9) { slot = u; break; }
+                if (slot < 0)
+                {
+                    slot = uniqueCount;
+                    uniqueSigmas[uniqueCount++] = sigma;
+                }
+                scaleSlot[sc] = slot;
+            }
+            // 常见无屏蔽路径：不同 sigma 的精确盒式平滑互相独立，可并行到原生精确模糊执行
+            bool batchReady = false;
+            float[][] smoothBySlot = null;
+            float[] fallbackBySlot = null;
+            if (uniqueCount > 1 && GrayAnomalyEnhancer.NativeExactBlurAvailable)
+            {
+                bool anyInvalid = false;
+                for (int i = 0; i < n; i++) if (!valid[i]) { anyInvalid = true; break; }
+                if (!anyInvalid)
+                {
+                    EnsureSmoothSlots(buf, n);
+                    Parallel.For(0, uniqueCount, u =>
+                    {
+                        double sigma = uniqueSigmas[u];
+                        int box = (int)Math.Round(Math.Sqrt(12.0 * sigma * sigma / 3.0 + 1.0));
+                        if (box < 1) box = 1;
+                        GrayDefectRefiner.BoxBlur3(residual, buf.SmoothSlots[u],
+                            buf.SmoothScratchA[u], buf.SmoothScratchB[u], workW, workH, box);
+                    });
+                    smoothBySlot = new float[uniqueCount][];
+                    fallbackBySlot = new float[uniqueCount];
+                    for (int u = 0; u < uniqueCount; u++)
+                    {
+                        smoothBySlot[u] = buf.SmoothSlots[u];
+                        fallbackBySlot[u] = EstimateFallbackNoise(buf.SmoothSlots[u], valid, labels, accepted,
+                            regionTotal, workW, workH, buf);
+                    }
+                    batchReady = true;
+                }
+            }
             double lastSigma = -1;
             float fallbackNoise = 0f;
             for (int sc = 0; sc < scaleCount; sc++)
             {
                 if (!needScale[sc]) continue;
                 double sigma = Math.Min(4.0, Math.Max(1.5, 0.5 * scales[sc]));
-                // scale 9 与 12 平滑系数一致（clamp 4.0），复用同一平滑场与噪声估计
-                if (lastSigma < 0 || Math.Abs(sigma - lastSigma) > 1e-9)
+                float[] smooth;
+                float curFallback;
+                if (batchReady)
                 {
-                    SmoothResidual(residual, valid, workW, workH, sigma, buf);
-                    fallbackNoise = EstimateFallbackNoise(buf.Smoothed, valid, labels, accepted,
-                        regionTotal, workW, workH, buf);
-                    lastSigma = sigma;
+                    int slot = scaleSlot[sc];
+                    smooth = smoothBySlot[slot];
+                    curFallback = fallbackBySlot[slot];
                 }
+                else
+                {
+                    // scale 9 与 12 平滑系数一致（clamp 4.0），复用同一平滑场与噪声估计
+                    if (lastSigma < 0 || Math.Abs(sigma - lastSigma) > 1e-9)
+                    {
+                        SmoothResidual(residual, valid, workW, workH, sigma, buf);
+                        fallbackNoise = EstimateFallbackNoise(buf.Smoothed, valid, labels, accepted,
+                            regionTotal, workW, workH, buf);
+                        lastSigma = sigma;
+                    }
+                    smooth = buf.Smoothed;
+                    curFallback = fallbackNoise;
+                }
+                List<int> pending = null;
                 for (int i = 0; i < regionTotal; i++)
                 {
                     if (!accepted[i] || regionScale[i] != sc) continue;
-                    WeakExtremumEvidence? ev = ValidateRegion(raws[i], i, accepted, labels,
-                        valid, workW, workH, peakSign, buf.Smoothed, sc, sigma,
-                        brightnessScale, minProminence, noiseSigmaMultiple, fallbackNoise, buf);
+                    if (pending == null) pending = new List<int>();
+                    pending.Add(i);
+                }
+                if (pending == null) continue;
+                if (pending.Count > 1)
+                {
+                    // 同尺度候选批量并行校验：各候选只读冻结的 accepted 快照，结果按原顺序回收
+                    bool[] snapshot = (bool[])accepted.Clone();
+                    WeakExtremumEvidence?[] results = new WeakExtremumEvidence?[pending.Count];
+                    int count = pending.Count;
+                    int workPixelCount = n;
+                    Parallel.For(0, count, pi =>
+                    {
+                        int idx = pending[pi];
+                        Buffers workerBuf = GetBuffers(workPixelCount);
+                        results[pi] = ValidateRegion(raws[idx], idx, snapshot, labels,
+                            valid, workW, workH, peakSign, smooth, sc, sigma,
+                            brightnessScale, minProminence, noiseSigmaMultiple, curFallback, workerBuf);
+                    });
+                    for (int pi = 0; pi < count; pi++)
+                    {
+                        int idx = pending[pi];
+                        WeakExtremumEvidence? ev = results[pi];
+                        if (ev.HasValue)
+                        {
+                            if (evidenceOut != null) evidenceOut[idx] = ev;
+                        }
+                        else
+                        {
+                            accepted[idx] = false;
+                        }
+                    }
+                }
+                else
+                {
+                    int idx = pending[0];
+                    WeakExtremumEvidence? ev = ValidateRegion(raws[idx], idx, accepted, labels,
+                        valid, workW, workH, peakSign, smooth, sc, sigma,
+                        brightnessScale, minProminence, noiseSigmaMultiple, curFallback, buf);
                     if (ev.HasValue)
                     {
-                        if (evidenceOut != null) evidenceOut[i] = ev;
+                        if (evidenceOut != null) evidenceOut[idx] = ev;
                     }
                     else
                     {
-                        accepted[i] = false;
+                        accepted[idx] = false;
                     }
                 }
             }
@@ -323,7 +444,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             bool bestClipped = false;
             int searchRows = sy1 - sy0 + 1;
             int searchCols = sx1 - sx0 + 1;
-            if (searchRows > 1 && searchCols > 1 && (long)searchRows * searchCols >= 512)
+            if (searchRows > 1 && searchCols > 1 && (long)searchRows * searchCols >= 4096)
             {
                 SearchBest[] candidates = EnsureSearchCandidates(buf, searchRows * searchCols);
                 int sxStart = sx0;
@@ -529,14 +650,19 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
         }
 
+        private static int FastRound(double v)
+        {
+            return (int)Math.Floor(v + 0.5);
+        }
+
         /// <summary>快速预筛：轴上两侧紧邻有效像素不得明显高于当前值（平台允许），否则不可能是该轴局部极大。</summary>
         private static bool AxisAllowsLocalMax(float[] smooth, bool[] valid, int[] labels, bool[] accepted,
             int regionTotal, int targetId, int w, int h, int x, int y, float uq, double dx, double dy)
         {
             for (int dir = -1; dir <= 1; dir += 2)
             {
-                int nx = (int)Math.Round(x + dx * dir);
-                int ny = (int)Math.Round(y + dy * dir);
+                int nx = FastRound(x + dx * dir);
+                int ny = FastRound(y + dy * dir);
                 if (nx == x && ny == y) continue;
                 if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
                 int idx = ny * w + nx;
@@ -554,10 +680,29 @@ namespace Plugin.FastDefectCoat.Core.Detection
             double dx, double dy, int rayLimit, int edgeMargin, int minSteps, out bool edgeClipped)
         {
             edgeClipped = false;
-            RayResult plus = CastRay(smooth, valid, labels, accepted, regionTotal, targetId, w, h,
-                x, y, uq, dx, dy, rayLimit);
-            RayResult minus = CastRay(smooth, valid, labels, accepted, regionTotal, targetId, w, h,
-                x, y, uq, -dx, -dy, rayLimit);
+            RayResult plus;
+            RayResult minus;
+            bool axisX = dy == 0.0 && Math.Abs(Math.Abs(dx) - 1.0) < 1e-9;
+            bool axisY = dx == 0.0 && Math.Abs(Math.Abs(dy) - 1.0) < 1e-9;
+            if (axisX)
+            {
+                int dir = dx > 0 ? 1 : -1;
+                plus = CastRayX(smooth, valid, labels, accepted, regionTotal, targetId, w, y, x, uq, dir, rayLimit);
+                minus = CastRayX(smooth, valid, labels, accepted, regionTotal, targetId, w, y, x, uq, -dir, rayLimit);
+            }
+            else if (axisY)
+            {
+                int dir = dy > 0 ? 1 : -1;
+                plus = CastRayY(smooth, valid, labels, accepted, regionTotal, targetId, w, h, x, y, uq, dir, rayLimit);
+                minus = CastRayY(smooth, valid, labels, accepted, regionTotal, targetId, w, h, x, y, uq, -dir, rayLimit);
+            }
+            else
+            {
+                plus = CastRay(smooth, valid, labels, accepted, regionTotal, targetId, w, h,
+                    x, y, uq, dx, dy, rayLimit);
+                minus = CastRay(smooth, valid, labels, accepted, regionTotal, targetId, w, h,
+                    x, y, uq, -dx, -dy, rayLimit);
+            }
             if (plus.EdgeTruncated && minus.EdgeTruncated) return 0f;
             if (plus.EdgeTruncated || minus.EdgeTruncated)
             {
@@ -587,6 +732,97 @@ namespace Plugin.FastDefectCoat.Core.Detection
             public bool Blocked;
         }
 
+        /// <summary>整数 X 轴射线（紧凑斑 x 方向专用）。</summary>
+        private static RayResult CastRayX(float[] smooth, bool[] valid, int[] labels, bool[] accepted,
+            int regionTotal, int targetId, int w, int y, int x, float uq, int dir, int limit)
+        {
+            RayResult r = new RayResult
+            {
+                MinVal = uq,
+                Steps = 0,
+                EdgeTruncated = false,
+                FirstInvalidStep = limit + 1,
+                Blocked = false
+            };
+            int stepsWalked = 0;
+            int rowOff = y * w;
+            for (int k = 1; k <= limit; k++)
+            {
+                int nx = x + dir * k;
+                if (nx < 0 || nx >= w)
+                {
+                    r.EdgeTruncated = true;
+                    r.FirstInvalidStep = stepsWalked + 1;
+                    break;
+                }
+                int idx = rowOff + nx;
+                if (!valid[idx])
+                {
+                    r.EdgeTruncated = true;
+                    r.FirstInvalidStep = stepsWalked + 1;
+                    break;
+                }
+                int lab = labels[idx];
+                if (lab >= 0 && lab < regionTotal && lab != targetId && accepted[lab])
+                {
+                    r.Blocked = true;
+                    break;
+                }
+                float val = smooth[idx];
+                if (val > uq + PlateauEps) break;
+                stepsWalked++;
+                r.Steps = stepsWalked;
+                if (val < r.MinVal) r.MinVal = val;
+                if (stepsWalked >= limit) break;
+            }
+            return r;
+        }
+
+        /// <summary>整数 Y 轴射线（紧凑斑 y 方向专用）。</summary>
+        private static RayResult CastRayY(float[] smooth, bool[] valid, int[] labels, bool[] accepted,
+            int regionTotal, int targetId, int w, int h, int x, int y, float uq, int dir, int limit)
+        {
+            RayResult r = new RayResult
+            {
+                MinVal = uq,
+                Steps = 0,
+                EdgeTruncated = false,
+                FirstInvalidStep = limit + 1,
+                Blocked = false
+            };
+            int stepsWalked = 0;
+            for (int k = 1; k <= limit; k++)
+            {
+                int ny = y + dir * k;
+                if (ny < 0 || ny >= h)
+                {
+                    r.EdgeTruncated = true;
+                    r.FirstInvalidStep = stepsWalked + 1;
+                    break;
+                }
+                int idx = ny * w + x;
+                if (!valid[idx])
+                {
+                    r.EdgeTruncated = true;
+                    r.FirstInvalidStep = stepsWalked + 1;
+                    break;
+                }
+                int lab = labels[idx];
+                if (lab >= 0 && lab < regionTotal && lab != targetId && accepted[lab])
+                {
+                    r.Blocked = true;
+                    break;
+                }
+                float val = smooth[idx];
+                if (val > uq + PlateauEps) break;
+                stepsWalked++;
+                r.Steps = stepsWalked;
+                if (val < r.MinVal) r.MinVal = val;
+                if (stepsWalked >= limit) break;
+            }
+            return r;
+        }
+
         private static RayResult CastRay(float[] smooth, bool[] valid, int[] labels, bool[] accepted,
             int regionTotal, int targetId, int w, int h, int x, int y, float uq,
             double dx, double dy, int limit)
@@ -608,8 +844,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
             int stepsWalked = 0;
             for (int k = 1; k <= limit; k++)
             {
-                int nx = integerAxis ? x + stepX * k : (int)Math.Round(x + dx * k);
-                int ny = integerAxis ? y + stepY * k : (int)Math.Round(y + dy * k);
+                int nx = integerAxis ? x + stepX * k : FastRound(x + dx * k);
+                int ny = integerAxis ? y + stepY * k : FastRound(y + dy * k);
                 if (nx == lastX && ny == lastY) continue;
                 if (nx < 0 || nx >= w || ny < 0 || ny >= h)
                 {

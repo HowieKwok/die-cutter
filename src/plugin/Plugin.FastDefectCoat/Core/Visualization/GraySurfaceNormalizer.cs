@@ -48,6 +48,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             public byte[,] DominantTypeGrid;
             public sbyte[,] PolarityGrid;
             public bool[,] HasStructureGrid;
+            public float[,] CoarseBlobHeightGrid;
+            public float[,] CoarseBlobContrastGrid;
+            public float[,] CoarseBlobScaleGrid;
+            public bool[,] HasCoarseBlobGrid;
         }
 
         private static GridBufferSet AcquireGridBuffers(int rows, int cols, bool hasStructure)
@@ -82,6 +86,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 b.DominantTypeGrid = new byte[rows, cols];
                 b.PolarityGrid = new sbyte[rows, cols];
                 b.HasStructureGrid = new bool[rows, cols];
+                b.CoarseBlobHeightGrid = new float[rows, cols];
+                b.CoarseBlobContrastGrid = new float[rows, cols];
+                b.CoarseBlobScaleGrid = new float[rows, cols];
+                b.HasCoarseBlobGrid = new bool[rows, cols];
             }
             return b;
         }
@@ -105,6 +113,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             Array.Clear(b.DominantTypeGrid, 0, b.DominantTypeGrid.Length);
             Array.Clear(b.PolarityGrid, 0, b.PolarityGrid.Length);
             Array.Clear(b.HasStructureGrid, 0, b.HasStructureGrid.Length);
+            Array.Clear(b.CoarseBlobHeightGrid, 0, b.CoarseBlobHeightGrid.Length);
+            Array.Clear(b.CoarseBlobContrastGrid, 0, b.CoarseBlobContrastGrid.Length);
+            Array.Clear(b.CoarseBlobScaleGrid, 0, b.CoarseBlobScaleGrid.Length);
+            Array.Clear(b.HasCoarseBlobGrid, 0, b.HasCoarseBlobGrid.Length);
         }
 
         private static float[] RentCellBuffer(float[] current, int length)
@@ -248,7 +260,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int pixelCount = width * height;
             GrayFeatureResult feature = GrayAnomalyEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast,
                 roiBrightnessGray, reuseBuffers, computeEnhanced, useNoiseThresholdScale,
-                noiseReferenceSigma, noiseCalibrationBandRatio, profileOptions);
+                noiseReferenceSigma, noiseCalibrationBandRatio, profileOptions,
+                weakSpotPeakThreshold, unifiedScaleSpaceOptions);
             if (feature == null || feature.Feature == null || feature.HeightMap == null
                 || feature.Width <= 0 || feature.Height <= 0
                 || feature.Feature.Length < feature.Width * feature.Height
@@ -291,6 +304,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             byte[,] dominantTypeGrid = hasStructure ? (gridBuf != null ? gridBuf.DominantTypeGrid : new byte[gridHeight, gridWidth]) : null;
             sbyte[,] polarityGrid = hasStructure ? (gridBuf != null ? gridBuf.PolarityGrid : new sbyte[gridHeight, gridWidth]) : null;
             bool[,] hasStructureGrid = hasStructure ? (gridBuf != null ? gridBuf.HasStructureGrid : new bool[gridHeight, gridWidth]) : null;
+            float[,] coarseBlobHeightGrid = hasStructure ? (gridBuf != null ? gridBuf.CoarseBlobHeightGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] coarseBlobContrastGrid = hasStructure ? (gridBuf != null ? gridBuf.CoarseBlobContrastGrid : new float[gridHeight, gridWidth]) : null;
+            float[,] coarseBlobScaleGrid = hasStructure ? (gridBuf != null ? gridBuf.CoarseBlobScaleGrid : new float[gridHeight, gridWidth]) : null;
+            bool[,] hasCoarseBlobGrid = hasStructure ? (gridBuf != null ? gridBuf.HasCoarseBlobGrid : new bool[gridHeight, gridWidth]) : null;
             double[] rowMaxPositive = new double[gridHeight];
             double[] rowMaxNegative = new double[gridHeight];
             int[] rowMaskedCells = new int[gridHeight];
@@ -311,6 +328,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             float[] sCombinedZ = hasStructure ? structureFrame.CombinedZ : null;
             byte[] sDominantType = hasStructure ? structureFrame.DominantType : null;
             sbyte[] sPolarity = hasStructure ? structureFrame.Polarity : null;
+            float[,] heights = gridBuf != null ? gridBuf.Heights : new float[gridHeight, gridWidth];
             // 网格聚合按行并行：并行度按网格总格数动态缩放，小网格自动退回串行
             ParallelWork.RunByWork(gridHeight, gridCount, 1024, cancellationToken, gy =>
             {
@@ -577,7 +595,6 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 return CreateEmpty(floatGray, byteGray, source.Row0, source.Col0, width, height,
                     ignoredCount, clippedMasks.ToArray());
 
-            float[,] heights = gridBuf != null ? gridBuf.Heights : new float[gridHeight, gridWidth];
             bool anyNonZero = false;
             for (int gy = 0; gy < gridHeight; gy++)
             {
@@ -622,7 +639,11 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     BlobScale = blobScaleGrid,
                     DominantType = dominantTypeGrid,
                     Polarity = polarityGrid,
-                    HasStructure = hasStructureGrid
+                    HasStructure = hasStructureGrid,
+                    CoarseBlobHeight = coarseBlobHeightGrid,
+                    CoarseBlobContrast = coarseBlobContrastGrid,
+                    CoarseBlobScale = coarseBlobScaleGrid,
+                    HasCoarseBlob = hasCoarseBlobGrid
                 };
             }
             GraySurfaceData result = new GraySurfaceData
@@ -676,6 +697,19 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 FeatureEdgeGateMax = localField != null ? localField.EdgeGateMax : feature.EdgeGate,
                 FeatureNoiseSigma = localField != null ? localField.SigmaMedian : feature.NoiseSigma
             };
+            if (hasStructure && structureFrame.HasNativeUnified
+                && structureFrame.UnifiedCoarseZ != null && structureFrame.UnifiedZ != null
+                && structureFrame.UnifiedHeight != null && structureFrame.UnifiedDogScale != null
+                && structureFrame.UnifiedCoarseZ.Length >= featureWidth * featureHeight
+                && structureFrame.UnifiedZ.Length >= featureWidth * featureHeight
+                && structureFrame.UnifiedHeight.Length >= featureWidth * featureHeight
+                && structureFrame.UnifiedDogScale.Length >= featureWidth * featureHeight)
+            {
+                result.NativeUnifiedCoarseZ = structureFrame.UnifiedCoarseZ;
+                result.NativeUnifiedZ = structureFrame.UnifiedZ;
+                result.NativeUnifiedHeight = structureFrame.UnifiedHeight;
+                result.NativeUnifiedDogScale = structureFrame.UnifiedDogScale;
+            }
             UnifiedScaleSpaceEvidence.Apply(result, weakSpotPeakThreshold, unifiedScaleSpaceOptions);
             return result;
         }

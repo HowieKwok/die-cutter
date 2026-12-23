@@ -81,6 +81,7 @@ namespace DefectCoatEval
             public string RoiOverride = null;
             public int MaxImages = 0;
             public int Bench = 0;
+            public string BenchFile = null;
             /// <summary>离线桥接原型：同极性桥接允许的最大网格距离；-1 沿用插件无限连通分量桥接。</summary>
             public int BridgeRadius = -1;
             /// <summary>离线异极性配对约束：最大/最小 bbox 面积比上限（&lt;=0 不约束）。</summary>
@@ -466,6 +467,15 @@ namespace DefectCoatEval
                 Console.WriteLine("BENCH 跳过：未找到正常图目录或图片: " + okDir);
                 return;
             }
+            if (!string.IsNullOrEmpty(opt.BenchFile))
+            {
+                if (File.Exists(opt.BenchFile)) file = opt.BenchFile;
+                else
+                {
+                    Console.WriteLine("BENCH 跳过：指定文件不存在: " + opt.BenchFile);
+                    return;
+                }
+            }
             int w, h;
             byte[] gray = LoadGray(file, out w, out h);
             int roiX0, roiX1;
@@ -486,39 +496,52 @@ namespace DefectCoatEval
             {
                 StandardThreshold = opt.TStd, MinAreaPx2 = opt.MinAreaPx2
             };
+            // 分阶段计时使用生产默认高级参数（剖面通道 + 统一尺度空间标定值）
+            AdvancedDetectionParams advanced = AdvancedDetectionParams.CreateDefault();
+            GrayProfileChannelOptions profileOptions = advanced.CreateProfileChannelOptions();
+            UnifiedScaleSpaceOptions unifiedOptions = advanced.CreateUnifiedScaleSpaceOptions();
             for (int i = 0; i < 3; i++)
             {
-                GrayFeatureResult fr0 = GrayAnomalyEnhancer.Analyze(source, null, CancellationToken.None,
-                    GrayFeatureEnhancer.DefaultContrast, opt.Brightness, false, true,
-                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand);
                 GraySurfaceData d0 = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
-                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand, weakSpotPeakThreshold: weakPeak);
+                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand, profileOptions, weakPeak, unifiedOptions);
                 GrayHillDefectResult h0 = GrayHillDefectAnalyzer.Detect(d0, hillOpt, CancellationToken.None);
-                GC.KeepAlive(fr0); GC.KeepAlive(d0); GC.KeepAlive(h0);
+                var ro0 = advanced.CreateRefineOptions();
+                ro0.RoiBrightnessGray = d0.RoiBrightnessGray;
+                ro0.ThresholdScale = d0.ThresholdScale;
+                List<GrayRefinedDefectRegion> r0 = GrayDefectRefiner.Refine(d0, h0, source, ro0);
+                GC.KeepAlive(d0); GC.KeepAlive(h0); GC.KeepAlive(r0);
             }
             int count = Math.Max(1, opt.Bench);
-            double buildSum = 0, detectSum = 0, analyzeSum = 0, totalSum = 0, totalMin = double.MaxValue;
+            double buildSum = 0, detectSum = 0, refineSum = 0;
+            double totalSum = 0, totalMin = double.MaxValue;
+            int candidates = 0;
             for (int i = 0; i < count; i++)
             {
                 Stopwatch total = Stopwatch.StartNew();
                 Stopwatch sw = Stopwatch.StartNew();
                 GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid, CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
-                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand, weakSpotPeakThreshold: weakPeak);
+                    opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand, profileOptions, weakPeak, unifiedOptions);
                 sw.Stop(); double bMs = sw.Elapsed.TotalMilliseconds;
                 sw.Restart();
                 GrayHillDefectResult res = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
                 sw.Stop(); double dMs = sw.Elapsed.TotalMilliseconds;
+                sw.Restart();
+                GrayDefectRefineOptions ro = advanced.CreateRefineOptions();
+                ro.RoiBrightnessGray = data.RoiBrightnessGray;
+                ro.ThresholdScale = data.ThresholdScale;
+                List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, res, source, ro);
+                sw.Stop(); double rMs = sw.Elapsed.TotalMilliseconds;
                 total.Stop();
-                buildSum += bMs; detectSum += dMs;
+                buildSum += bMs; detectSum += dMs; refineSum += rMs;
                 totalSum += total.Elapsed.TotalMilliseconds;
+                candidates = refined == null ? 0 : refined.Count;
                 if (total.Elapsed.TotalMilliseconds < totalMin) totalMin = total.Elapsed.TotalMilliseconds;
-                GC.KeepAlive(data); GC.KeepAlive(res);
+                GC.KeepAlive(data); GC.KeepAlive(res); GC.KeepAlive(refined);
             }
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "BENCH {0}: n={1} buildAvg={2:F2}ms detectAvg={3:F2}ms totalAvg={4:F2}ms totalMin={5:F2}ms",
-                Path.GetFileName(file), count, buildSum / count, detectSum / count,
-                totalSum / count, totalMin));
-            // 另测纯 Build（其中 Analyze 被调用两次：一次直接、一次在 Build 内，仅供参考）
+                "BENCH {0}: n={1} buildAvg={2:F2}ms detectAvg={3:F2}ms refineAvg={4:F2}ms totalAvg={5:F2}ms totalMin={6:F2}ms candidates={7}",
+                Path.GetFileName(file), count, buildSum / count, detectSum / count, refineSum / count,
+                totalSum / count, totalMin, candidates));
         }
 
         private static string FormatBrightnessOption(EvalOptions opt)
@@ -626,6 +649,9 @@ namespace DefectCoatEval
                         break;
                     case "--bench":
                         if (i + 1 < args.Length) opt.Bench = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--bench-file":
+                        if (i + 1 < args.Length) opt.BenchFile = args[++i];
                         break;
                     case "--bridge-radius":
                         if (i + 1 < args.Length) opt.BridgeRadius = int.Parse(args[++i], CultureInfo.InvariantCulture);

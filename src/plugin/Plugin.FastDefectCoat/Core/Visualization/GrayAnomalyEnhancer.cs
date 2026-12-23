@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Plugin.FastDefectCoat.Core.Detection;
 
 namespace Plugin.FastDefectCoat.Core.Visualization
 {
@@ -508,7 +509,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             double roiBrightnessGray = DefaultRoiBrightnessGray, bool reuseBuffers = false, bool computeEnhanced = true,
             bool useNoiseThresholdScale = false, double noiseReferenceSigma = DefaultRoiNoiseSigma,
             double noiseCalibrationBandRatio = RoiNoiseCalibrationBandRatio,
-            GrayProfileChannelOptions profileOptions = null)
+            GrayProfileChannelOptions profileOptions = null,
+            double weakSpotPeakThreshold = GrayHillDetectionParams.DefaultWeakSpotPeakThreshold,
+            UnifiedScaleSpaceOptions unifiedScaleSpaceOptions = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
@@ -535,9 +538,37 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             {
                 try
                 {
+                    // v3 原生路径：同一帧内完成细尺度 Hessian、粗尺度 DoG 与统一响应场
+                    bool useNativeUnified = false;
+                    double unifiedDetectGain = 0;
+                    double unifiedScoreGain = 0;
+                    if (nativeUnifiedAvailable)
+                    {
+                        double weakPeak = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                            weakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
+                        if (!GrayHillDetectionParams.IsWeakSpotDisabled(weakPeak))
+                        {
+                            double b = thresholdScale > 0 && !double.IsNaN(thresholdScale) && !double.IsInfinity(thresholdScale)
+                                ? thresholdScale
+                                : NormalizeRoiBrightnessGray(brightnessGray) / DefaultRoiBrightnessGray;
+                            double weakScale = Math.Max(b, GrayHillDetectionParams.MinWeakSpotThresholdScale);
+                            double weakThreshold = GrayHillDetectionParams.MapWeakSpotResponseThreshold(weakPeak, weakScale);
+                            double weakReference = GrayHillDetectionParams.MapWeakSpotResponseThreshold(
+                                GrayHillDetectionParams.DefaultWeakSpotPeakThreshold, weakScale);
+                            double zGate = GrayHillDetectionParams.ObviousnessReferenceThreshold * ZRef;
+                            double coarseScale = unifiedScaleSpaceOptions != null
+                                && unifiedScaleSpaceOptions.CoarseScale > 0
+                                && !double.IsNaN(unifiedScaleSpaceOptions.CoarseScale)
+                                ? unifiedScaleSpaceOptions.CoarseScale
+                                : UnifiedScaleSpaceEvidence.CoarseScale;
+                            unifiedDetectGain = zGate / Math.Max(1e-6, weakThreshold) * coarseScale;
+                            unifiedScoreGain = zGate / Math.Max(1e-6, weakReference) * coarseScale;
+                            useNativeUnified = true;
+                        }
+                    }
                     GrayFeatureResult nativeResult = nativeStructureAvailable
                         ? AnalyzeNativeStructure(source, localMasks, width, height, hasBytes, thresholdBrightnessGray,
-                            reuseBuffers, computeEnhanced)
+                            reuseBuffers, computeEnhanced, useNativeUnified, unifiedDetectGain, unifiedScoreGain)
                         : AnalyzeNative(source, localMasks, width, height, hasBytes, thresholdBrightnessGray,
                             reuseBuffers, computeEnhanced);
                     if (nativeResult != null)
@@ -715,6 +746,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private static bool nativeLoadAttempted;
         private static bool nativeAvailable;
         private static bool nativeStructureAvailable;
+        private static bool nativeUnifiedAvailable;
+        private static bool nativeExactBlurAvailable;
         private static readonly object NativeLoadLock = new object();
 
         [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -744,6 +777,60 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             IntPtr outLineScale, IntPtr outBlobScale, IntPtr outDominantType,
             IntPtr outPolarity, IntPtr outLocalNoise);
 
+        [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int fd_gray_analyze_v3(IntPtr gray, int isFloat, int srcW, int srcH, int srcStride,
+            IntPtr masks, int maskCount, int workW, int workH,
+            IntPtr outValid, IntPtr outEnhanced, double roiBrightnessGray,
+            IntPtr outWork, IntPtr outColProfile,
+            IntPtr outLineZ, IntPtr outBlobZ, IntPtr outCombinedZ,
+            IntPtr outLineHeight, IntPtr outBlobHeight, IntPtr outCombinedHeight,
+            IntPtr outLineContrast, IntPtr outBlobContrast,
+            IntPtr outCos2, IntPtr outSin2, IntPtr outCoherence, IntPtr outSupportLength, IntPtr outSupportRatio,
+            IntPtr outLineScale, IntPtr outBlobScale, IntPtr outDominantType,
+            IntPtr outPolarity, IntPtr outLocalNoise,
+            IntPtr outCoarseZ, IntPtr outUnifiedZ, IntPtr outUnifiedHeight, IntPtr outDogScale,
+            double detectGain, double scoreGain,
+            int marginLeft, int marginRight, int marginTop, int marginBottom);
+
+        [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int fd_box_blur3_exact(IntPtr src, IntPtr dst, IntPtr bufA, IntPtr bufB,
+            int w, int h, int size);
+
+        /// <summary>原生精确盒式模糊是否可用（可并发调用，无全局锁）。</summary>
+        internal static bool NativeExactBlurAvailable
+        {
+            get { return !ForceManagedForTests && EnsureNative() && nativeExactBlurAvailable; }
+        }
+
+        /// <summary>原生精确盒式模糊：结果与托管 GrayDefectRefiner.BoxBlur3 一致；原生不可用时返回 false。</summary>
+        internal static bool TryBoxBlur3Exact(float[] src, float[] dst, float[] bufA, float[] bufB,
+            int w, int h, int size)
+        {
+            if (ForceManagedForTests || !EnsureNative() || !nativeExactBlurAvailable) return false;
+            int count = w * h;
+            if (src == null || dst == null || bufA == null || bufB == null
+                || src.Length < count || dst.Length < count || bufA.Length < count || bufB.Length < count)
+                return false;
+            List<GCHandle> handles = new List<GCHandle>(4);
+            try
+            {
+                IntPtr pSrc, pDst, pA, pB;
+                PinArray(src, handles, out pSrc);
+                PinArray(dst, handles, out pDst);
+                PinArray(bufA, handles, out pA);
+                PinArray(bufB, handles, out pB);
+                return fd_box_blur3_exact(pSrc, pDst, pA, pB, w, h, size) == 0;
+            }
+            catch (DllNotFoundException) { return false; }
+            catch (EntryPointNotFoundException) { return false; }
+            catch (BadImageFormatException) { return false; }
+            finally
+            {
+                for (int i = 0; i < handles.Count; i++)
+                    if (handles[i].IsAllocated) handles[i].Free();
+            }
+        }
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadLibrary(string path);
 
@@ -760,10 +847,23 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     string path = Path.Combine(string.IsNullOrEmpty(dir) ? "." : dir, "FastDefectCoatAlgo.dll");
                     nativeAvailable = File.Exists(path) && LoadLibrary(path) != IntPtr.Zero;
                     nativeStructureAvailable = false;
+                    nativeUnifiedAvailable = false;
+                    nativeExactBlurAvailable = false;
                     if (nativeAvailable)
                     {
-                        try { nativeStructureAvailable = fd_algo_abi_version() >= 2; }
-                        catch (EntryPointNotFoundException) { nativeStructureAvailable = false; }
+                        try
+                        {
+                            int abiVersion = fd_algo_abi_version();
+                            nativeStructureAvailable = abiVersion >= 2;
+                            nativeUnifiedAvailable = abiVersion >= 3;
+                            nativeExactBlurAvailable = abiVersion >= 3;
+                                }
+                        catch (EntryPointNotFoundException)
+                        {
+                            nativeStructureAvailable = false;
+                            nativeUnifiedAvailable = false;
+                            nativeExactBlurAvailable = false;
+                                }
                     }
                 }
                 catch
@@ -783,7 +883,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         }
 
         private static GrayFeatureResult AnalyzeNativeStructure(GrayRoiSource source, IList<RoiRect> localMasks,
-            int width, int height, bool hasBytes, double roiBrightnessGray, bool reuseBuffers, bool computeEnhanced)
+            int width, int height, bool hasBytes, double roiBrightnessGray, bool reuseBuffers, bool computeEnhanced,
+            bool useNativeUnified = false, double unifiedDetectGain = 0, double unifiedScoreGain = 0)
         {
             roiBrightnessGray = NormalizeRoiBrightnessGray(roiBrightnessGray);
             int workW = width;
@@ -800,6 +901,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int count = workW * workH;
             GrayStructureWorkspace workspace = GrayStructureWorkspace.Acquire(reuseBuffers, count, workW, workH);
             GrayStructureFrame frame = workspace.Frame;
+            frame.HasNativeUnified = false;
+            bool canUnified = useNativeUnified
+                && frame.UnifiedCoarseZ != null && frame.UnifiedZ != null
+                && frame.UnifiedHeight != null && frame.UnifiedDogScale != null
+                && frame.UnifiedCoarseZ.Length >= count && frame.UnifiedZ.Length >= count
+                && frame.UnifiedHeight.Length >= count && frame.UnifiedDogScale.Length >= count;
             float[] unusedFeature;
             float[] unusedHeight;
             bool[] outputValid;
@@ -882,12 +989,34 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 PinArray(frame.Polarity, handles, out polPtr);
                 PinArray(frame.LocalNoise, handles, out noisePtr);
                 int stride = pointerMode ? source.Stride : width;
-                invalid = fd_gray_analyze_v2(grayPointer, isFloatFlag, width, height, stride,
-                    masksPtr, maskCount, workW, workH, validPtr, enhancedPtr, roiBrightnessGray,
-                    workPtr, colPtr, lineZPtr, blobZPtr, combinedZPtr,
-                    lineHPtr, blobHPtr, combinedHPtr, lineCPtr, blobCPtr,
-                    cos2Ptr, sin2Ptr, cohPtr, supLenPtr, supRatioPtr,
-                    lineScalePtr, blobScalePtr, domPtr, polPtr, noisePtr);
+                if (canUnified)
+                {
+                    IntPtr coarseZPtr, unifiedZPtr, unifiedHeightPtr, dogScalePtr;
+                    PinArray(frame.UnifiedCoarseZ, handles, out coarseZPtr);
+                    PinArray(frame.UnifiedZ, handles, out unifiedZPtr);
+                    PinArray(frame.UnifiedHeight, handles, out unifiedHeightPtr);
+                    PinArray(frame.UnifiedDogScale, handles, out dogScalePtr);
+                    invalid = fd_gray_analyze_v3(grayPointer, isFloatFlag, width, height, stride,
+                        masksPtr, maskCount, workW, workH, validPtr, enhancedPtr, roiBrightnessGray,
+                        workPtr, colPtr, lineZPtr, blobZPtr, combinedZPtr,
+                        lineHPtr, blobHPtr, combinedHPtr, lineCPtr, blobCPtr,
+                        cos2Ptr, sin2Ptr, cohPtr, supLenPtr, supRatioPtr,
+                        lineScalePtr, blobScalePtr, domPtr, polPtr, noisePtr,
+                        coarseZPtr, unifiedZPtr, unifiedHeightPtr, dogScalePtr,
+                        unifiedDetectGain, unifiedScoreGain,
+                        UnifiedScaleSpaceEvidence.MarginLeft, UnifiedScaleSpaceEvidence.MarginRight,
+                        UnifiedScaleSpaceEvidence.MarginTop, UnifiedScaleSpaceEvidence.MarginBottom);
+                    frame.HasNativeUnified = true;
+                }
+                else
+                {
+                    invalid = fd_gray_analyze_v2(grayPointer, isFloatFlag, width, height, stride,
+                        masksPtr, maskCount, workW, workH, validPtr, enhancedPtr, roiBrightnessGray,
+                        workPtr, colPtr, lineZPtr, blobZPtr, combinedZPtr,
+                        lineHPtr, blobHPtr, combinedHPtr, lineCPtr, blobCPtr,
+                        cos2Ptr, sin2Ptr, cohPtr, supLenPtr, supRatioPtr,
+                        lineScalePtr, blobScalePtr, domPtr, polPtr, noisePtr);
+                }
             }
             finally
             {
