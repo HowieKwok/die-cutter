@@ -306,11 +306,25 @@ namespace Plugin.FastDefectCoat.Services
                 }
                 if (hasRotatedRect)
                 {
-                    // 旋转矩形的轴对齐外框左上角，作为标签锚点
-                    double cs = Math.Abs(Math.Cos(rectPhi));
-                    double sn = Math.Abs(Math.Sin(rectPhi));
-                    labelRow = Math.Max(0, rectRow - (rectL1 * sn + rectL2 * cs));
-                    labelCol = Math.Max(0, rectCol - (rectL1 * cs + rectL2 * sn));
+                    // 标签锚点取旋转矩形四顶点中最靠左上者（row+col 最小），避免轴对齐外框角离长条矩形太远
+                    double sn = Math.Sin(rectPhi);
+                    double cs = Math.Cos(rectPhi);
+                    double minSum = double.MaxValue;
+                    for (int s1 = -1; s1 <= 1; s1 += 2)
+                    {
+                        for (int s2 = -1; s2 <= 1; s2 += 2)
+                        {
+                            // HALCON gen_rectangle2 口径：主轴 (row=-sinφ, col=cosφ)，次轴 (row=cosφ, col=sinφ)
+                            double vr = rectRow - s1 * rectL1 * sn + s2 * rectL2 * cs;
+                            double vc = rectCol + s1 * rectL1 * cs + s2 * rectL2 * sn;
+                            if (vr + vc < minSum)
+                            {
+                                minSum = vr + vc;
+                                labelRow = Math.Max(0, vr);
+                                labelCol = Math.Max(0, vc);
+                            }
+                        }
+                    }
                 }
                 labels.Add(new CandidateScoreLabel
                 {
