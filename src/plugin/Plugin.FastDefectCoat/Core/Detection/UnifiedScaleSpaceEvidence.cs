@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -217,6 +217,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     double fineRawMag = origRaw != null && gy < origRaw.GetLength(0) && gx < origRaw.GetLength(1)
                         ? Math.Abs(origRaw[gy, gx]) : 0.0;
                     bool coarseDominates = coarseRawTop > fineRawMag * overwriteRatio && coarseRawTop > 0.1;
+                    if (coarseDominates && origHeights != null
+                        && gy < origHeights.GetLength(0) && gx < origHeights.GetLength(1))
+                    {
+                        double fineHeight = origHeights[gy, gx];
+                        double coarseSign = light ? 1.0 : -1.0;
+                        // 粗尺度反极性旁瓣不得覆写已达标准阈值的细尺度结构，避免小暗斑被亮粗响应覆盖
+                        if (Math.Abs(fineHeight) >= GrayHillDetectionParams.ObviousnessReferenceThreshold
+                            && fineHeight * coarseSign < 0)
+                            coarseDominates = false;
+                    }
                     if (coarseRawTop > 0.1 && coarseHeightTop > 1e-6)
                     {
                         grid.HasCoarseBlob[gy, gx] = true;

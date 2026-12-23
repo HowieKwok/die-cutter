@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -81,6 +81,28 @@ namespace DefectCoatEval
             public string RoiOverride = null;
             public int MaxImages = 0;
             public int Bench = 0;
+            /// <summary>离线桥接原型：同极性桥接允许的最大网格距离；-1 沿用插件无限连通分量桥接。</summary>
+            public int BridgeRadius = -1;
+            /// <summary>离线异极性配对约束：最大/最小 bbox 面积比上限（&lt;=0 不约束）。</summary>
+            public double OppositeRatio = 0.0;
+            /// <summary>离线异极性配对约束：bbox 交集/较大框面积下限（&lt;=0 不约束）。</summary>
+            public double OppositeRecip = 0.0;
+            /// <summary>离线抑制正光晕：正极性块自身掩码平均残差下限（&lt;=0 不约束）。</summary>
+            public double LightMinMeanResidual = 0.0;
+            /// <summary>离线抑制正光晕：正极性块自身掩码最大残差下限（&lt;=0 不约束）。</summary>
+            public double LightMinPeakResidual = 0.0;
+            /// <summary>离线抑制正光晕：仅抑制邻域含暗块的弱正块（网格半径，&lt;=0 不要求）。</summary>
+            public int LightNearDarkRadius = 0;
+            /// <summary>离线鞍部显著性约束：同极性合并允许的最大 prominence（高度单位，&lt;=0 不约束）。</summary>
+            public double SaddleProminence = 0.0;
+            /// <summary>离线 h-maxima 语义：低鞍部显著性块强制合并。</summary>
+            public bool SaddleForce = false;
+            /// <summary>离线连通属性滤波：弱正块所在正连通分量至少邻接的暗块数。</summary>
+            public int LightHaloDarkNeighbors = 0;
+            /// <summary>离线原型：弱正块延迟到合并后删除，保留桥接连通性。</summary>
+            public bool DeferLightDrop = false;
+            /// <summary>离线原型：同极性桥接最小各向异性（0=不约束）。</summary>
+            public double BridgeAnisotropy = 0.0;
         }
 
         private sealed class GtBox
@@ -604,6 +626,39 @@ namespace DefectCoatEval
                         break;
                     case "--bench":
                         if (i + 1 < args.Length) opt.Bench = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--bridge-radius":
+                        if (i + 1 < args.Length) opt.BridgeRadius = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--opposite-ratio":
+                        if (i + 1 < args.Length) opt.OppositeRatio = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--opposite-recip":
+                        if (i + 1 < args.Length) opt.OppositeRecip = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--light-min-mean":
+                        if (i + 1 < args.Length) opt.LightMinMeanResidual = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--light-min-peak":
+                        if (i + 1 < args.Length) opt.LightMinPeakResidual = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--light-near-dark":
+                        if (i + 1 < args.Length) opt.LightNearDarkRadius = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--saddle-prominence":
+                        if (i + 1 < args.Length) opt.SaddleProminence = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--saddle-force":
+                        opt.SaddleForce = true;
+                        break;
+                    case "--light-halo-dark":
+                        if (i + 1 < args.Length) opt.LightHaloDarkNeighbors = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--defer-light-drop":
+                        opt.DeferLightDrop = true;
+                        break;
+                    case "--bridge-aniso":
+                        if (i + 1 < args.Length) opt.BridgeAnisotropy = double.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
                     case "--dump-height":
                         opt.DumpHeight = true;
@@ -2191,7 +2246,21 @@ namespace DefectCoatEval
                 StandardThreshold = opt.TStd,
                 MinAreaPx2 = opt.MinAreaPx2
             };
-            GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
+            bool useOfflineHill = opt.BridgeRadius >= 0 || opt.LightMinMeanResidual > 0 || opt.LightMinPeakResidual > 0 || opt.SaddleProminence > 0;
+            if (useOfflineHill)
+            {
+                OfflineBridgeAnalyzer.LightMinMeanResidual = opt.LightMinMeanResidual > 0 ? opt.LightMinMeanResidual : 0;
+                OfflineBridgeAnalyzer.LightMinPeakResidual = opt.LightMinPeakResidual > 0 ? opt.LightMinPeakResidual : 0;
+                OfflineBridgeAnalyzer.LightSuppressNearDarkRadius = Math.Max(0, opt.LightNearDarkRadius);
+                OfflineBridgeAnalyzer.SaddleProminenceThreshold = opt.SaddleProminence > 0 ? opt.SaddleProminence : 0;
+                OfflineBridgeAnalyzer.SaddleForceMergeLow = opt.SaddleForce;
+                OfflineBridgeAnalyzer.LightHaloMinDarkNeighbors = Math.Max(0, opt.LightHaloDarkNeighbors);
+                OfflineBridgeAnalyzer.DeferLightSuppression = opt.DeferLightDrop;
+                OfflineBridgeAnalyzer.BridgeMinAnisotropy = opt.BridgeAnisotropy > 0 ? opt.BridgeAnisotropy : 0;
+            }
+            GrayHillDefectResult hill = useOfflineHill
+                ? OfflineBridgeAnalyzer.Detect(data, hillOpt, CancellationToken.None, opt.BridgeRadius)
+                : GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None);
             List<RegionInfo> regions = BuildRegions(data, hill);
             double resolvedBrightness = data != null && data.RoiBrightnessGray > 0
                 ? data.RoiBrightnessGray

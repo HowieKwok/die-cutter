@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Plugin.FastDefectCoat.Core.Detection;
 using System.Collections.Generic;
 using System.Threading;
@@ -99,6 +99,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private const double OrientationMaxAngleRad = Math.PI / 3.0;
         // 灰度相似阈值（工作尺度灰度级，列背景残差均值差），超过才否决合并
         private const double GrayMergeMaxDiff = 8.0;
+        // 有限邻域桥接 + 弱正光晕抑制（离线标定后接入）
+        private const int BridgeMaxCellDistance = 2;
+        private const double BridgeMinAnisotropy = 0.3;
+        private const double LightMinMeanResidual = 1.2;
+        private const double LightMinPeakResidual = 8.6;
+        private const int LightSuppressNearDarkRadius = 3;
 
         private static readonly int[] NeighborDr = { -1, -1, -1, 0, 0, 1, 1, 1 };
         private static readonly int[] NeighborDc = { -1, 0, 1, -1, 1, -1, 0, 1 };
@@ -188,8 +194,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     if (label <= 0 || blockPolarity[label] != 0) continue;
                     blockPolarity[label] = signedH[i] >= 0 ? (sbyte)1 : (sbyte)-1;
                 }
+                int[] origSeedLabels = (int[])labelsFlat.Clone();
+                bool[] droppedLightSeeds = SuppressWeakLightBlocks(data, labelsFlat, blockPolarity, gw, gh, maxSeedLabel);
                 MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics, false,
-                    grayMergeMaxDiff);
+                    grayMergeMaxDiff, BridgeMaxCellDistance);
+                if (droppedLightSeeds != null)
+                    DropDeferredLightLabels(labelsFlat, origSeedLabels, droppedLightSeeds, maxSeedLabel);
             }
             else
             {
@@ -337,9 +347,126 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// 被单个分块完全包围且峰值更高的内部小分块保持独立，不被大缺陷吞并。
         /// 返回是否存在多分块（maxLabel &gt; 1）。
         /// </summary>
+        /// <summary>
+        /// 弱正光晕抑制：按正极性块自身网格掩码统计工作图列背景残差，均值与峰值同时低于阈值且邻域存在暗块时标记删除；
+        /// 删除延迟到 MergeSimilarBlocks 之后执行，以保留亮块对暗块连通分量的桥接作用。
+        /// </summary>
+        private static bool[] SuppressWeakLightBlocks(GraySurfaceData data, int[] labelsFlat, sbyte[] blockPolarity,
+            int gw, int gh, int maxLabel)
+        {
+            if (data == null || labelsFlat == null || blockPolarity == null || maxLabel <= 0) return null;
+            float[] workGray = data.SourceWorkGray;
+            float[] profile = data.SourceColumnProfile;
+            bool[] valid = data.FeatureValid;
+            int fw = data.FeatureWidth;
+            int fh = data.FeatureHeight;
+            if (workGray == null || profile == null || valid == null || fw <= 0 || fh <= 0) return null;
+            if (workGray.Length < fw * fh || valid.Length < fw * fh || profile.Length < fw) return null;
+            int size = maxLabel + 1;
+            double[] sum = new double[size];
+            double[] peak = new double[size];
+            long[] count = new long[size];
+            int[] cells = new int[size];
+            for (int r = 0; r < gh; r++)
+            {
+                int frStart = r * fh / gh;
+                int frEnd = (r + 1) * fh / gh;
+                if (frEnd <= frStart) frEnd = Math.Min(fh, frStart + 1);
+                if (frStart >= fh) frStart = fh - 1;
+                if (frEnd > fh) frEnd = fh;
+                for (int c = 0; c < gw; c++)
+                {
+                    int id = labelsFlat[r * gw + c];
+                    if (id <= 0 || id > maxLabel || blockPolarity[id] <= 0) continue;
+                    cells[id]++;
+                    int fcStart = c * fw / gw;
+                    int fcEnd = (c + 1) * fw / gw;
+                    if (fcEnd <= fcStart) fcEnd = Math.Min(fw, fcStart + 1);
+                    if (fcStart >= fw) fcStart = fw - 1;
+                    if (fcEnd > fw) fcEnd = fw;
+                    for (int fr = frStart; fr < frEnd; fr++)
+                    {
+                        int off = fr * fw;
+                        for (int fc = fcStart; fc < fcEnd; fc++)
+                        {
+                            int idx = off + fc;
+                            if (!valid[idx]) continue;
+                            double res = (double)workGray[idx] - profile[fc];
+                            sum[id] += res;
+                            count[id]++;
+                            if (res > peak[id]) peak[id] = res;
+                        }
+                    }
+                }
+            }
+            bool[] nearDark = new bool[size];
+            if (LightSuppressNearDarkRadius > 0)
+            {
+                int rad = LightSuppressNearDarkRadius;
+                for (int r = 0; r < gh; r++)
+                {
+                    for (int c = 0; c < gw; c++)
+                    {
+                        int id = labelsFlat[r * gw + c];
+                        if (id <= 0 || id > maxLabel || blockPolarity[id] <= 0 || nearDark[id]) continue;
+                        int rMin = Math.Max(0, r - rad);
+                        int rMax = Math.Min(gh - 1, r + rad);
+                        int cMin = Math.Max(0, c - rad);
+                        int cMax = Math.Min(gw - 1, c + rad);
+                        for (int nr = rMin; nr <= rMax && !nearDark[id]; nr++)
+                        {
+                            for (int nc = cMin; nc <= cMax; nc++)
+                            {
+                                int nid = labelsFlat[nr * gw + nc];
+                                if (nid > 0 && nid <= maxLabel && blockPolarity[nid] < 0)
+                                {
+                                    nearDark[id] = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            bool[] drop = new bool[size];
+            bool anyDrop = false;
+            for (int id = 1; id <= maxLabel; id++)
+            {
+                if (blockPolarity[id] <= 0 || cells[id] <= 0) continue;
+                double mean = count[id] > 0 ? sum[id] / count[id] : 0;
+                double pk = peak[id];
+                if (mean < LightMinMeanResidual && pk < LightMinPeakResidual && nearDark[id])
+                {
+                    drop[id] = true;
+                    anyDrop = true;
+                }
+            }
+            return anyDrop ? drop : null;
+        }
+
+        /// <summary>删除全部成员均为被抑制弱正块的最终亮标签。</summary>
+        private static void DropDeferredLightLabels(int[] labelsFlat, int[] origSeedLabels,
+            bool[] droppedSeed, int maxSeedLabel)
+        {
+            int size = maxSeedLabel + 1;
+            bool[] finalHasKept = new bool[size];
+            for (int i = 0; i < labelsFlat.Length; i++)
+            {
+                int fin = labelsFlat[i];
+                if (fin <= 0 || fin >= size) continue;
+                int seed = origSeedLabels[i];
+                if (seed > 0 && seed < droppedSeed.Length && !droppedSeed[seed]) finalHasKept[fin] = true;
+            }
+            for (int i = 0; i < labelsFlat.Length; i++)
+            {
+                int fin = labelsFlat[i];
+                if (fin > 0 && fin < size && !finalHasKept[fin]) labelsFlat[i] = 0;
+            }
+        }
+
         private static bool MergeSimilarBlocks(GraySurfaceData data, int[] labelsFlat, sbyte[] blockPolarity,
             int gw, int gh, CancellationToken cancellationToken, GrayHillMergeDiagnostics diagnostics = null,
-            bool allowOppositePolarityMerge = true, double grayMaxDiff = GrayMergeMaxDiff)
+            bool allowOppositePolarityMerge = true, double grayMaxDiff = GrayMergeMaxDiff, int bridgeMaxCellDistance = -1)
         {
             if (double.IsNaN(grayMaxDiff) || double.IsInfinity(grayMaxDiff) || grayMaxDiff < 0)
                 grayMaxDiff = GrayMergeMaxDiff;
@@ -448,30 +575,79 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 int b = (int)(directEdges[ei] & 0xFFFFFFFFL);
                 UnionSimple(compParent, a, b);
             }
-            Dictionary<long, List<int>> samePolGroups = new Dictionary<long, List<int>>();
-            for (int id = 1; id <= maxLabel; id++)
+            if (bridgeMaxCellDistance < 0)
             {
-                if (cellCount[id] <= 0) continue;
-                int root = FindSimple(compParent, id);
-                long key = ((long)root << 2) | (long)(blockPolarity[id] + 1);
-                List<int> list;
-                if (!samePolGroups.TryGetValue(key, out list))
+                Dictionary<long, List<int>> samePolGroups = new Dictionary<long, List<int>>();
+                for (int id = 1; id <= maxLabel; id++)
                 {
-                    list = new List<int>();
-                    samePolGroups[key] = list;
-                }
-                list.Add(id);
-            }
-            foreach (KeyValuePair<long, List<int>> kv in samePolGroups)
-            {
-                List<int> list = kv.Value;
-                for (int i = 0; i < list.Count; i++)
-                {
-                    for (int j = i + 1; j < list.Count; j++)
+                    if (cellCount[id] <= 0) continue;
+                    int root = FindSimple(compParent, id);
+                    long key = ((long)root << 2) | (long)(blockPolarity[id] + 1);
+                    List<int> list;
+                    if (!samePolGroups.TryGetValue(key, out list))
                     {
-                        int lo = list[i] < list[j] ? list[i] : list[j];
-                        int hi = list[i] < list[j] ? list[j] : list[i];
-                        edgeSet.Add(((long)lo << 32) | (uint)hi);
+                        list = new List<int>();
+                        samePolGroups[key] = list;
+                    }
+                    list.Add(id);
+                }
+                foreach (KeyValuePair<long, List<int>> kv in samePolGroups)
+                {
+                    List<int> list = kv.Value;
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        for (int j = i + 1; j < list.Count; j++)
+                        {
+                            int lo = list[i] < list[j] ? list[i] : list[j];
+                            int hi = list[i] < list[j] ? list[j] : list[i];
+                            edgeSet.Add(((long)lo << 32) | (uint)hi);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                // 有限邻域桥接：同一绝对高度连通分量内，仅对网格距离不超过 bridgeMaxCellDistance 的同极性分块补边；
+                // 并要求至少一端为明显各向异性（条纹型碎片），避免圆斑型近距离独立斑点被桥接合并。
+                double[] blockAniso = new double[size];
+                for (int id = 1; id <= maxLabel; id++)
+                {
+                    if (cellCount[id] <= 0) continue;
+                    double angle, aniso;
+                    ComputeOrientation(sumX[id], sumY[id], sumXX[id], sumXY[id], sumYY[id], cellCount[id],
+                        out angle, out aniso);
+                    blockAniso[id] = aniso;
+                }
+                int radius = bridgeMaxCellDistance;
+                for (int r = 0; r < gh; r++)
+                {
+                    for (int c = 0; c < gw; c++)
+                    {
+                        int idx = r * gw + c;
+                        int a = labelsFlat[idx];
+                        if (a <= 0 || a > maxLabel || cellCount[a] <= 0) continue;
+                        int ra = FindSimple(compParent, a);
+                        int rMin = Math.Max(0, r - radius);
+                        int rMax = Math.Min(gh - 1, r + radius);
+                        int cMin = Math.Max(0, c - radius);
+                        int cMax = Math.Min(gw - 1, c + radius);
+                        for (int nr = rMin; nr <= rMax; nr++)
+                        {
+                            int nRow = nr * gw;
+                            for (int nc = cMin; nc <= cMax; nc++)
+                            {
+                                if (nr == r && nc == c) continue;
+                                int b = labelsFlat[nRow + nc];
+                                if (b <= 0 || b == a || b > maxLabel || cellCount[b] <= 0) continue;
+                                if (blockPolarity[a] != blockPolarity[b]) continue;
+                                if (FindSimple(compParent, b) != ra) continue;
+                                int lo = a < b ? a : b;
+                                int hi = a < b ? b : a;
+                                if (blockAniso[lo] < BridgeMinAnisotropy && blockAniso[hi] < BridgeMinAnisotropy)
+                                    continue;
+                                edgeSet.Add(((long)lo << 32) | (uint)hi);
+                            }
+                        }
                     }
                 }
             }

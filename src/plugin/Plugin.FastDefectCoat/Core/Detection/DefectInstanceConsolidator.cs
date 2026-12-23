@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Plugin.FastDefectCoat.Core.Visualization;
 
@@ -65,6 +65,24 @@ namespace Plugin.FastDefectCoat.Core.Detection
     /// </summary>
     internal static class DefectInstanceConsolidator
     {
+        /// <summary>异极性配对：较大亮框相对暗框的面积比上限，防止大光晕标签吸收多个小暗斑；大暗框内的小亮核不受限。</summary>
+        private const double OppositeMaxLightBoxAreaRatio = 16.0;
+
+        private static bool OppositeBoxShapeAllowed(GrayRefinedDefectRegion a, GrayRefinedDefectRegion b)
+        {
+            return OppositeBoxShapeAllowed(a.Row1, a.Col1, a.Row2, a.Col2, a.IsLight,
+                b.Row1, b.Col1, b.Row2, b.Col2, b.IsLight);
+        }
+
+        private static bool OppositeBoxShapeAllowed(int aRow1, int aCol1, int aRow2, int aCol2, bool aIsLight,
+            int bRow1, int bCol1, int bRow2, int bCol2, bool bIsLight)
+        {
+            if (aIsLight == bIsLight) return true;
+            long lightArea = aIsLight ? BoxArea(aRow1, aCol1, aRow2, aCol2) : BoxArea(bRow1, bCol1, bRow2, bCol2);
+            long darkArea = aIsLight ? BoxArea(bRow1, bCol1, bRow2, bCol2) : BoxArea(aRow1, aCol1, aRow2, aCol2);
+            if (lightArea <= darkArea || darkArea <= 0) return true;
+            return lightArea <= darkArea * OppositeMaxLightBoxAreaRatio;
+        }
         public static List<GrayRefinedDefectRegion> Consolidate(List<DefectProposal> proposals,
             GrayDefectRefineOptions options,
             float[] work, bool[] workValid, int workW, int workH, float[] colProfile,
@@ -127,9 +145,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         if (IsTwoDimSource(b.Source) && interMask >= 0.35 * b.MaskArea) strongOverlap = true;
                         if (coverageMin >= maskCoverageMin || strongOverlap)
                         {
-                            if (!samePol || GraySimilar(a, b, work, workValid, workW, workH, colProfile,
+                            if (!samePol)
+                            {
+                                // 异极性掩码重叠合并同样要求 bbox 形状可比，避免大光晕吸收小暗斑
+                                if (OppositeBoxShapeAllowed(a.Region, b.Region)) merge = true;
+                            }
+                            else if (GraySimilar(a, b, work, workValid, workW, workH, colProfile,
                                     srcW, srcH, originRow, originCol, grayMaxDiff))
+                            {
                                 merge = true;
+                            }
                         }
                     }
                     if (!merge)
@@ -143,7 +168,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                                 long rawInter = BoxIntersectionArea(a.Region, b.Region);
                                 long rawMin = Math.Min(BoxArea(a.Region), BoxArea(b.Region));
                                 double rawCoverage = rawMin > 0 ? (double)rawInter / rawMin : 0;
-                                if (rawCoverage >= oppositeBoxCoverageMin)
+                                if (rawCoverage >= oppositeBoxCoverageMin && OppositeBoxShapeAllowed(a.Region, b.Region))
                                 {
                                     merge = true;
                                 }
@@ -168,7 +193,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                                     long trimMin = Math.Min(BoxArea(ta.Row1, ta.Col1, ta.Row2, ta.Col2),
                                         BoxArea(tb.Row1, tb.Col1, tb.Row2, tb.Col2));
                                     double trimCoverage = trimMin > 0 ? (double)trimInter / trimMin : 0;
-                                    if (trimCoverage >= oppositeBoxCoverageMin) merge = true;
+                                    if (trimCoverage >= oppositeBoxCoverageMin
+                                        && OppositeBoxShapeAllowed(ta.Row1, ta.Col1, ta.Row2, ta.Col2, a.IsLight,
+                                            tb.Row1, tb.Col1, tb.Row2, tb.Col2, b.IsLight)) merge = true;
                                 }
                             }
                         }

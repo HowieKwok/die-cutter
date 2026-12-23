@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -34,7 +34,7 @@ namespace DefectCoatEval
                 RoiBrightnessGray = roiBrightnessGray,
                 ThresholdScale = thresholdScale
             };
-            List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, hill, source, options);
+            List<GrayRefinedDefectRegion> refined = RefineRegionsDispatch(opt, data, hill, source, options);
             if (refined == null) return list;
             int id = 0;
             foreach (GrayRefinedDefectRegion rr in refined)
@@ -67,6 +67,19 @@ namespace DefectCoatEval
                 });
             }
             return list;
+        }
+
+        /// <summary>离线原型分发：启用异极性配对约束时走 OfflineGrayDefectRefiner，否则走插件原链路。</summary>
+        private static List<GrayRefinedDefectRegion> RefineRegionsDispatch(EvalOptions opt,
+            GraySurfaceData data, GrayHillDefectResult hill, GrayRoiSource source, GrayDefectRefineOptions options)
+        {
+            if (opt != null && (opt.OppositeRatio > 0 || opt.OppositeRecip > 0))
+            {
+                OfflineDefectInstanceConsolidator.OppositeMaxBoxAreaRatio = opt.OppositeRatio > 0 ? opt.OppositeRatio : 0;
+                OfflineDefectInstanceConsolidator.OppositeMinReciprocalCoverage = opt.OppositeRecip > 0 ? opt.OppositeRecip : 0;
+                return OfflineGrayDefectRefiner.Refine(data, hill, source, options);
+            }
+            return GrayDefectRefiner.Refine(data, hill, source, options);
         }
 
         /// <summary>

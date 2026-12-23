@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -89,8 +89,33 @@ namespace DefectCoatEval
                     MinAreaPx2 = opt.MinAreaPx2
                 };
                 GrayHillMergeDiagnostics mergeDiag;
-                GrayHillDefectResult hill = GrayHillDefectAnalyzer.Detect(data, hillOpt,
-                    CancellationToken.None, out mergeDiag);
+                bool useOfflineHill = opt.BridgeRadius >= 0 || opt.LightMinMeanResidual > 0 || opt.LightMinPeakResidual > 0 || opt.SaddleProminence > 0;
+                if (useOfflineHill)
+                {
+                    OfflineBridgeAnalyzer.LightMinMeanResidual = opt.LightMinMeanResidual > 0 ? opt.LightMinMeanResidual : 0;
+                    OfflineBridgeAnalyzer.LightMinPeakResidual = opt.LightMinPeakResidual > 0 ? opt.LightMinPeakResidual : 0;
+                    OfflineBridgeAnalyzer.LightSuppressNearDarkRadius = Math.Max(0, opt.LightNearDarkRadius);
+                    OfflineBridgeAnalyzer.SaddleProminenceThreshold = opt.SaddleProminence > 0 ? opt.SaddleProminence : 0;
+                    OfflineBridgeAnalyzer.SaddleForceMergeLow = opt.SaddleForce;
+                    OfflineBridgeAnalyzer.LightHaloMinDarkNeighbors = Math.Max(0, opt.LightHaloDarkNeighbors);
+                    OfflineBridgeAnalyzer.DeferLightSuppression = opt.DeferLightDrop;
+                    OfflineBridgeAnalyzer.BridgeMinAnisotropy = opt.BridgeAnisotropy > 0 ? opt.BridgeAnisotropy : 0;
+                }
+                GrayHillDefectResult hill = useOfflineHill
+                    ? OfflineBridgeAnalyzer.Detect(data, hillOpt, CancellationToken.None, opt.BridgeRadius, out mergeDiag)
+                    : GrayHillDefectAnalyzer.Detect(data, hillOpt, CancellationToken.None, out mergeDiag);
+                int hillBrightCount = 0, hillDarkCount = 0;
+                if (hill != null && hill.Regions != null)
+                {
+                    float[,] hillHeights = data != null ? (data.DetectHeights ?? data.Heights) : null;
+                    foreach (GrayHillDefectRegion hr in hill.Regions)
+                    {
+                        bool light = hillHeights != null && hr.PeakRow >= 0 && hr.PeakCol >= 0
+                            && hr.PeakRow < hillHeights.GetLength(0) && hr.PeakCol < hillHeights.GetLength(1)
+                            && hillHeights[hr.PeakRow, hr.PeakCol] >= 0;
+                        if (light) hillBrightCount++; else hillDarkCount++;
+                    }
+                }
                 stats.SeedBlocks += mergeDiag.SeedBlocks;
                 stats.FinalBlocks += mergeDiag.FinalBlocks;
                 stats.MergedPairs += mergeDiag.MergedPairs;
@@ -106,7 +131,7 @@ namespace DefectCoatEval
                     WeakSpotPeakThreshold = weakPeak,
                     RoiBrightnessGray = opt.Brightness
                 };
-                List<GrayRefinedDefectRegion> refined = GrayDefectRefiner.Refine(data, hill, source, refineOpt);
+                List<GrayRefinedDefectRegion> refined = RefineRegionsDispatch(opt, data, hill, source, refineOpt);
                 if (refined == null) refined = new List<GrayRefinedDefectRegion>();
 
                 int gtTotal = input.Boxes == null ? 0 : input.Boxes.Count;
@@ -155,11 +180,16 @@ namespace DefectCoatEval
 
                 string line = string.Format(CultureInfo.InvariantCulture,
                     "[{0}] {1}/{2} hill={3} refined={4} H/W/S/O={5}/{6}/{7}/{8} gt={9}/{10} " +
-                    "blocks={11}>{12} merged={13} veto={14}/{15}/{16}/{17}",
+                    "blocks={11}>{12} merged={13} veto={14}/{15}/{16}/{17} hillB/HillD={18}/{19}",
                     input.Actual, input.Group, name, hill == null ? -1 : hill.RegionCount, refined.Count,
                     sourceCounts[0], sourceCounts[1], sourceCounts[2], sourceCounts[3], hitCount, gtTotal,
                     mergeDiag.SeedBlocks, mergeDiag.FinalBlocks, mergeDiag.MergedPairs,
-                    mergeDiag.EdgeVeto, mergeDiag.NestedVeto, mergeDiag.OrientationVeto, mergeDiag.GrayVeto);
+                    mergeDiag.EdgeVeto, mergeDiag.NestedVeto, mergeDiag.OrientationVeto, mergeDiag.GrayVeto,
+                    hillBrightCount, hillDarkCount);
+                if (useOfflineHill)
+                    line += " saddleVeto=" + OfflineBridgeAnalyzer.SaddleVetoCount + " saddleForce=" + OfflineBridgeAnalyzer.SaddleForceMergeCount;
+                if (!string.IsNullOrEmpty(OfflineBridgeAnalyzer.LastLightDiag))
+                    line += " lightBlocks=[" + OfflineBridgeAnalyzer.LastLightDiag + "]";
                 details.Add(line);
                 Console.WriteLine(line);
             }

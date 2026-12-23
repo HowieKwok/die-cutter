@@ -45,6 +45,9 @@
     <Compile Include="MergeIsolationCheck.cs" />
     <Compile Include="MergeOptimizeCheck.cs" />
     <Compile Include="Prototype\WeakHysteresisCheck.cs" />
+    <Compile Include="Prototype\OfflineBridgeAnalyzer.cs" />
+    <Compile Include="Prototype\OfflineDefectInstanceConsolidator.cs" />
+    <Compile Include="Prototype\OfflineGrayDefectRefiner.cs" />
     <Compile Include="Prototype\HillScorePrototype.cs" />
     <Compile Include="Prototype\HillScoreCheck.cs" />
     <Compile Include="Prototype\DefectOverlapCheck.cs" />
