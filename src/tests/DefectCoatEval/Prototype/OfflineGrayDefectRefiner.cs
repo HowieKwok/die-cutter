@@ -375,9 +375,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
             List<GrayRefinedDefectRegion> hillRegions = new List<GrayRefinedDefectRegion>();
             CollectHillRegions(data, hill, heights, gridW, gridH, srcW, srcH, originRow, originCol,
                 work, workValid, workW, workH, colProfile, b, hillRegions);
-            double boundaryMarginWork = options == null ? 20.0 : options.BoundaryBackgroundMarginWork;
             GrayProfileOwnershipArbiter.SuppressOwnedByProfile(data, hillRegions,
-                workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork);
+                workW, workH, srcW, srcH, originRow, originCol);
             HillLabelIndex hillIndex = null;
             if (hill != null && hill.Labels != null && gridW > 0 && gridH > 0 && hillRegions.Count > 0)
             {
@@ -430,28 +429,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
             }
             FilterProposalsByAbsoluteAmplitude(proposals, work, workValid, workW, workH, srcW, srcH,
                 originRow, originCol, options, hasStats, p5, p75, p95, roiUsable);
-            // 边界强结构保护带内的二维结构提案（Hill/WeakBlob）在合并前剔除，避免与剖面边界候选（如黑带 EdgeDarkBand）合并后被判为伪响应
-            for (int i = proposals.Count - 1; i >= 0; i--)
-            {
-                DefectProposal proposal = proposals[i];
-                if (proposal == null || proposal.Region == null)
-                {
-                    proposals.RemoveAt(i);
-                    continue;
-                }
-                if (GrayProfileOwnershipArbiter.IsInBoundaryBackgroundProtection(data, proposal.Region,
-                        workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork))
-                    proposals.RemoveAt(i);
-            }
             List<GrayRefinedDefectRegion> consolidated = OfflineDefectInstanceConsolidator.Consolidate(proposals, options,
                 work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol);
-            // ROI 切入暗背景时，污染侧保护带内的二维结构候选（Hill/WeakBlob）属边界过渡伪响应，统一在合并后剔除
-            for (int i = consolidated.Count - 1; i >= 0; i--)
-            {
-                if (GrayProfileOwnershipArbiter.IsInBoundaryBackgroundProtection(data, consolidated[i],
-                        workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork))
-                    consolidated.RemoveAt(i);
-            }
             // 源图分辨率显示几何精修：圆心/矩形中心取自主成员核心能量中心，矩形长轴贴合主缺陷中轴
             GrayDefectGeometryRefiner.Apply(data, pixelSource, consolidated,
                 workW, workH, srcW, srcH, originRow, originCol, colProfile, work, workValid);

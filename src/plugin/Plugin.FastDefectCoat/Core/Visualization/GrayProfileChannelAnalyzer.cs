@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace Plugin.FastDefectCoat.Core.Visualization
@@ -183,28 +183,6 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             // 3) 竖向条带区段：与原列剖面偏差门限扫描口径一致（gap<=2 合并、整高条带）
             List<GrayProfileSliverRun> sliverRuns = null;
             double devThreshold = sliverDeviation * brightnessScale;
-            // ROI 主体列剖面中位数：用于识别 ROI 边缘切入暗背景（边界列灰度显著低于主体）导致的边界过渡条带
-            double materialMedian = 0;
-            if (colProfile != null && colProfile.Length >= w)
-            {
-                int mc = 0;
-                for (int x = 0; x < w; x++)
-                {
-                    float v = colProfile[x];
-                    if (v > 0f && !float.IsNaN(v) && !float.IsInfinity(v)) samples[mc++] = v;
-                }
-                if (mc > 0)
-                {
-                    Array.Sort(samples, 0, mc);
-                    materialMedian = (mc & 1) == 1 ? samples[mc / 2]
-                        : 0.5 * ((double)samples[mc / 2 - 1] + samples[mc / 2]);
-                }
-            }
-            if (materialMedian > 1e-6 && colProfile != null && colProfile.Length >= w && columnDev != null)
-            {
-                profile.LeftBoundaryBackground = columnDev[0] <= -devThreshold && colProfile[0] < 0.5 * materialMedian;
-                profile.RightBoundaryBackground = columnDev[w - 1] <= -devThreshold && colProfile[w - 1] < 0.5 * materialMedian;
-            }
             int xCur = 0;
             while (xCur < w)
             {

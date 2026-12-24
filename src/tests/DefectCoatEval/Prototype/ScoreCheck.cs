@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Threading;
 using Plugin.FastDefectCoat.Core.Detection;
@@ -24,8 +24,10 @@ namespace DefectCoatEval
                 if (Math.Abs(GrayConspicuityScorer.MapVToScore(double.NaN)) > 1e-12) return false;
                 if (Math.Abs(GrayConspicuityScorer.MapVToScore(double.PositiveInfinity) - GrayHillDetectionParams.MaxCandidateScore) > 1e-12)
                     return false;
-                if (Math.Abs(GrayConspicuityScorer.MapVToScore(1.0) - 1.0 / 9.0) > 1e-12) return false;
-                if (Math.Abs(GrayConspicuityScorer.MapVToScore(2.0) - 0.5) > 1e-12) return false;
+                if (Math.Abs(GrayConspicuityScorer.MapVToScore(1.0) - 0.10) > 1e-12) return false;
+                if (Math.Abs(GrayConspicuityScorer.MapVToScore(2.0) - 0.20) > 1e-12) return false;
+                if (Math.Abs(GrayConspicuityScorer.MapVToScore(5.0) - 0.50) > 1e-12) return false;
+                if (Math.Abs(GrayConspicuityScorer.MapVToScore(9.0) - 0.90) > 1e-12) return false;
                 double prev = -1;
                 for (int i = 0; i <= 200; i++)
                 {
@@ -43,8 +45,8 @@ namespace DefectCoatEval
             {
                 if (Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(0.0)) > 1e-12) return false;
                 double gateZ = GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold;
-                if (Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(gateZ) - 1.0 / 9.0) > 1e-9) return false;
-                if (Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef) - 0.5) > 1e-9) return false;
+                if (Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(gateZ) - 0.10) > 1e-9) return false;
+                if (Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef) - 0.20) > 1e-9) return false;
                 double prev = 0;
                 foreach (double z in new[] { 0.5, 1.0, 2.0, 4.0, 8.55, 12.0, 17.1, 20.0, 40.0, 100.0, 10000.0 })
                 {
@@ -58,26 +60,26 @@ namespace DefectCoatEval
             }, ref failures);
 
             CheckAdaptiveCase("score-constants-decoupled", () =>
-                Math.Abs(GrayHillDetectionParams.DefaultObviousnessThreshold - 0.10) < 1e-9
+                Math.Abs(GrayHillDetectionParams.DefaultObviousnessThreshold - 0.075) < 1e-9
                 && GrayHillDetectionParams.DefaultObviousnessThreshold
                     < GrayConspicuityScorer.MapVToScore(1.0) - 1e-6
                 && Math.Abs(GrayHillDetectionParams.ObviousnessReferenceThreshold - 0.5) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.DefaultWeakSpotPeakThreshold - 0.15) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(1.0) - 0.99) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(0.10) - 0.10) < 1e-9,
+                && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(0.075) - 0.075) < 1e-9,
                 ref failures);
 
             CheckAdaptiveCase("score-legacy-xml-migration", () =>
-                GrayHillDetectionParams.CurrentScoreCurveVersion == 4
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 0) - 0.10) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.15, 0) - 0.10) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.30, 0) - 0.30) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.10, 1) - 0.10) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 2) - 0.50) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.15, 2) - 0.15) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.10, 2) - 0.10) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 3) - 0.50) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(double.NaN, 0) - 0.10) < 1e-9,
+                GrayHillDetectionParams.CurrentScoreCurveVersion == 5
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 0) - 0.075) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.15, 0) - 0.075) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.10, 1) - 0.075) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.30, 0) - GrayConspicuityScorer.MapVToScore(GrayConspicuityScorer.LegacyScoreToV(0.30))) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.10, 2) - 0.075) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 2) - GrayConspicuityScorer.MapVToScore(GrayConspicuityScorer.LegacyScoreToV(0.50))) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.15, 2) - GrayConspicuityScorer.MapVToScore(GrayConspicuityScorer.LegacyScoreToV(0.15))) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(0.50, 3) - GrayConspicuityScorer.MapVToScore(GrayConspicuityScorer.LegacyScoreToV(0.50))) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MigrateLegacyObviousnessThreshold(double.NaN, 0) - 0.075) < 1e-9,
                 ref failures);
 
             CheckAdaptiveCase("score-s-cut-monotonic-fixed-internals", () =>

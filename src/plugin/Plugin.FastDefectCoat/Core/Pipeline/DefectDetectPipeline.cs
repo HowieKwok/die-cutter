@@ -1,4 +1,4 @@
-using DefectRuleClassifier.Core.Classifiers;
+﻿using DefectRuleClassifier.Core.Classifiers;
 using DefectRuleClassifier.Core.Models;
 using HalconDotNet;
 using Plugin.FastDefectCoat.Core.Detection;
@@ -88,7 +88,7 @@ namespace Plugin.FastDefectCoat.Core.Pipeline
             {
                 detectResult = detector.Detect(detectRequest);
                 if (detectResult != null && featureConfig.UsesScoreFeature())
-                    detectResult.DebugLogs.Add("评分口径提示：分类规则引用了 score 特征；统一尺度空间检测已改为统一响应 z 单曲线（z=8.55≈0.111，z=17.1=0.5，默认判定0.10），旧 score 阈值请按新口径复核。");
+                    detectResult.DebugLogs.Add("评分口径提示：分类规则引用了 score 特征；score 已改为尺寸相关综合明显度（对比度 V × 尺寸软因子 0.75~1.35，近比例软饱和映射 Vsat=10，V=1→0.10、V=2→0.20、V=5→0.50，默认判定0.075），旧 score 阈值请按新口径重标定。");
                 output = new DefectDetectRunResult
                 {
                     DetectResult = detectResult,

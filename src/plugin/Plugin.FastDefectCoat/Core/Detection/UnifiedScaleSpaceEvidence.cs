@@ -335,6 +335,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             {
                 GrayRefinedDefectRegion r = regions[i];
                 if (r == null) continue;
+                if (r.Source != GrayRefinedRegionSource.Hill && r.Source != GrayRefinedRegionSource.WeakBlob) continue;
                 int lr = r.PeakRow - data.SourceRow0;
                 int lc = r.PeakCol - data.SourceCol0;
                 int gr = Math.Max(0, Math.Min(gh - 1, (int)((long)lr * gh / srcH)));

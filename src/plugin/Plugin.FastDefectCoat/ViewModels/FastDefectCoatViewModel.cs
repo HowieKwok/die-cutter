@@ -1,4 +1,4 @@
-using DefectRuleClassifier.Core.Models;
+﻿using DefectRuleClassifier.Core.Models;
 using Plugin.FastDefectCoat.Core.Rules;
 using Plugin.FastDefectCoat.Models;
 using Plugin.FastDefectCoat.Core.Detection;
@@ -426,7 +426,7 @@ namespace Plugin.FastDefectCoat.ViewModels
 
 
 
-        /// <summary>检测分数（0.01~1，默认 0.10；统一响应 z 单曲线，z=8.55≈0.111、z=17.1=0.5；内部阈值固定，仅按 score≥S 过滤）。</summary>
+        /// <summary>检测分数（0.01~1，默认 0.075；尺寸相关综合明显度：V=1→0.10、加尺寸因子后近比例映射，内部阈值固定，仅按 score≥S 过滤）。</summary>
         public double ObviousnessThreshold
         {
             get => Params.ObviousnessThreshold;

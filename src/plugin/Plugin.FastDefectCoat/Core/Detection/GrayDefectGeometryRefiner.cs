@@ -1,4 +1,4 @@
-using Plugin.FastDefectCoat.Core.Visualization;
+﻿using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;

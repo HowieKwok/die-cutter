@@ -1,4 +1,4 @@
-using Plugin.FastDefectCoat.Core.Visualization;
+﻿using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -44,7 +44,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
         Hill = 0,
         WeakBlob = 1,
         VerticalSliver = 2,
-        EdgeDarkBand = 3
+        EdgeDarkBand = 3,
+        RoiAnomaly = 4
     }
 
     /// <summary>统一实例合并后的候选缺陷区域（源图坐标）。HillLabel&gt;0 来自统一网格区域，0 为剖面通道区域；Source 为兼容诊断来源。</summary>
@@ -62,10 +63,17 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double PeakHeight { get; set; }
         public double SignedPeak { get; set; }
         public bool IsLight { get; set; }
-        /// <summary>候选缺陷明显度分数（0~1，越大越明显，与面积/长宽无关）。</summary>
+        /// <summary>候选缺陷综合明显度分数（0~1，越大越明显；由对比度 V × 有界尺寸软因子经近比例软饱和映射得到）。</summary>
         public double Score { get; set; }
-        /// <summary>内部中间量：统一物理观测量（二维候选为统一响应场 z 峰值，剖面来源为强度比；仅离线标定/诊断使用，不对外输出）。</summary>
+        /// <summary>内部中间量：原始统一观测量（二维候选为统一响应场 z 峰值，剖面来源为强度比；仅离线标定/诊断使用，不对外输出）。</summary>
         public double Significance { get; set; }
+        /// <summary>内部中间量：统一后的原始对比度观测量 V_base（二维为 |z|/8.55，剖面为强度比）。</summary>
+        internal double ContrastV { get; set; }
+        /// <summary>内部中间量：源像素²有效面积与尺寸因子（仅诊断/离线复核使用，不对外输出）。</summary>
+        internal double EffectiveAreaPx2 { get; set; }
+        internal double SupportMaskAreaPx2 { get; set; }
+        internal double LocalStableAreaPx2 { get; set; }
+        internal double SizeFactor { get; set; } = 1.0;
         /// <summary>内部中间量：统一响应场 z 峰值（仅离线标定/诊断使用）。</summary>
         internal double UnifiedZ { get; set; }
         /// <summary>显示/定位用缺陷中心行坐标（源图像素坐标，主成员核心能量加权中心）。</summary>
@@ -463,9 +471,8 @@ namespace Plugin.FastDefectCoat.Core.Detection
             List<GrayRefinedDefectRegion> hillRegions = new List<GrayRefinedDefectRegion>();
             CollectHillRegions(data, hill, heights, gridW, gridH, srcW, srcH, originRow, originCol,
                 work, workValid, workW, workH, colProfile, b, hillRegions);
-            double boundaryMarginWork = options == null ? 20.0 : options.BoundaryBackgroundMarginWork;
             GrayProfileOwnershipArbiter.SuppressOwnedByProfile(data, hillRegions,
-                workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork);
+                workW, workH, srcW, srcH, originRow, originCol);
             HillLabelIndex hillIndex = null;
             if (hill != null && hill.Labels != null && gridW > 0 && gridH > 0 && hillRegions.Count > 0)
             {
@@ -511,35 +518,17 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     if (proposal.Source != GrayRefinedRegionSource.Hill) continue;
                     double z = GrayConspicuityScorer.ComputeUnifiedZ(
                         proposal.Runs, proposal.IsLight, response, responseValid, workW, workH);
+                    double rawV = Math.Abs(z) / (GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold);
                     proposal.Region.UnifiedZ = z;
                     proposal.Region.Significance = z;
-                    proposal.Region.Score = GrayHillDetectionParams.MapUnifiedZToScore(z);
+                    proposal.Region.ContrastV = rawV;
+                    proposal.Region.Score = GrayHillDetectionParams.MapContrastVToScore(rawV);
                 }
             }
             FilterProposalsByAbsoluteAmplitude(proposals, work, workValid, workW, workH, srcW, srcH,
                 originRow, originCol, options, hasStats, p5, p75, p95, roiUsable);
-            // 边界强结构保护带内的二维结构提案（Hill/WeakBlob）在合并前剔除，避免与剖面边界候选（如黑带 EdgeDarkBand）合并后被判为伪响应
-            for (int i = proposals.Count - 1; i >= 0; i--)
-            {
-                DefectProposal proposal = proposals[i];
-                if (proposal == null || proposal.Region == null)
-                {
-                    proposals.RemoveAt(i);
-                    continue;
-                }
-                if (GrayProfileOwnershipArbiter.IsInBoundaryBackgroundProtection(data, proposal.Region,
-                        workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork))
-                    proposals.RemoveAt(i);
-            }
             List<GrayRefinedDefectRegion> consolidated = DefectInstanceConsolidator.Consolidate(proposals, options,
                 work, workValid, workW, workH, colProfile, srcW, srcH, originRow, originCol);
-            // ROI 切入暗背景时，污染侧保护带内的二维结构候选（Hill/WeakBlob）属边界过渡伪响应，统一在合并后剔除
-            for (int i = consolidated.Count - 1; i >= 0; i--)
-            {
-                if (GrayProfileOwnershipArbiter.IsInBoundaryBackgroundProtection(data, consolidated[i],
-                        workW, workH, srcW, srcH, originRow, originCol, boundaryMarginWork))
-                    consolidated.RemoveAt(i);
-            }
             // 源图分辨率显示几何精修：圆心/矩形中心取自主成员核心能量中心，矩形长轴贴合主缺陷中轴
             GrayDefectGeometryRefiner.Apply(data, pixelSource, consolidated,
                 workW, workH, srcW, srcH, originRow, originCol, colProfile, work, workValid);
@@ -555,7 +544,48 @@ namespace Plugin.FastDefectCoat.Core.Detection
                     gridW, gridH, srcW, srcH, originRow, originCol)
                     ? GrayRefinedRegionSource.WeakBlob : GrayRefinedRegionSource.Hill;
             }
+            ApplyCompositeScores(data, pixelSource, consolidated);
             return consolidated;
+        }
+
+        /// <summary>对所有最终候选统一施加尺寸软因子并写入综合明显度分数（对比度主导，尺寸次之）。</summary>
+        private static void ApplyCompositeScores(GraySurfaceData data, GrayRoiSource pixelSource,
+            List<GrayRefinedDefectRegion> regions)
+        {
+            if (regions == null || regions.Count == 0) return;
+            for (int i = 0; i < regions.Count; i++)
+            {
+                GrayRefinedDefectRegion region = regions[i];
+                if (region == null) continue;
+                double rawV = ResolveContrastV(region);
+                double area = DefectSizeEstimator.ComputeEffectiveAreaPx2(data, pixelSource, region,
+                    out double maskArea, out double localArea);
+                double sizeFactor = DefectSizeEstimator.ComputeSizeFactor(area);
+                region.ContrastV = rawV;
+                region.EffectiveAreaPx2 = area;
+                region.SupportMaskAreaPx2 = maskArea;
+                region.LocalStableAreaPx2 = localArea;
+                region.SizeFactor = sizeFactor;
+                region.Score = GrayHillDetectionParams.MapCompositeScore(rawV, sizeFactor);
+            }
+        }
+
+        private static double ResolveContrastV(GrayRefinedDefectRegion region)
+        {
+            if (region.ContrastV > 0 && !double.IsNaN(region.ContrastV) && !double.IsInfinity(region.ContrastV))
+                return region.ContrastV;
+            bool is2d = region.Source == GrayRefinedRegionSource.Hill || region.Source == GrayRefinedRegionSource.WeakBlob;
+            if (is2d)
+            {
+                double z = Math.Abs(region.UnifiedZ);
+                if (z > 0 && !double.IsNaN(z) && !double.IsInfinity(z))
+                    return z / (GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold);
+            }
+            else if (region.Significance > 0 && !double.IsNaN(region.Significance) && !double.IsInfinity(region.Significance))
+            {
+                return Math.Abs(region.Significance);
+            }
+            return GrayConspicuityScorer.LegacyScoreToV(region.Score);
         }
 
         /// <summary>
@@ -588,6 +618,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         PeakHeight = run.PeakHeight,
                         SignedPeak = run.SignedPeak,
                         IsLight = run.IsLight,
+                        ContrastV = run.StrengthRatio,
                         Score = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(run.StrengthRatio),
                         Significance = GrayConspicuityScorer.ComputeV(run.StrengthRatio, 1.0)
                     };
@@ -648,6 +679,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         PeakHeight = 1.0,
                         SignedPeak = -1.0,
                         IsLight = false,
+                        ContrastV = run.StrengthRatio,
                         Score = GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(run.StrengthRatio),
                         Significance = GrayConspicuityScorer.ComputeV(run.StrengthRatio, 1.0)
                     };

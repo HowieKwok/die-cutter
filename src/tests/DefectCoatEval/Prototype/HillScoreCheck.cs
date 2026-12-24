@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -547,7 +547,7 @@ namespace DefectCoatEval
                 HillScoreResult res = HillScorePrototype.Evaluate(data, hill, region, 0.5, baseline);
                 double expected = HillScorePrototype.LegacyHillRawScore(20.0);
                 return Math.Abs(res.Score - expected) < 1e-12 && res.MainPeakCount == 1 && !res.UsedFallback
-                    && res.Score >= 0.5 && res.Score <= 0.999;
+                    && res.Score >= 0.20 && res.Score <= 0.999;
             }, ref failures);
 
             CheckAdaptiveCase("hillscore-fixed-threshold", () =>
@@ -664,7 +664,7 @@ namespace DefectCoatEval
                     GraySurfaceData data3 = MakeHillScoreTestData(gw2, gh2, h3, raw3, out hill3);
                     GrayRefinedDefectRegion region3 = new GrayRefinedDefectRegion { HillLabel = 1, IsLight = true, PeakHeight = 1.0 };
                     HillScoreResult r = HillScorePrototype.Evaluate(data3, hill3, region3, 0.5, rawTerrain);
-                    if (r.Score < 1.0 / 9.0 - 1e-9 || r.Score > 0.999 + 1e-12 || r.Score + 1e-12 < prev) monotonicOk = false;
+                    if (r.Score < 0.10 - 1e-9 || r.Score > 0.999 + 1e-12 || r.Score + 1e-12 < prev) monotonicOk = false;
                     prev = r.Score;
                 }
                 return maxOk && fallbackOk && monotonicOk;

@@ -14,7 +14,8 @@ namespace DefectCoatEval
     internal static partial class Program
     {
         private static List<RegionInfo> OfflineRefineRegions(GraySurfaceData data, GrayHillDefectResult hill,
-            GrayRoiSource source, EvalOptions opt, double resolvedBrightness = 0, double thresholdScale = 0)
+            GrayRoiSource source, EvalOptions opt, double resolvedBrightness = 0, double thresholdScale = 0,
+            AdvancedDetectionParams advanced = null)
         {
             List<RegionInfo> list = new List<RegionInfo>();
             double weakPeak = opt == null
@@ -28,12 +29,12 @@ namespace DefectCoatEval
                     : (GrayAnomalyEnhancer.IsAutoRoiBrightnessGray(opt.Brightness)
                        && data != null && data.RoiBrightnessGray > 0
                         ? data.RoiBrightnessGray : opt.Brightness));
-            GrayDefectRefineOptions options = new GrayDefectRefineOptions
-            {
-                WeakSpotPeakThreshold = weakPeak,
-                RoiBrightnessGray = roiBrightnessGray,
-                ThresholdScale = thresholdScale
-            };
+            GrayDefectRefineOptions options = advanced != null
+                ? advanced.CreateRefineOptions()
+                : new GrayDefectRefineOptions();
+            options.WeakSpotPeakThreshold = weakPeak;
+            options.RoiBrightnessGray = roiBrightnessGray;
+            options.ThresholdScale = thresholdScale;
             List<GrayRefinedDefectRegion> refined = RefineRegionsDispatch(opt, data, hill, source, options);
             if (refined == null) return list;
             int id = 0;
@@ -56,6 +57,16 @@ namespace DefectCoatEval
                     HillCells = rr.HillCells,
                     BridgeCells = 0,
                     MatchedGt = false,
+                    Score = rr.Score,
+                    Source = rr.Source.ToString(),
+                    BaseScore = rr.Score,
+                    ContrastV = rr.ContrastV > 0 ? rr.ContrastV : ExtractContrastV(rr),
+                    EffectiveAreaPx2 = rr.EffectiveAreaPx2 > 0 ? rr.EffectiveAreaPx2 : ComputeRegionEffectiveAreaPx2(rr, data, source, opt),
+                    SupportMaskAreaPx2 = rr.SupportMaskAreaPx2,
+                    LocalStableAreaPx2 = rr.LocalStableAreaPx2,
+                    SizeFactor = 1.0,
+                    StructFactor = 1.0,
+                    PriorFactor = 1.0,
                     HasGeometry = rr.HasGeometry,
                     CenterRow = rr.CenterRow,
                     CenterCol = rr.CenterCol,

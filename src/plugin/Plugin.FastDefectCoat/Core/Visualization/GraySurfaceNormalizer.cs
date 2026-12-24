@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Threading;
 using Plugin.FastDefectCoat.Core.Detection;
@@ -268,7 +268,6 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 || feature.HeightMap.Length < feature.Width * feature.Height)
                 return CreateEmpty(floatGray, byteGray, source.Row0, source.Col0, width, height, 0,
                     clippedMasks.ToArray());
-
             int featureWidth = feature.Width;
             int featureHeight = feature.Height;
             int gridCount = gridWidth * gridHeight;

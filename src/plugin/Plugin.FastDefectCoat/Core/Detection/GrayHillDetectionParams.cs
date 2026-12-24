@@ -1,12 +1,13 @@
-using Plugin.FastDefectCoat.Core.Visualization;
+﻿using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Globalization;
 
 namespace Plugin.FastDefectCoat.Core.Detection
 {
     /// <summary>
-    /// 三维山丘检测参数归一化工具，检测器与三维显示控制器共用，保证两处参数口径一致。
-    /// 内部检测阈值固定（山丘 0.50、弱斑 0.15），界面判定分数 S 只做最终明显度 score 切点，不再改写内部阈值。
+    /// 检测参数与评分常量归一化工具，检测器与界面共用。
+    /// 内部检测阈值固定（山丘 0.50、弱斑 0.15），界面判定分数 S 只做综合明显度 score 切点，不改写内部阈值。
+    /// 现行 score = 对比度 V × 尺寸软因子（0.75~1.35）经近比例软饱和映射（Vsat=10），V=1→0.10、V=2→0.20、V=5→0.50。
     /// </summary>
     public static class GrayHillDetectionParams
     {
@@ -32,46 +33,75 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public const double MinWeakSpotThresholdScale = 0.9;
 
         /// <summary>
-        /// 判定分数默认值 0.10：统一响应曲线下检测门限 z=8.55 处 score≈0.111，S≤0.10 保留通过内部阈值的候选。
-        /// 内部检测阈值固定，S 只做 score≥S 切点；旧曲线 XML 的 0.50/0.15 默认值加载时迁移为 0.10。
+        /// 判定分数默认值 0.075：最小尺寸因子 0.75 下内部检测门限 V=1 对应 score=0.75/10=0.075，
+        /// S≤0.075 保留全部通过内部阈值的候选；旧曲线 XML 默认值加载时迁移为新默认。
         /// </summary>
-        public const double DefaultObviousnessThreshold = 0.10;
+        public const double DefaultObviousnessThreshold = 0.075;
         public const double MinObviousnessThreshold = 0.01;
         public const double MaxObviousnessThreshold = 1.0;
 
-        /// <summary>当前评分曲线版本；旧 XML 缺省 0，保存时写入当前版本，用于检测分数旧默认值迁移。</summary>
-        public const int CurrentScoreCurveVersion = 4;
-        /// <summary>旧曲线检测分数默认值：阶段3/5 为 0.50，更早为 0.15。</summary>
+        /// <summary>当前评分映射版本；旧 XML 缺省 0，保存时写入当前版本，用于检测分数旧默认值迁移。</summary>
+        public const int CurrentScoreCurveVersion = 5;
+        /// <summary>旧曲线检测分数默认值：阶段3/5 为 0.50，更早为 0.15，阶段10 为 0.10。</summary>
         private const double LegacyDefaultObviousnessThresholdV1 = 0.50;
         private const double LegacyDefaultObviousnessThresholdV0 = 0.15;
+        private const double LegacyDefaultObviousnessThresholdV2 = 0.10;
+
+        /// <summary>综合明显度尺寸软因子默认参数：SizeFactor=minF+(maxF-minF)*A/(A+HalfArea)。</summary>
+        public const double DefaultSizeMinFactor = 0.75;
+        public const double DefaultSizeMaxFactor = 1.35;
+        public const double DefaultSizeHalfAreaPx2 = 2000.0;
+        /// <summary>ROI 前置通道默认参数：固定灰度参考值与亮/暗偏差，仅 ROI 均值明显偏离时启用。</summary>
+        public const double DefaultRoiReferenceGray = GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
+        public const double DefaultRoiDarkDeviation = DefaultRoiReferenceGray * 0.5;
+        public const double DefaultRoiBrightDeviation = (255.0 - DefaultRoiReferenceGray) * 0.5;
 
         /// <summary>
-        /// 旧 XML 检测分数迁移：
-        /// 版本 &lt;2 的旧默认 0.50/0.15 映射为新默认 0.10；
-        /// 版本 2/3 的旧默认 0.10 保持 0.10，显式旧阈值保留并提示按统一单曲线口径复核。
+        /// 旧 XML 检测分数迁移（版本 &lt;5）：
+        /// 历史默认 0.50/0.15/0.10 映射为新默认 0.075；显式旧阈值按旧曲线反推 V 后映射到现行近比例分数。
         /// </summary>
         public static double MigrateLegacyObviousnessThreshold(double value, int loadedVersion)
         {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return DefaultObviousnessThreshold;
             double s = NormalizeObviousnessThreshold(value, DefaultObviousnessThreshold);
             if (loadedVersion >= CurrentScoreCurveVersion) return s;
+            if (Math.Abs(s - DefaultObviousnessThreshold) <= 1e-9
+                || Math.Abs(s - LegacyDefaultObviousnessThresholdV2) <= 1e-9)
+                return DefaultObviousnessThreshold;
             if (loadedVersion < 2
                 && (Math.Abs(s - LegacyDefaultObviousnessThresholdV1) <= 1e-9
                     || Math.Abs(s - LegacyDefaultObviousnessThresholdV0) <= 1e-9))
                 return DefaultObviousnessThreshold;
-            return s;
+            double legacyV = GrayConspicuityScorer.LegacyScoreToV(s);
+            double mapped = GrayConspicuityScorer.MapVToScore(legacyV);
+            return NormalizeObviousnessThreshold(mapped, DefaultObviousnessThreshold);
         }
 
-        /// <summary>
-        /// 统一二维显著性分数（Phase 1 单曲线）：统一响应场 z 峰值经单一单调曲线映射，z=ZRef×0.5≈8.55 对应≈0.111，
-        /// z=2×参考值对应 0.5，上限 0.999；不再区分山丘/弱斑路线。
-        /// </summary>
+        /// <summary>二维统一响应 z 的纯对比度分数（不含尺寸因子；z=ZRef×0.5≈8.55 对应 V=1→0.10）。</summary>
         public static double MapUnifiedZToScore(double z)
         {
             double a = double.IsNaN(z) || double.IsInfinity(z) ? 0 : Math.Abs(z);
             return GrayConspicuityScorer.ScoreFromAmplitude(a, GrayAnomalyEnhancer.ZRef * ObviousnessReferenceThreshold);
         }
 
-        /// <summary>山丘评分固定参考基准（h=0.5，raw z=8.55）兼默认检测阈值：评分归一与主丘资格始终用它，不随高级检测阈值或界面 S 变化。</summary>
+        /// <summary>原始对比度观测量 V_base 映射到现行分数（不含尺寸因子）。</summary>
+        public static double MapContrastVToScore(double rawContrastV)
+        {
+            return GrayConspicuityScorer.MapVToScore(rawContrastV);
+        }
+
+        /// <summary>综合明显度评分：V_eff=rawV×sizeFactor×structFactor×priorFactor，经近比例软饱和映射。</summary>
+        public static double MapCompositeScore(double rawContrastV, double sizeFactor,
+            double structFactor = 1.0, double priorFactor = 1.0)
+        {
+            double sf = double.IsNaN(sizeFactor) || sizeFactor <= 0 ? 1.0 : sizeFactor;
+            double st = double.IsNaN(structFactor) || structFactor <= 0 ? 1.0 : structFactor;
+            double pr = double.IsNaN(priorFactor) || priorFactor <= 0 ? 1.0 : priorFactor;
+            double v = rawContrastV * sf * st * pr;
+            return GrayConspicuityScorer.MapVToScore(v);
+        }
+
+        /// <summary>山丘评分固定参考基准（h=0.5，raw z=8.55）兼内部检测阈值：评分归一与主丘资格始终用它，不随界面 S 变化。</summary>
         public const double ObviousnessReferenceThreshold = 0.50;
 
         /// <summary>候选分数上限：分数单调趋近但永不等于 1。</summary>
@@ -87,7 +117,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return score.ToString(CandidateScoreFormat, CultureInfo.InvariantCulture);
         }
 
-        /// <summary>检测分数设为 1 时使用的极高分截止值（1=只保留分数>=0.99 的极明显缺陷）。</summary>
+        /// <summary>检测分数设为 1 时使用的极高分截止值（1=只保留分数≥0.99 的极明显缺陷）。</summary>
         public const double TopTierScoreCutoff = 0.99;
 
         /// <summary>检测分数归一化：非法值回退，范围 0.01~1.0。</summary>
@@ -107,7 +137,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return s;
         }
 
-        /// <summary>剖面条带/背景暗带强度比（相对检测门限倍数）映射为统一显著性分数：门限比=1→≈0.111，2→0.5。</summary>
+        /// <summary>剖面条带/背景暗带强度比（相对检测门限倍数）映射为现行综合前对比度分数：V=1→0.10、2→0.20、5→0.50。</summary>
         public static double MapSupplementStrengthToObviousnessScore(double strengthRatio)
         {
             return GrayConspicuityScorer.MapVToScore(strengthRatio);

@@ -1,4 +1,4 @@
-using Frame_Core.pluginParams;
+﻿using Frame_Core.pluginParams;
 using HalconDotNet;
 using Plugin.FastDefectCoat.Core.Visualization;
 using System;

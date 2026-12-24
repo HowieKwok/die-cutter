@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Threading;
 using Plugin.FastDefectCoat.Core.Detection;
@@ -140,7 +140,7 @@ namespace DefectCoatEval
                 ref failures);
 
             CheckAdaptiveCase("obviousness-threshold-decoupled", () =>
-                Math.Abs(GrayHillDetectionParams.DefaultObviousnessThreshold - 0.10) < 1e-9
+                Math.Abs(GrayHillDetectionParams.DefaultObviousnessThreshold - 0.075) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.ObviousnessReferenceThreshold - 0.50) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.DefaultWeakSpotPeakThreshold - 0.15) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(0.50) - 0.50) < 1e-9
@@ -162,18 +162,19 @@ namespace DefectCoatEval
 
             CheckAdaptiveCase("candidate-score-mapping", () =>
                 Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(
-                    GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold) - 1.0 / 9.0) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef) - 0.5) < 1e-9
+                    GrayAnomalyEnhancer.ZRef * GrayHillDetectionParams.ObviousnessReferenceThreshold) - 0.10) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef) - 0.20) < 1e-9
                 && GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef * 2.0)
                     > GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef)
                 && GrayHillDetectionParams.MapUnifiedZToScore(1e9) <= GrayHillDetectionParams.MaxCandidateScore + 1e-12
                 && GrayHillDetectionParams.MapUnifiedZToScore(1e9) > 0.99
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(1.0) - 0.99) < 1e-9
                 && Math.Abs(GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(0.5) - 0.50) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(1.0) - 1.0 / 9.0) < 1e-9
-                && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(2.0) - 0.50) < 1e-9
-                && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(4.0) > 0.70
-                && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(4.0) < 1.0,
+                && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(1.0) - 0.10) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(2.0) - 0.20) < 1e-9
+                && Math.Abs(GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(4.0) - 0.40) < 1e-9
+                && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(10.0) > 0.90
+                && GrayHillDetectionParams.MapSupplementStrengthToObviousnessScore(10.0) < 1.0,
                 ref failures);
 
             CheckAdaptiveCase("unified-detector-synthetic-blob", () =>

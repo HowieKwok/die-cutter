@@ -1,4 +1,4 @@
-<Window
+﻿<Window
     x:Class="Plugin.FastDefectCoat.Views.AdvancedSettingsWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -43,6 +43,9 @@
         <sys:String x:Key="TipCoarseBlobOverwriteRatio">粗尺度响应覆盖细结构格并成为主导证据的比例（默认 0.9）。</sys:String>
         <sys:String x:Key="TipCoarseBlobMinProminence">粗尺度斑候选统一极值校验的最小原始残差 prominence（默认 0.8 灰度级）。</sys:String>
         <sys:String x:Key="TipCoarseBlobNoiseSigmaMultiple">粗尺度斑候选统一极值校验要求的局部噪声 σ 倍数（默认 1.5）。</sys:String>
+        <sys:String x:Key="TipRoiReferenceGray">ROI 前置通道灰度参考值（默认 73）。仅当 ROI 灰度均值明显偏离该参考值时启用前置通道；正常 ROI 仍使用自动自适应阈值，不依赖此参数。</sys:String>
+        <sys:String x:Key="TipRoiDarkDeviation">ROI 前置通道暗偏差（默认 36.5）。ROI 均值不高于“参考值-暗偏差”时进入前置暗区通道，按不高于该灰度阈值提取暗区 Region。</sys:String>
+        <sys:String x:Key="TipRoiBrightDeviation">ROI 前置通道亮偏差（默认 91）。ROI 均值不低于“参考值+亮偏差”时进入前置亮区通道，按不低于该灰度阈值提取亮区 Region。</sys:String>
     </Window.Resources>
 
     <DockPanel Margin="10">
@@ -60,7 +63,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                    <TextBlock FontWeight="Bold" Text="高级参数设置（开发调试，16 项常用参数）" />
+                    <TextBlock FontWeight="Bold" Text="高级参数设置（开发调试，19 项常用参数）" />
                     <TextBlock
                         Margin="0,4,0,0"
                         Foreground="{DynamicResource State.Ok}"
@@ -152,6 +155,35 @@
                                                 Minimum="0"
                                                 ToolTip="{StaticResource TipAbsoluteAmplitudeThreshold}"
                                                 Value="{Binding Values.AbsoluteAmplitudeThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        </UniformGrid>
+                                    </GroupBox>
+
+                                    <GroupBox Header="ROI 前置通道" Style="{StaticResource GroupBoxStyle}">
+                                        <UniformGrid Columns="2">
+                                            <TextBlock VerticalAlignment="Center" Text="ROI灰度参考值" ToolTip="{StaticResource TipRoiReferenceGray}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="1"
+                                                Increment="1"
+                                                Maximum="255"
+                                                Minimum="0"
+                                                ToolTip="{StaticResource TipRoiReferenceGray}"
+                                                Value="{Binding Values.RoiReferenceGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="暗偏差" ToolTip="{StaticResource TipRoiDarkDeviation}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="1"
+                                                Increment="1"
+                                                Maximum="255"
+                                                Minimum="1"
+                                                ToolTip="{StaticResource TipRoiDarkDeviation}"
+                                                Value="{Binding Values.RoiDarkDeviation, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock VerticalAlignment="Center" Text="亮偏差" ToolTip="{StaticResource TipRoiBrightDeviation}" />
+                                            <ctrl:NumericBox
+                                                DecimalPlaces="1"
+                                                Increment="1"
+                                                Maximum="255"
+                                                Minimum="1"
+                                                ToolTip="{StaticResource TipRoiBrightDeviation}"
+                                                Value="{Binding Values.RoiBrightDeviation, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                         </UniformGrid>
                                     </GroupBox>
                                 </StackPanel>

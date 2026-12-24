@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 
 namespace Plugin.FastDefectCoat.Core.Visualization
 {
@@ -84,9 +84,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public float RoiGrayP95;
         public List<GrayProfileSliverRun> SliverRuns;
         public List<GrayProfileBandRun> BackgroundBandRuns;
-        /// <summary>ROI 左/右边界列切入暗背景（边界列灰度低于主体列剖面中位数一半且构成暗偏差）：该侧保护带内二维结构响应属边界过渡伪响应。</summary>
-        public bool LeftBoundaryBackground;
-        public bool RightBoundaryBackground;
+
     }
 
     /// <summary>一次特征分析携带的统一信号集合。</summary>

@@ -1,4 +1,4 @@
-using DefectRuleClassifier.Core.Models;
+﻿using DefectRuleClassifier.Core.Models;
 using Frame_Core.pluginParams;
 using HalconDotNet;
 using Plugin.FastDefectCoat.Core.Visualization;
@@ -74,6 +74,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 result.PreprocessInfo = string.Format(
                     "三维检测：网格={0}，标准阈值={1:F3}",
                     gridSize, hillOptions.StandardThreshold);
+                if (TryHandleRoiPrecheck(gray, plan, advanced, pixelToMmH, pixelToMmV, result))
+                {
+                    result.Success = true;
+                    result.Message = "检测完成";
+                    return result;
+                }
 
                 // 热路径优先零拷贝读取 HALCON 原图 ROI 指针；非 byte/非单通道等再回退裁剪拷贝
                 if (!HalconRoiGrayExtractor.TryExtractView(gray, plan.CropRoi, out GrayRoiSource source, out string extractError)
@@ -228,6 +234,163 @@ namespace Plugin.FastDefectCoat.Core.Detection
             {
                 if (!grayTransferred) gray?.Dispose();
                 plan?.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// HALCON ROI 前置通道：ROI 灰度均值相对固定参考灰度偏离超过暗/亮偏差时（大片黑区/白区，可能无产品），
+        /// 直接用 HALCON Intensity + ReduceDomain + Threshold + Connection + AreaCenter 提取候选 Region，
+        /// 不进入三维统计检测算法；候选分数固定为 0.999。
+        /// </summary>
+        private static bool TryHandleRoiPrecheck(HObject gray, GrayHillInputPlan plan,
+            AdvancedDetectionParams advanced, double pixelToMmH, double pixelToMmV, DefectDetectResult result)
+        {
+            HObject roiRegion = null;
+            HObject reduced = null;
+            HObject thresholdRegion = null;
+            HObject maskDiff = null;
+            HObject connected = null;
+            HObject one = null;
+            try
+            {
+                if (gray == null || !gray.IsInitialized() || plan == null) return false;
+                if (plan.RoiRegion != null && plan.RoiRegion.IsInitialized())
+                    roiRegion = plan.RoiRegion.CopyObj(1, -1);
+                else
+                    HOperatorSet.GenRectangle1(out roiRegion, plan.CropRoi.Row1, plan.CropRoi.Col1,
+                        plan.CropRoi.Row2, plan.CropRoi.Col2);
+                if (!GrayHillInputPlanner.HasRegion(roiRegion)) return false;
+
+                HOperatorSet.Intensity(roiRegion, gray, out HTuple meanTuple, out HTuple _);
+                if (meanTuple.TupleLength() == 0) return false;
+                double roiMean = meanTuple.D;
+                AdvancedDetectionParams precheckParams = AdvancedDetectionParams.From(advanced);
+                bool isLight;
+                int thresholdMin;
+                int thresholdMax;
+                if (!RoiPrecheckRule.TryDecide(roiMean,
+                        precheckParams.RoiReferenceGray, precheckParams.RoiDarkDeviation, precheckParams.RoiBrightDeviation,
+                        out isLight, out thresholdMin, out thresholdMax))
+                    return false;
+
+                HOperatorSet.ReduceDomain(gray, roiRegion, out reduced);
+                HOperatorSet.Threshold(reduced, out thresholdRegion, thresholdMin, thresholdMax);
+                if (!GrayHillInputPlanner.HasRegion(thresholdRegion)) return false;
+                if (plan.MaskRegion != null && plan.MaskRegion.IsInitialized()
+                    && GrayHillInputPlanner.HasRegion(plan.MaskRegion))
+                {
+                    HOperatorSet.Difference(thresholdRegion, plan.MaskRegion, out maskDiff);
+                    thresholdRegion.Dispose();
+                    thresholdRegion = maskDiff;
+                    maskDiff = null;
+                }
+                if (!GrayHillInputPlanner.HasRegion(thresholdRegion)) return false;
+                HOperatorSet.Connection(thresholdRegion, out connected);
+                HOperatorSet.CountObj(connected, out HTuple countTuple);
+                int regionCount = countTuple.TupleLength() == 0 ? 0 : countTuple.I;
+                if (regionCount <= 0) return false;
+
+                List<HObject> resultParts = new List<HObject>();
+                List<HObject> darkParts = new List<HObject>();
+                List<HObject> lightParts = new List<HObject>();
+                string polarity = isLight ? "亮缺陷" : "暗缺陷";
+                for (int i = 1; i <= regionCount; i++)
+                {
+                    HOperatorSet.SelectObj(connected, out one, i);
+                    try
+                    {
+                        if (!GrayHillInputPlanner.HasRegion(one)) continue;
+                        HOperatorSet.AreaCenter(one, out HTuple areaTuple, out HTuple rowTuple, out HTuple colTuple);
+                        if (areaTuple.TupleLength() == 0) continue;
+                        HOperatorSet.SmallestRectangle1(one, out HTuple r1Tuple, out HTuple c1Tuple,
+                            out HTuple r2Tuple, out HTuple c2Tuple);
+                        if (r1Tuple.TupleLength() == 0) continue;
+                        double areaPx = areaTuple.D;
+                        double row = rowTuple.D;
+                        double col = colTuple.D;
+                        double widthPx = Math.Max(0, c2Tuple.D - c1Tuple.D + 1);
+                        double heightPx = Math.Max(0, r2Tuple.D - r1Tuple.D + 1);
+                        double width = widthPx * pixelToMmH;
+                        double height = heightPx * pixelToMmV;
+                        double areaMm = areaPx * pixelToMmH * pixelToMmV;
+                        double length = Math.Max(width, height);
+                        double shortSide = Math.Min(width, height);
+
+                        HObject darkRegion;
+                        HObject lightRegion;
+                        if (isLight)
+                        {
+                            lightRegion = one.CopyObj(1, -1);
+                            HOperatorSet.GenEmptyRegion(out darkRegion);
+                        }
+                        else
+                        {
+                            darkRegion = one.CopyObj(1, -1);
+                            HOperatorSet.GenEmptyRegion(out lightRegion);
+                        }
+                        DefectCandidate candidate = new DefectCandidate
+                        {
+                            Index = result.Candidates.Count + 1,
+                            Polarity = polarity,
+                            Region = one.CopyObj(1, -1),
+                            CropImage = null,
+                            DarkRegion = darkRegion,
+                            LightRegion = lightRegion,
+                            InvalidRegion = plan.MaskRegion == null ? null : plan.MaskRegion.CopyObj(1, -1),
+                            WidthPx = widthPx,
+                            HeightPx = heightPx,
+                            PixelToMmH = pixelToMmH,
+                            PixelToMmV = pixelToMmV,
+                            ReferenceGray = DefaultReferenceGray
+                        };
+                        WriteBaseFeatures(candidate, areaMm, areaPx, length, shortSide, height, width,
+                            heightPx, widthPx, row, col, polarity);
+                        candidate.Features.Set("peak_height", 1.0);
+                        candidate.Features.Set("signed_peak", isLight ? 1.0 : -1.0);
+                        candidate.Features.Set("hill_cells", 0.0);
+                        candidate.Features.Set("weak_spot", 0.0);
+                        candidate.Features.Set("region_source", (double)(int)GrayRefinedRegionSource.RoiAnomaly);
+                        candidate.Features.Set("score", GrayHillDetectionParams.MaxCandidateScore);
+                        result.Candidates.Add(candidate);
+                        resultParts.Add(candidate.Region);
+                        darkParts.Add(candidate.DarkRegion);
+                        lightParts.Add(candidate.LightRegion);
+                        result.DebugLogs.Add(string.Format(
+                            "HALCON ROI 前置通道候选#{0}：{1} Area={2:F2}px² L={3:F2} W={4:F2} Row={5:F2} Col={6:F2} Score={7:F3}",
+                            candidate.Index, polarity, areaPx, length, shortSide, row, col,
+                            GrayHillDetectionParams.MaxCandidateScore));
+                    }
+                    finally
+                    {
+                        one?.Dispose();
+                        one = null;
+                    }
+                }
+                if (result.Candidates.Count == 0) return false;
+                result.CandidateCount = result.Candidates.Count;
+                result.ResultRegion = UnionRegionParts(resultParts);
+                result.DarkRegion = UnionRegionParts(darkParts);
+                result.LightRegion = UnionRegionParts(lightParts);
+                result.DebugLogs.Add(string.Format(
+                    "HALCON ROI 前置通道：ROI均值={0:F1}，参考灰度={1:F1}，暗偏差={2:F1}，亮偏差={3:F1}，方向={4}，Region数={5}，Score={6:F3}",
+                    roiMean, precheckParams.RoiReferenceGray, precheckParams.RoiDarkDeviation,
+                    precheckParams.RoiBrightDeviation, polarity, result.Candidates.Count,
+                    GrayHillDetectionParams.MaxCandidateScore));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                result.DebugLogs.Add("HALCON ROI 前置通道异常：" + ex.Message);
+                return false;
+            }
+            finally
+            {
+                thresholdRegion?.Dispose();
+                reduced?.Dispose();
+                roiRegion?.Dispose();
+                maskDiff?.Dispose();
+                connected?.Dispose();
+                one?.Dispose();
             }
         }
 

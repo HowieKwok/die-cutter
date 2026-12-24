@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -51,12 +51,12 @@ namespace DefectCoatEval
             double capScore = GrayHillDetectionParams.MapUnifiedZToScore(1e9);
             report.AppendLine();
             report.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "- 统一单曲线: z=ZRef×0.5({0:F2}) -> Score={1:F6}（≈0.111）；z=ZRef({2:F2}) -> Score={3:F6}（=0.5）；z→∞ -> {4:F6}（上限 0.999）",
+                "- 现行近比例软饱和映射: z=ZRef×0.5({0:F2}) -> Score={1:F6}（=0.10）；z=ZRef({2:F2}) -> Score={3:F6}（=0.20）；z→∞ -> {4:F6}（上限 0.999）",
                 gateZ, gateScore, GrayAnomalyEnhancer.ZRef,
                 GrayHillDetectionParams.MapUnifiedZToScore(GrayAnomalyEnhancer.ZRef), capScore));
             CheckAdaptiveCase("phase0-score-single-curve-monotonic", () => curveMonotonic, ref failures);
             CheckAdaptiveCase("phase0-score-threshold-anchor",
-                () => Math.Abs(gateScore - 1.0 / 9.0) < 1e-9 && gateScore < 0.2, ref failures);
+                () => Math.Abs(gateScore - 0.10) < 1e-9 && gateScore < 0.2, ref failures);
             CheckAdaptiveCase("phase0-score-cap",
                 () => capScore <= GrayHillDetectionParams.MaxCandidateScore + 1e-12 && capScore > 0.99,
                 ref failures);

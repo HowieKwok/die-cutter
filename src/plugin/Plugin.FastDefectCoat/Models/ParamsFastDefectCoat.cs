@@ -1,4 +1,4 @@
-using DefectRuleClassifier.Core.Models;
+﻿using DefectRuleClassifier.Core.Models;
 using Frame_Core;
 using Frame_Core.pluginParams;
 using FrameCommunity.公共类;
@@ -237,9 +237,10 @@ namespace Plugin.FastDefectCoat.Models
         }
 
         /// <summary>
-        /// 判定分数（检测分数）：范围 0.01~1，默认 0.10。
-        /// 显著性单曲线：统一尺度空间响应 z 峰值按 score=V³/(V³+2³) 评分（z/8.55=V），门限 z=8.55≈0.111、z=17.1=0.5、上限0.999。
-        /// 内部检测阈值固定，本值只做最终 score≥S 切点；旧曲线 XML 的 0.50/0.15 默认值加载时迁移为 0.10，版本 2/3 显式值保留并提示复核。
+        /// 判定分数（检测分数）：范围 0.01~1，默认 0.075。
+        /// 综合明显度：V_eff = 原始对比度 V（z/8.55 或剖面强度比）× 尺寸软因子（0.75~1.35），
+        /// 按近比例软饱和映射 score（Vsat=10：V=1→0.10、V=2→0.20、V=5→0.50、V=9→0.90、上限0.999）。
+        /// 内部检测阈值固定，本值只做最终 score≥S 切点；旧曲线 XML 默认值加载时迁移为新默认，显式旧阈值按旧曲线反推 V 后映射。
         /// </summary>
         [Description("检测分数")]
         public double ObviousnessThreshold { get; set; } = GrayHillDetectionParams.DefaultObviousnessThreshold;
@@ -254,7 +255,7 @@ namespace Plugin.FastDefectCoat.Models
         [Description("高级检测参数（开发调试）")]
         public AdvancedDetectionParams AdvancedDetection { get; set; } = new AdvancedDetectionParams();
 
-        /// <summary>旧评分曲线 XML 的检测分数迁移（旧默认 0.50/0.15→0.10；幂等）。</summary>
+        /// <summary>旧评分曲线 XML 的检测分数迁移（旧默认 0.50/0.15/0.10→0.075；显式旧阈值按旧曲线反推 V 映射；幂等）。</summary>
         public void MigrateLegacyScoreCurve()
         {
             if (ScoreCurveVersion >= GrayHillDetectionParams.CurrentScoreCurveVersion) return;

@@ -1,4 +1,4 @@
-using DefectRuleClassifier.Core.Models;
+﻿using DefectRuleClassifier.Core.Models;
 using Frame_Core;
 using Frame_Core.pluginParams;
 using FrameCommunity.公共类;
@@ -1349,7 +1349,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             PrepareDetectionUi(true);
             AddDebug("开始检测。");
             AddDebug(string.Format(
-                "参数：网格={0}, 检测分数={1:F2}, 灰度均值=自动（按ROI估计；内部结构阈值固定0.50、粗尺度阈值固定0.15，检测分数仅做明显度切点）",
+                "参数：网格={0}, 检测分数={1:F2}, 灰度均值=自动（按ROI估计；内部结构阈值固定0.50、粗尺度阈值固定0.15，检测分数仅做尺寸相关综合明显度切点）",
                 Params.HillGridSize, Params.ObviousnessThreshold));
 
             Stopwatch watch = Stopwatch.StartNew();

@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -104,6 +105,46 @@ namespace DefectCoatEval
             public bool DeferLightDrop = false;
             /// <summary>离线原型：同极性桥接最小各向异性（0=不约束）。</summary>
             public double BridgeAnisotropy = 0.0;
+            /// <summary>判定分数切点（模拟生产 DetectionScore）；NaN=不过滤。</summary>
+            public double ScoreThreshold = double.NaN;
+            /// <summary>高级检测参数覆盖（名称=值，多个以逗号/分号分隔）。</summary>
+            public string AdvOverrides = null;
+            /// <summary>参数扫描时跳过结果图写出以加速。</summary>
+            public bool NoImages = false;
+            /// <summary>候选特征探针诊断模式。</summary>
+            public bool ProbeCandidates = false;
+            /// <summary>综合明显度评分离线原型开关与参数（对比度主导 + 有界尺寸因子）。</summary>
+            public bool ScoreComposite = false;
+            public bool CompositeCheck = false;
+            public bool SizeStabilityCheck = false;
+            public double SizeMinFactor = 0.75;
+            public double SizeMaxFactor = 1.35;
+            public double SizeHalfArea = 2000.0;
+            public double ScoreVSat = 10.0;
+            public string SizeMode = "source-mass";
+            public double SizeLocalFraction = 0.35;
+            public int SizeLocalRadius = 48;
+            public double SizeNoiseMultiple = 1.5;
+            /// <summary>统一方向无关长线证据层离线原型开关与参数。</summary>
+            public bool LinePrototype = false;
+            public bool LineSelfCheck = false;
+            public double LineZLow = 2.8;
+            public double LineZGate = 8.55;
+            public double LineMaxWidthWork = 2.2;
+            public int LineMinLenWork = 16;
+            public double LineMinCoherence = 0.35;
+            public int LineGapMaxWork = 0;
+            public double LineMinCoverage = 0.0;
+            public double LineNfaEpsilon = 0.0;
+            public double LineMinPeakNoiseRatio = 2.3;
+            public double LineMinPeakGray = 2.0;
+            /// <summary>层 A 全局/大尺度上下文校验开关与阈值。</summary>
+            public bool ContextFilter = false;
+            public double ContextScoreMax = 1.0;
+            public int ContextRingWork = 18;
+            public double ContextMinRingRatio = 0.0;
+            public double ContextMinAbsPeak = 0.0;
+            public double ContextMaxNfa = 0.0;
         }
 
         private sealed class GtBox
@@ -130,6 +171,17 @@ namespace DefectCoatEval
             public int HillCells;
             public int BridgeCells;
             public bool MatchedGt;
+            public double Score;
+            public string Source = "";
+            public double BaseScore;
+            public double ContrastV;
+            public double EffectiveV;
+            public double EffectiveAreaPx2;
+            public double SupportMaskAreaPx2;
+            public double LocalStableAreaPx2;
+            public double SizeFactor = 1.0;
+            public double StructFactor = 1.0;
+            public double PriorFactor = 1.0;
             /// <summary>源图核心几何（与插件主图绘制口径一致）：圆心与 HALCON 口径旋转矩形。</summary>
             public bool HasGeometry;
             public double CenterRow;
@@ -224,6 +276,26 @@ namespace DefectCoatEval
             Directory.CreateDirectory(Path.Combine(opt.OutDir, "NG"));
             Directory.CreateDirectory(Path.Combine(opt.OutDir, "待检"));
 
+            if (opt.CompositeCheck)
+            {
+                return RunCompositeScoreSelfCheck(opt);
+            }
+            if (opt.SizeStabilityCheck)
+            {
+                return RunSizeStabilityCheck(opt);
+            }
+            if (opt.LineSelfCheck)
+            {
+                return RunOrientedLineSelfCheck(opt);
+            }
+            if (opt.LinePrototype)
+            {
+                return RunOrientedLinePrototype(opt);
+            }
+            if (opt.ProbeCandidates)
+            {
+                return RunCandidateProbe(opt);
+            }
             if (opt.HillRawSweep)
             {
                 return RunHillRawSweep(opt);
@@ -279,7 +351,8 @@ namespace DefectCoatEval
                 int consolidationFailures = RunDefectConsolidationSelfCheck();
                 int weakExtremumFailures = RunWeakExtremumSelfCheck();
                 int autoBrightnessFailures = RunAutoBrightnessSelfCheck();
-                return (adaptiveFailures | mergeFailures | weakSpotFailures | hillScoreFailures | consolidationFailures | weakExtremumFailures | autoBrightnessFailures) == 0 ? 0 : 1;
+                int roiPrecheckFailures = RoiPrecheckCheck.Run();
+                return (adaptiveFailures | mergeFailures | weakSpotFailures | hillScoreFailures | consolidationFailures | weakExtremumFailures | autoBrightnessFailures | roiPrecheckFailures) == 0 ? 0 : 1;
             }
             if (opt.WeakExtremumCheck)
             {
@@ -569,6 +642,105 @@ namespace DefectCoatEval
                     case "--tstd":
                         if (i + 1 < args.Length) opt.TStd = double.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
+                    case "--score":
+                        if (i + 1 < args.Length) opt.ScoreThreshold = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--adv":
+                        if (i + 1 < args.Length) opt.AdvOverrides = args[++i];
+                        break;
+                    case "--no-images":
+                        opt.NoImages = true;
+                        break;
+                    case "--probe-candidates":
+                        opt.ProbeCandidates = true;
+                        break;
+                    case "--score-composite":
+                        opt.ScoreComposite = true;
+                        break;
+                    case "--composite-check":
+                        opt.CompositeCheck = true;
+                        break;
+                    case "--size-stability-check":
+                        opt.SizeStabilityCheck = true;
+                        break;
+                    case "--size-min-factor":
+                        if (i + 1 < args.Length) opt.SizeMinFactor = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--size-max-factor":
+                        if (i + 1 < args.Length) opt.SizeMaxFactor = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--size-half-area":
+                        if (i + 1 < args.Length) opt.SizeHalfArea = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--score-vsat":
+                        if (i + 1 < args.Length) opt.ScoreVSat = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--size-mode":
+                        if (i + 1 < args.Length) opt.SizeMode = args[++i];
+                        break;
+                    case "--size-local-fraction":
+                        if (i + 1 < args.Length) opt.SizeLocalFraction = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--size-local-radius":
+                        if (i + 1 < args.Length) opt.SizeLocalRadius = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--size-noise-multiple":
+                        if (i + 1 < args.Length) opt.SizeNoiseMultiple = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-prototype":
+                        opt.LinePrototype = true;
+                        break;
+                    case "--line-self-check":
+                        opt.LineSelfCheck = true;
+                        break;
+                    case "--line-zlow":
+                        if (i + 1 < args.Length) opt.LineZLow = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-zgate":
+                        if (i + 1 < args.Length) opt.LineZGate = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-maxwidth":
+                        if (i + 1 < args.Length) opt.LineMaxWidthWork = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-minlen":
+                        if (i + 1 < args.Length) opt.LineMinLenWork = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-mincoh":
+                        if (i + 1 < args.Length) opt.LineMinCoherence = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-gap":
+                        if (i + 1 < args.Length) opt.LineGapMaxWork = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-min-coverage":
+                        if (i + 1 < args.Length) opt.LineMinCoverage = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-nfa":
+                        if (i + 1 < args.Length) opt.LineNfaEpsilon = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-min-ratio":
+                        if (i + 1 < args.Length) opt.LineMinPeakNoiseRatio = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--line-min-peak":
+                        if (i + 1 < args.Length) opt.LineMinPeakGray = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--ctx-filter":
+                        opt.ContextFilter = true;
+                        break;
+                    case "--ctx-score-max":
+                        if (i + 1 < args.Length) opt.ContextScoreMax = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--ctx-ring-work":
+                        if (i + 1 < args.Length) opt.ContextRingWork = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--ctx-min-ratio":
+                        if (i + 1 < args.Length) opt.ContextMinRingRatio = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--ctx-min-peak":
+                        if (i + 1 < args.Length) opt.ContextMinAbsPeak = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
+                    case "--ctx-max-nfa":
+                        if (i + 1 < args.Length) opt.ContextMaxNfa = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        break;
                     case "--minarea":
                         if (i + 1 < args.Length) opt.MinAreaPx2 = long.Parse(args[++i], CultureInfo.InvariantCulture);
                         break;
@@ -783,6 +955,57 @@ namespace DefectCoatEval
                 }
             }
             return opt;
+        }
+
+        /// <summary>按默认高级参数叠加命令行 --adv 覆盖（名称=值），用于参数敏感性评估。</summary>
+        private static AdvancedDetectionParams BuildAdvancedParams(EvalOptions opt)
+        {
+            AdvancedDetectionParams advanced = AdvancedDetectionParams.CreateDefault();
+            advanced.HillStandardThreshold = opt.TStd;
+            advanced.NoiseReferenceSigma = opt.NoiseRef;
+            advanced.WeakSpotPeakThreshold = opt.WeakSpotPeakThreshold;
+            if (!string.IsNullOrWhiteSpace(opt.AdvOverrides))
+            {
+                foreach (string pair in opt.AdvOverrides.Split(new char[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int eq = pair.IndexOf('=');
+                    if (eq <= 0) throw new ArgumentException("--adv 项需为 名称=值: " + pair);
+                    string name = pair.Substring(0, eq).Trim();
+                    double value;
+                    if (!double.TryParse(pair.Substring(eq + 1).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+                        throw new ArgumentException("--adv 数值无效: " + pair);
+                    PropertyInfo prop = typeof(AdvancedDetectionParams).GetProperty(name,
+                        BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+                    if (prop == null || !prop.CanWrite || prop.PropertyType != typeof(double))
+                        throw new ArgumentException("--adv 未知参数: " + name);
+                    prop.SetValue(advanced, value, null);
+                }
+            }
+            advanced.Normalize();
+            return advanced;
+        }
+
+        /// <summary>四坐标 ROI 覆盖：格式 r0,c0,r1,c1（行/列闭区间）；两坐标格式沿用 c0,c1 全高兼容。</summary>
+        private static bool TryApplyRoiRectOverride(EvalOptions opt, int width, int height,
+            ref int roiX0, ref int roiX1, ref int roiY0, ref int roiY1)
+        {
+            if (opt == null || string.IsNullOrWhiteSpace(opt.RoiOverride)) return false;
+            string[] parts = opt.RoiOverride.Split(',', ';', 'x');
+            if (parts.Length < 4)
+                return TryApplyRoiOverride(opt, width, height, ref roiX0, ref roiX1);
+            int r0 = int.Parse(parts[0].Trim(), CultureInfo.InvariantCulture);
+            int c0 = int.Parse(parts[1].Trim(), CultureInfo.InvariantCulture);
+            int r1 = int.Parse(parts[2].Trim(), CultureInfo.InvariantCulture);
+            int c1 = int.Parse(parts[3].Trim(), CultureInfo.InvariantCulture);
+            if (r0 > r1) { int t = r0; r0 = r1; r1 = t; }
+            if (c0 > c1) { int t = c0; c0 = c1; c1 = t; }
+            if (r0 < 0) r0 = 0;
+            if (c0 < 0) c0 = 0;
+            if (r1 >= height) r1 = height - 1;
+            if (c1 >= width) c1 = width - 1;
+            if (r1 <= r0 || c1 <= c0) return false;
+            roiY0 = r0; roiY1 = r1; roiX0 = c0; roiX1 = c1;
+            return true;
         }
 
         private static bool TryApplyRoiOverride(EvalOptions opt, int width, int height, ref int roiX0, ref int roiX1)
@@ -2239,11 +2462,13 @@ namespace DefectCoatEval
             if (roiX0 < 0) roiX0 = 0;
             if (roiX1 >= w) roiX1 = w - 1;
             if (roiX1 <= roiX0) { roiX0 = 0; roiX1 = w - 1; }
-            TryApplyRoiOverride(opt, w, h, ref roiX0, ref roiX1);
+            int roiY0 = 0, roiY1 = h - 1;
+            TryApplyRoiRectOverride(opt, w, h, ref roiX0, ref roiX1, ref roiY0, ref roiY1);
             int roiW = roiX1 - roiX0 + 1;
-            byte[] crop = new byte[roiW * h];
-            for (int y = 0; y < h; y++)
-                Buffer.BlockCopy(gray, y * w + roiX0, crop, y * roiW, roiW);
+            int roiH = roiY1 - roiY0 + 1;
+            byte[] crop = new byte[roiW * roiH];
+            for (int y = 0; y < roiH; y++)
+                Buffer.BlockCopy(gray, (roiY0 + y) * w + roiX0, crop, y * roiW, roiW);
 
             // 亮度变体：ROI 按原图确定后在 ROI 灰度上做仿射变换，保证 ROI 与标注坐标系完全对齐
             double clipRate = 0;
@@ -2254,24 +2479,24 @@ namespace DefectCoatEval
             Stopwatch sw = Stopwatch.StartNew();
             GrayRoiSource source = new GrayRoiSource
             {
-                Row0 = 0,
+                Row0 = roiY0,
                 Col0 = roiX0,
                 Width = roiW,
-                Height = h,
+                Height = roiH,
                 GrayBytes = crop
             };
             // noise 模式走生产插件的噪声σ阈值缩放路径（useNoiseThresholdScale=true）
+            AdvancedDetectionParams advanced = BuildAdvancedParams(opt);
             GraySurfaceData data = GraySurfaceNormalizer.Build(source, null, opt.MaxGrid,
                 CancellationToken.None, GrayFeatureEnhancer.DefaultContrast, opt.Brightness, true, false,
-                opt.UseNoiseBrightness, opt.NoiseRef, opt.NoiseBand,
-                weakSpotPeakThreshold: GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
-                    opt.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold));
+                opt.UseNoiseBrightness, advanced.NoiseReferenceSigma, opt.NoiseBand,
+                advanced.CreateProfileChannelOptions(),
+                GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                    advanced.WeakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold),
+                advanced.CreateUnifiedScaleSpaceOptions());
             WeakExtremumValidator.DiagnosticContext = group + "/" + name;
-            GrayHillDefectOptions hillOpt = new GrayHillDefectOptions
-            {
-                StandardThreshold = opt.TStd,
-                MinAreaPx2 = opt.MinAreaPx2
-            };
+            GrayHillDefectOptions hillOpt = GrayHillDetectionParams.BuildOptions(advanced);
+            hillOpt.MinAreaPx2 = opt.MinAreaPx2;
             bool useOfflineHill = opt.BridgeRadius >= 0 || opt.LightMinMeanResidual > 0 || opt.LightMinPeakResidual > 0 || opt.SaddleProminence > 0;
             if (useOfflineHill)
             {
@@ -2296,7 +2521,16 @@ namespace DefectCoatEval
             double thresholdScale = data != null && data.ThresholdScale > 0
                 ? data.ThresholdScale
                 : resolvedBrightness / GrayAnomalyEnhancer.DefaultRoiBrightnessGray;
-            regions = OfflineRefineRegions(data, hill, source, opt, resolvedBrightness, thresholdScale);
+            regions = OfflineRefineRegions(data, hill, source, opt, resolvedBrightness, thresholdScale, advanced);
+            if (opt.ScoreComposite)
+                ApplyCompositeScore(regions, opt);
+            if (!double.IsNaN(opt.ScoreThreshold))
+            {
+                double scoreCut = GrayHillDetectionParams.MapObviousnessToDetectionScoreThreshold(opt.ScoreThreshold);
+                regions.RemoveAll(r => r == null || r.Score + 1e-9 < scoreCut);
+            }
+            if (opt.ContextFilter)
+                ApplyGlobalContextFilter(data, regions, opt);
             double maxAbs = MaxAbsDetectHeight(data);
             sw.Stop();
 
@@ -2340,7 +2574,7 @@ namespace DefectCoatEval
             if (!autoOk) note = AppendNote(note, "ROI回退固定值");
 
             string outImg = Path.Combine(opt.OutDir, result, name);
-            SaveAnnotated(file, outImg, opt.PreviewWidth, origW, origH, roiX0, roiX1, regions);
+            if (!opt.NoImages) SaveAnnotated(file, outImg, opt.PreviewWidth, origW, origH, roiX0, roiX1, regions);
             if (opt.DumpHeight && data != null) SaveHeightMap(opt, group, name, data);
             if (!string.IsNullOrEmpty(opt.Diag) && data != null
                 && name.IndexOf(opt.Diag, StringComparison.OrdinalIgnoreCase) >= 0)
@@ -3000,7 +3234,7 @@ namespace DefectCoatEval
         {
             using (StreamWriter sw = new StreamWriter(path, false, new UTF8Encoding(true)))
             {
-                sw.WriteLine("group,file,result,regionId,minCol,maxCol,minRow,maxRow,peakCol,peakRow,peakHeight,signedPeak,bright,areaPx2,hillCells,bridgeCells,matchedGt,hasGeometry,centerCol,centerRow,rectCol,rectRow,rectPhi,rectLength1,rectLength2");
+                sw.WriteLine("group,file,result,regionId,minCol,maxCol,minRow,maxRow,peakCol,peakRow,peakHeight,signedPeak,bright,areaPx2,hillCells,bridgeCells,matchedGt,hasGeometry,centerCol,centerRow,rectCol,rectRow,rectPhi,rectLength1,rectLength2,score,source,baseScore,effAreaPx2,contrastV,sizeFactor,structFactor,priorFactor,effV,maskAreaPx2,localAreaPx2");
                 foreach (EvalRecord rec in records)
                 {
                     foreach (RegionInfo r in rec.Regions)
@@ -3029,7 +3263,18 @@ namespace DefectCoatEval
                             r.RectRow.ToString("F2", CultureInfo.InvariantCulture),
                             r.RectPhi.ToString("F4", CultureInfo.InvariantCulture),
                             r.RectLength1.ToString("F2", CultureInfo.InvariantCulture),
-                            r.RectLength2.ToString("F2", CultureInfo.InvariantCulture)
+                            r.RectLength2.ToString("F2", CultureInfo.InvariantCulture),
+                            r.Score.ToString("F4", CultureInfo.InvariantCulture),
+                            Csv(r.Source),
+                            r.BaseScore.ToString("F4", CultureInfo.InvariantCulture),
+                            r.EffectiveAreaPx2.ToString("F1", CultureInfo.InvariantCulture),
+                            r.ContrastV.ToString("F4", CultureInfo.InvariantCulture),
+                            r.SizeFactor.ToString("F4", CultureInfo.InvariantCulture),
+                            r.StructFactor.ToString("F4", CultureInfo.InvariantCulture),
+                            r.PriorFactor.ToString("F4", CultureInfo.InvariantCulture),
+                            r.EffectiveV.ToString("F4", CultureInfo.InvariantCulture),
+                            r.SupportMaskAreaPx2.ToString("F1", CultureInfo.InvariantCulture),
+                            r.LocalStableAreaPx2.ToString("F1", CultureInfo.InvariantCulture)
                         }));
                     }
                 }

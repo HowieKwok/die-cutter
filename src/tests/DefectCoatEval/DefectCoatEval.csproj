@@ -60,12 +60,23 @@
     <Compile Include="Prototype\ScoreCalibrationCheck.cs" />
     <Compile Include="Prototype\AreaCheck.cs" />
     <Compile Include="Prototype\AreaRefiner.cs" />
+    <Compile Include="Prototype\CandidateProbe.cs" />
+    <Compile Include="Prototype\OrientedLinePrototype.cs" />
+    <Compile Include="Prototype\GlobalContextValidator.cs" />
+    <Compile Include="Prototype\CompositeScorePrototype.cs" />
+    <Compile Include="Prototype\RoiPrecheckCheck.cs" />
     <Compile Include="OfflineEdgeOptimizer.cs" />
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\HysteresisRegionExtractor.cs">
       <Link>Algo\HysteresisRegionExtractor.cs</Link>
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\WeakExtremumValidator.cs">
       <Link>Algo\WeakExtremumValidator.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\DefectSizeEstimator.cs">
+      <Link>Algo\DefectSizeEstimator.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\RoiPrecheckRule.cs">
+      <Link>Algo\RoiPrecheckRule.cs</Link>
     </Compile>
     <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\DefectInstanceConsolidator.cs">
       <Link>Algo\DefectInstanceConsolidator.cs</Link>

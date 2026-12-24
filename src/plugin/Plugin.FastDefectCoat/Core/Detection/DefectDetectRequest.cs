@@ -1,4 +1,4 @@
-using Frame_Core.pluginParams;
+﻿using Frame_Core.pluginParams;
 using Plugin.FastDefectCoat.Core.Visualization;
 using FrameCommunity.公共类;
 using HalconDotNet;
@@ -63,7 +63,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>三维统计网格最大边格数。</summary>
         public int HillGridSize { get; set; } = 128;
 
-        /// <summary>判定分数 S（0.01~1，默认 0.10）：只做候选显著性分数下限过滤，不改写内部检测阈值。</summary>
+        /// <summary>判定分数 S（0.01~1，默认 0.075）：只做候选综合明显度分数下限过滤，不改写内部检测阈值。</summary>
         public double DetectionScore { get; set; } = GrayHillDetectionParams.DefaultObviousnessThreshold;
 
         /// <summary>高级检测参数快照（开发调试）；默认值为生产标定口径。</summary>

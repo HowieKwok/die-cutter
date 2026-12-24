@@ -1,11 +1,11 @@
-using Plugin.FastDefectCoat.Core.Visualization;
+﻿using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Collections.Generic;
 
 namespace Plugin.FastDefectCoat.Core.Detection
 {
     /// <summary>
-    /// 高级检测参数（开发调试）：保留 16 项托管层可调阈值/比例，默认值即生产标定口径。
+    /// 高级检测参数（开发调试）：保留 19 项托管层可调阈值/比例，默认值即生产标定口径。
     /// 随插件主参数 XML（ParamsFastDefectCoat）一并持久化；属性变化时通过 Changed 通知界面实时应用。
     /// </summary>
     [Serializable]
@@ -29,6 +29,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
         private double coarseBlobOverwriteRatio = 0.9;
         private double coarseBlobMinProminence = 0.8;
         private double coarseBlobNoiseSigmaMultiple = 1.5;
+        private double roiReferenceGray = GrayHillDetectionParams.DefaultRoiReferenceGray;
+        private double roiDarkDeviation = GrayHillDetectionParams.DefaultRoiDarkDeviation;
+        private double roiBrightDeviation = GrayHillDetectionParams.DefaultRoiBrightDeviation;
         private bool suppressChanged;
 
         #endregion
@@ -70,6 +73,12 @@ namespace Plugin.FastDefectCoat.Core.Detection
         public double CoarseBlobMinProminence { get => coarseBlobMinProminence; set => SetValue(ref coarseBlobMinProminence, value); }
         /// <summary>粗尺度斑统一极值校验噪声σ倍数（默认 1.5）。</summary>
         public double CoarseBlobNoiseSigmaMultiple { get => coarseBlobNoiseSigmaMultiple; set => SetValue(ref coarseBlobNoiseSigmaMultiple, value); }
+        /// <summary>ROI 前置通道灰度参考值（默认 73，仅 ROI 均值明显偏离时启用，不参与常规自适应阈值）。</summary>
+        public double RoiReferenceGray { get => roiReferenceGray; set => SetValue(ref roiReferenceGray, value); }
+        /// <summary>ROI 前置通道暗偏差（默认 36.5）：ROI 均值 ≤ 参考值-暗偏差 时进入暗区通道。</summary>
+        public double RoiDarkDeviation { get => roiDarkDeviation; set => SetValue(ref roiDarkDeviation, value); }
+        /// <summary>ROI 前置通道亮偏差（默认 91）：ROI 均值 ≥ 参考值+亮偏差 时进入亮区通道。</summary>
+        public double RoiBrightDeviation { get => roiBrightDeviation; set => SetValue(ref roiBrightDeviation, value); }
 
         #endregion
 
@@ -137,7 +146,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 && coarseBlobScale == other.coarseBlobScale
                 && coarseBlobOverwriteRatio == other.coarseBlobOverwriteRatio
                 && coarseBlobMinProminence == other.coarseBlobMinProminence
-                && coarseBlobNoiseSigmaMultiple == other.coarseBlobNoiseSigmaMultiple;
+                && coarseBlobNoiseSigmaMultiple == other.coarseBlobNoiseSigmaMultiple
+                && roiReferenceGray == other.roiReferenceGray
+                && roiDarkDeviation == other.roiDarkDeviation
+                && roiBrightDeviation == other.roiBrightDeviation;
         }
 
         /// <summary>按约定范围归一化所有字段，非法值回退默认值；有变化时触发一次 Changed。</summary>
@@ -166,6 +178,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
             changed |= SetValue(ref coarseBlobOverwriteRatio, ClampFinite(coarseBlobOverwriteRatio, 0.9, 0.1, 3.0));
             changed |= SetValue(ref coarseBlobMinProminence, ClampFinite(coarseBlobMinProminence, 0.8, 0.0, 20.0));
             changed |= SetValue(ref coarseBlobNoiseSigmaMultiple, ClampFinite(coarseBlobNoiseSigmaMultiple, 1.5, 0.0, 10.0));
+            changed |= SetValue(ref roiReferenceGray, ClampFinite(roiReferenceGray, GrayHillDetectionParams.DefaultRoiReferenceGray, 0.0, 255.0));
+            changed |= SetValue(ref roiDarkDeviation, ClampFinite(roiDarkDeviation, GrayHillDetectionParams.DefaultRoiDarkDeviation, 1.0, 255.0));
+            changed |= SetValue(ref roiBrightDeviation, ClampFinite(roiBrightDeviation, GrayHillDetectionParams.DefaultRoiBrightDeviation, 1.0, 255.0));
             suppressChanged = oldSuppress;
             if (changed && !oldSuppress) Changed?.Invoke(this, EventArgs.Empty);
         }
@@ -235,6 +250,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
             coarseBlobOverwriteRatio = source.coarseBlobOverwriteRatio;
             coarseBlobMinProminence = source.coarseBlobMinProminence;
             coarseBlobNoiseSigmaMultiple = source.coarseBlobNoiseSigmaMultiple;
+            roiReferenceGray = source.roiReferenceGray;
+            roiDarkDeviation = source.roiDarkDeviation;
+            roiBrightDeviation = source.roiBrightDeviation;
         }
 
         private static double ClampFinite(double value, double fallback, double min, double max)

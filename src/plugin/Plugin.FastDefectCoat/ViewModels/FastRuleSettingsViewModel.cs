@@ -1,4 +1,4 @@
-using Microsoft.Win32;
+﻿using Microsoft.Win32;
 using Plugin.FastDefectCoat.Core.Rules;
 using Plugin.FastDefectCoat.Services;
 using System;
@@ -42,7 +42,7 @@ namespace Plugin.FastDefectCoat.ViewModels
             SelectedNgType = RuleConfig.NgTypes.FirstOrDefault();
             SelectedFeature = SelectedNgType == null ? null : SelectedNgType.Features.FirstOrDefault();
             if (RuleConfig.UsesScoreFeature())
-                saveStatusText = "提示：规则使用了 score 特征，评分口径已更新（统一响应 z 单曲线，默认判定0.10），请复核旧阈值";
+                saveStatusText = "提示：规则使用了 score 特征，评分口径已更新（尺寸相关综合明显度、近比例软饱和映射、默认判定0.075），请按新口径重标定旧阈值";
             if (RuleConfig.UsesLegacySourceFeature())
                 saveStatusText += (saveStatusText.Length > 0 ? "；" : "") + "规则使用了 region_source/weak_spot 诊断来源，统一尺度空间检测后其语义已改为主导证据诊断，请复核旧规则";
         }
