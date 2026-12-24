@@ -1179,12 +1179,77 @@ namespace
         return size;
     }
 
-    static void BoxHorizontalN(const float* src, float* dst, int w, int h, int size)
+    static inline __m256 load_8rows(const float* base, int stride, int off)
+    {
+        return _mm256_set_ps(
+            base[(size_t)7 * stride + off], base[(size_t)6 * stride + off],
+            base[(size_t)5 * stride + off], base[(size_t)4 * stride + off],
+            base[(size_t)3 * stride + off], base[(size_t)2 * stride + off],
+            base[(size_t)1 * stride + off], base[off]);
+    }
+
+    static inline void store_8rows(float* base, int stride, int off, __m256 v)
+    {
+        alignas(32) float tmp[8];
+        _mm256_store_ps(tmp, v);
+        base[off] = tmp[0];
+        base[(size_t)1 * stride + off] = tmp[1];
+        base[(size_t)2 * stride + off] = tmp[2];
+        base[(size_t)3 * stride + off] = tmp[3];
+        base[(size_t)4 * stride + off] = tmp[4];
+        base[(size_t)5 * stride + off] = tmp[5];
+        base[(size_t)6 * stride + off] = tmp[6];
+        base[(size_t)7 * stride + off] = tmp[7];
+    }
+
+    // 8 行并行滑窗（每行内部 float 累加顺序与标量逐位一致）
+    static void BoxHorizontalN8Rows(const float* src, float* dst, int w, int h, int size)
     {
         int half = size / 2;
         int addOffset = size - half;
         float inv = 1.0f / (float)size;
-        for (int y = 0; y < h; ++y)
+        const __m256 invV = _mm256_set1_ps(inv);
+        int y = 0;
+        for (; y + 8 <= h; y += 8)
+        {
+            const float* sbase = src + (size_t)y * w;
+            float* dbase = dst + (size_t)y * w;
+            __m256 sum = _mm256_setzero_ps();
+            for (int k = 0; k < size; ++k)
+            {
+                int idx = k - half;
+                if (idx < 0) idx = 0;
+                else if (idx >= w) idx = w - 1;
+                sum = _mm256_add_ps(sum, load_8rows(sbase, w, idx));
+            }
+            int x = 0;
+            int leftEnd = half < w ? half : w;
+            for (; x < leftEnd; ++x)
+            {
+                store_8rows(dbase, w, x, _mm256_mul_ps(sum, invV));
+                int addIdx = x + addOffset;
+                if (addIdx >= w) addIdx = w - 1;
+                __m256 add = load_8rows(sbase, w, addIdx);
+                __m256 rem = load_8rows(sbase, w, 0);
+                sum = _mm256_add_ps(sum, _mm256_sub_ps(add, rem));
+            }
+            int upper = w - 1 - addOffset;
+            for (; x <= upper; ++x)
+            {
+                store_8rows(dbase, w, x, _mm256_mul_ps(sum, invV));
+                __m256 add = load_8rows(sbase, w, x + addOffset);
+                __m256 rem = load_8rows(sbase, w, x - half);
+                sum = _mm256_add_ps(sum, _mm256_sub_ps(add, rem));
+            }
+            for (; x < w; ++x)
+            {
+                store_8rows(dbase, w, x, _mm256_mul_ps(sum, invV));
+                __m256 add = load_8rows(sbase, w, w - 1);
+                __m256 rem = load_8rows(sbase, w, x - half);
+                sum = _mm256_add_ps(sum, _mm256_sub_ps(add, rem));
+            }
+        }
+        for (; y < h; ++y)
         {
             const float* srow = src + (size_t)y * w;
             float* drow = dst + (size_t)y * w;
@@ -1217,6 +1282,11 @@ namespace
                 sum += srow[w - 1] - srow[x - half];
             }
         }
+    }
+
+    static void BoxHorizontalN(const float* src, float* dst, int w, int h, int size)
+    {
+        BoxHorizontalN8Rows(src, dst, w, h, size);
     }
 
     static void BoxVerticalN(const float* src, float* dst, int w, int h, int size)
@@ -1495,6 +1565,135 @@ namespace
     }
 #pragma float_control(pop)
 
+    static inline __m128 load_4rows_ps(const float* r0, const float* r1, const float* r2, const float* r3, int off)
+    {
+        return _mm_set_ps(r3[off], r2[off], r1[off], r0[off]);
+    }
+
+    static void BoxHorizontalExactVec4(const float* src, float* dst, int w, int h, int size,
+        int half, int addOffset, double inv)
+    {
+        const __m256d vinv = _mm256_set1_pd(inv);
+        int y = 0;
+        for (; y + 4 <= h; y += 4)
+        {
+            const float* r0 = src + (size_t)y * w;
+            const float* r1 = r0 + w;
+            const float* r2 = r1 + w;
+            const float* r3 = r2 + w;
+            float* d0 = dst + (size_t)y * w;
+            float* d1 = d0 + w;
+            float* d2 = d1 + w;
+            float* d3 = d2 + w;
+            __m256d sum = _mm256_setzero_pd();
+            for (int k = 0; k < size; ++k)
+            {
+                int idx = k - half;
+                if (idx < 0) idx = 0;
+                else if (idx >= w) idx = w - 1;
+                sum = _mm256_add_pd(sum, _mm256_cvtps_pd(load_4rows_ps(r0, r1, r2, r3, idx)));
+            }
+            int x = 0;
+            int leftEnd = half < w ? half : w;
+            for (; x < leftEnd; ++x)
+            {
+                alignas(16) float out[4];
+                _mm_store_ps(out, _mm256_cvtpd_ps(_mm256_mul_pd(sum, vinv)));
+                d0[x] = out[0]; d1[x] = out[1]; d2[x] = out[2]; d3[x] = out[3];
+                int addIdx = x + addOffset;
+                if (addIdx >= w) addIdx = w - 1;
+                __m128 add = load_4rows_ps(r0, r1, r2, r3, addIdx);
+                __m128 rem = load_4rows_ps(r0, r1, r2, r3, 0);
+                sum = _mm256_add_pd(sum, _mm256_cvtps_pd(_mm_sub_ps(add, rem)));
+            }
+            int upper = w - 1 - addOffset;
+            for (; x <= upper; ++x)
+            {
+                alignas(16) float out[4];
+                _mm_store_ps(out, _mm256_cvtpd_ps(_mm256_mul_pd(sum, vinv)));
+                d0[x] = out[0]; d1[x] = out[1]; d2[x] = out[2]; d3[x] = out[3];
+                __m128 add = load_4rows_ps(r0, r1, r2, r3, x + addOffset);
+                __m128 rem = load_4rows_ps(r0, r1, r2, r3, x - half);
+                sum = _mm256_add_pd(sum, _mm256_cvtps_pd(_mm_sub_ps(add, rem)));
+            }
+            for (; x < w; ++x)
+            {
+                alignas(16) float out[4];
+                _mm_store_ps(out, _mm256_cvtpd_ps(_mm256_mul_pd(sum, vinv)));
+                d0[x] = out[0]; d1[x] = out[1]; d2[x] = out[2]; d3[x] = out[3];
+                __m128 add = load_4rows_ps(r0, r1, r2, r3, w - 1);
+                __m128 rem = load_4rows_ps(r0, r1, r2, r3, x - half);
+                sum = _mm256_add_pd(sum, _mm256_cvtps_pd(_mm_sub_ps(add, rem)));
+            }
+        }
+        for (; y < h; ++y)
+            BoxHorizontalExactRow(src, dst, w, size, half, addOffset, inv, y);
+    }
+
+    static void BoxVerticalExactVec4(const float* src, float* dst, int w, int h, int size,
+        int half, int addOffset, double inv)
+    {
+        const __m256d vinv = _mm256_set1_pd(inv);
+        int x = 0;
+        for (; x + 4 <= w; x += 4)
+        {
+            __m256d sum = _mm256_setzero_pd();
+            for (int k = 0; k < size; ++k)
+            {
+                int idx = k - half;
+                if (idx < 0) idx = 0;
+                else if (idx >= h) idx = h - 1;
+                __m256d v = _mm256_cvtps_pd(_mm_loadu_ps(src + (size_t)idx * w + x));
+                sum = _mm256_add_pd(sum, v);
+            }
+            int y = 0;
+            int topEnd = half < h ? half : h;
+            for (; y < topEnd; ++y)
+            {
+                _mm_storeu_ps(dst + (size_t)y * w + x, _mm256_cvtpd_ps(_mm256_mul_pd(sum, vinv)));
+                int addIdx = y + addOffset;
+                if (addIdx >= h) addIdx = h - 1;
+                __m128 addf = _mm_loadu_ps(src + (size_t)addIdx * w + x);
+                __m128 remf = _mm_loadu_ps(src + x);
+                __m128 difff = _mm_sub_ps(addf, remf);
+                sum = _mm256_add_pd(sum, _mm256_cvtps_pd(difff));
+            }
+            int upper = h - 1 - addOffset;
+            for (; y <= upper; ++y)
+            {
+                _mm_storeu_ps(dst + (size_t)y * w + x, _mm256_cvtpd_ps(_mm256_mul_pd(sum, vinv)));
+                __m128 addf = _mm_loadu_ps(src + (size_t)(y + addOffset) * w + x);
+                __m128 remf = _mm_loadu_ps(src + (size_t)(y - half) * w + x);
+                __m128 difff = _mm_sub_ps(addf, remf);
+                sum = _mm256_add_pd(sum, _mm256_cvtps_pd(difff));
+            }
+            for (; y < h; ++y)
+            {
+                _mm_storeu_ps(dst + (size_t)y * w + x, _mm256_cvtpd_ps(_mm256_mul_pd(sum, vinv)));
+                __m128 addf = _mm_loadu_ps(src + (size_t)(h - 1) * w + x);
+                __m128 remf = _mm_loadu_ps(src + (size_t)(y - half) * w + x);
+                __m128 difff = _mm_sub_ps(addf, remf);
+                sum = _mm256_add_pd(sum, _mm256_cvtps_pd(difff));
+            }
+        }
+        for (; x < w; ++x)
+            BoxVerticalExactCol(src, dst, w, h, size, half, addOffset, inv, x);
+    }
+
+    static void RunBoxBlur3ExactSingleVec(const float* src, float* dst, float* bufA, float* bufB,
+        int w, int h, int size)
+    {
+        int half = size / 2;
+        int addOffset = size - half;
+        double inv = 1.0 / size;
+        BoxHorizontalExactVec4(src, bufA, w, h, size, half, addOffset, inv);
+        BoxVerticalExactVec4(bufA, bufB, w, h, size, half, addOffset, inv);
+        BoxHorizontalExactVec4(bufB, bufA, w, h, size, half, addOffset, inv);
+        BoxVerticalExactVec4(bufA, bufB, w, h, size, half, addOffset, inv);
+        BoxHorizontalExactVec4(bufB, bufA, w, h, size, half, addOffset, inv);
+        BoxVerticalExactVec4(bufA, dst, w, h, size, half, addOffset, inv);
+    }
+
     static void BoxHorizontalExact(const float* src, float* dst, int w, int h, int size, WorkPool& pool)
     {
         (void)pool;
@@ -1513,6 +1712,78 @@ namespace
         double inv = 1.0 / size;
         for (int x = 0; x < w; ++x)
             BoxVerticalExactCol(src, dst, w, h, size, half, addOffset, inv, x);
+    }
+
+    // 多任务精确盒式模糊批处理：按任务行/列整体并行（每行/列内部累加顺序不变，结果与逐任务串行逐位一致）
+    static int RunBoxBlur3ExactBatch(const float* src, int taskCount, int w, int h,
+        float** dsts, float** bufAs, float** bufBs, const int* sizes)
+    {
+        if (src == nullptr || taskCount <= 0 || w <= 0 || h <= 0)
+            return 1;
+        if (dsts == nullptr || bufAs == nullptr || bufBs == nullptr || sizes == nullptr)
+            return 1;
+        WorkPool& pool = WorkPool::Instance();
+        size_t n = (size_t)w * (size_t)h;
+        for (int t = 0; t < taskCount; ++t)
+        {
+            if (dsts[t] == nullptr || bufAs[t] == nullptr || bufBs[t] == nullptr) return 1;
+            if (sizes[t] <= 1)
+                std::memcpy(dsts[t], src, sizeof(float) * n);
+        }
+        if (taskCount == 1)
+        {
+            if (sizes[0] > 1)
+                RunBoxBlur3ExactSingleVec(src, dsts[0], bufAs[0], bufBs[0], w, h, sizes[0]);
+            return 0;
+        }
+        auto horizPass = [&](float** inBufs, const float* singleSrc, float** out)
+        {
+            int jobs = taskCount * h;
+            int grain = std::max(1, jobs / (pool.Threads() * 3));
+            if (grain > 8) grain = 8;
+            pool.ParallelFor(0, jobs, grain, [&](int js, int je)
+            {
+                for (int job = js; job < je; ++job)
+                {
+                    int t = job / h;
+                    int y = job - t * h;
+                    int size = sizes[t];
+                    if (size <= 1) continue;
+                    int half = size / 2;
+                    int addOffset = size - half;
+                    double inv = 1.0 / size;
+                    const float* in = inBufs != nullptr ? inBufs[t] : singleSrc;
+                    BoxHorizontalExactRow(in, out[t], w, size, half, addOffset, inv, y);
+                }
+            });
+        };
+        auto vertPass = [&](float** in, float** out)
+        {
+            int jobs = taskCount * w;
+            int grain = std::max(1, jobs / (pool.Threads() * 3));
+            if (grain > 8) grain = 8;
+            pool.ParallelFor(0, jobs, grain, [&](int js, int je)
+            {
+                for (int job = js; job < je; ++job)
+                {
+                    int t = job / w;
+                    int x = job - t * w;
+                    int size = sizes[t];
+                    if (size <= 1) continue;
+                    int half = size / 2;
+                    int addOffset = size - half;
+                    double inv = 1.0 / size;
+                    BoxVerticalExactCol(in[t], out[t], w, h, size, half, addOffset, inv, x);
+                }
+            });
+        };
+        horizPass(nullptr, src, bufAs);
+        vertPass(bufAs, bufBs);
+        horizPass(bufBs, nullptr, bufAs);
+        vertPass(bufAs, bufBs);
+        horizPass(bufBs, nullptr, bufAs);
+        vertPass(bufAs, dsts);
+        return 0;
     }
 
     static int RunBoxBlur3Exact(const float* src, float* dst, float* bufA, float* bufB,
@@ -1563,13 +1834,67 @@ namespace
     }
 
     static void v2_box_blur_weighted(const float* src, const float* weight, int w, int h, int radius,
-        float* dst, float* tmpV, float* tmpW, WorkPool& pool)
+        float* dst, float* tmpV, float* tmpW, WorkPool& pool, bool weightIsOne)
     {
         if (radius < 0) radius = 0;
         int r = radius;
         int maxLen = std::max(w, h) + 1;
         int grainH = std::max(1, h / (pool.Threads() * 3));
         if (grainH > 8) grainH = 8;
+        if (weightIsOne)
+        {
+            // 权重恒为 1（无屏蔽无效像素）：省略权重前缀与 tmpW 读写，除法按实际窗口像素数，与加权口径逐位一致
+            pool.ParallelFor(0, h, grainH, [&](int ys, int ye)
+            {
+                static thread_local std::vector<double> prefV;
+                if ((int)prefV.size() < maxLen) prefV.resize(maxLen);
+                double* pv = prefV.data();
+                for (int y = ys; y < ye; ++y)
+                {
+                    int off = y * w;
+                    pv[0] = 0.0;
+                    for (int x = 0; x < w; ++x)
+                        pv[x + 1] = pv[x] + (double)src[off + x];
+                    for (int x = 0; x < w; ++x)
+                    {
+                        int l = x - r;
+                        if (l < 0) l = 0;
+                        int rr = x + r + 1;
+                        if (rr > w) rr = w;
+                        tmpV[off + x] = (float)(pv[rr] - pv[l]);
+                    }
+                }
+            });
+            int grainW = std::max(1, w / (pool.Threads() * 3));
+            if (grainW > 8) grainW = 8;
+            pool.ParallelFor(0, w, grainW, [&](int xs, int xe)
+            {
+                static thread_local std::vector<double> prefV;
+                if ((int)prefV.size() < maxLen) prefV.resize(maxLen);
+                double* pv = prefV.data();
+                for (int x = xs; x < xe; ++x)
+                {
+                    pv[0] = 0.0;
+                    for (int y = 0; y < h; ++y)
+                        pv[y + 1] = pv[y] + (double)tmpV[y * w + x];
+                    int xl = x - r;
+                    if (xl < 0) xl = 0;
+                    int xr = x + r + 1;
+                    if (xr > w) xr = w;
+                    double colCount = (double)(xr - xl);
+                    for (int y = 0; y < h; ++y)
+                    {
+                        int l = y - r;
+                        if (l < 0) l = 0;
+                        int rr = y + r + 1;
+                        if (rr > h) rr = h;
+                        double sumW = colCount * (double)(rr - l);
+                        dst[y * w + x] = sumW > 1e-12 ? (float)((pv[rr] - pv[l]) / sumW) : 0.0f;
+                    }
+                }
+            });
+            return;
+        }
         // 行/列独立计算，每条前缀和仍按原顺序累加，结果与串行逐位一致
         pool.ParallelFor(0, h, grainH, [&](int ys, int ye)
         {
@@ -1682,8 +2007,8 @@ namespace
         for (int p = 0; p < padLen; ++p) map[p] = v2_mirror(p - radius, w);
         std::vector<float> kwPad(lenPad, 0.0f);
         for (int k = 0; k < len; ++k) kwPad[k] = kernel[k];
-        int grain = std::max(1, h / (pool.Threads() * 3));
-        if (grain > 8) grain = 8;
+        int grain = std::max(1, h / (pool.Threads() * 6));
+        if (grain > 4) grain = 4;
         pool.ParallelFor(0, h, grain, [&](int ys, int ye)
         {
             static thread_local std::vector<float> pad;
@@ -1829,12 +2154,51 @@ namespace
         }
     }
 
+    // 快速高精度 exp(-2*r^2)（r∈[0,1]）：8 等分 + 8 阶泰勒 + 三次平方恢复，
+    // 双精度误差 <1e-10，结果写入 float 时与 std::exp 基本逐位一致
+    static inline double fast_exp_neg_2r2(double r)
+    {
+        double y = -0.25 * r * r;
+        double p = 1.0 + y * (1.0 + y * (0.5 + y * (1.0 / 6.0 + y * (1.0 / 24.0
+            + y * (1.0 / 120.0 + y * (1.0 / 720.0 + y * (1.0 / 5040.0 + y * (1.0 / 40320.0))))))));
+        p *= p; p *= p; p *= p;
+        return p;
+    }
+
+    static inline __m256d load4f_pd(const float* ptr)
+    {
+        return _mm256_cvtps_pd(_mm_loadu_ps(ptr));
+    }
+
+    static inline void store4f_pd(float* ptr, __m256d v)
+    {
+        _mm_storeu_ps(ptr, _mm256_cvtpd_ps(v));
+    }
+
+    static inline __m256d fast_exp_neg_2r2_vec(__m256d r)
+    {
+        __m256d y = _mm256_mul_pd(_mm256_mul_pd(_mm256_set1_pd(-0.25), r), r);
+        __m256d p = _mm256_set1_pd(1.0 / 40320.0);
+        p = _mm256_fmadd_pd(y, p, _mm256_set1_pd(1.0 / 5040.0));
+        p = _mm256_fmadd_pd(y, p, _mm256_set1_pd(1.0 / 720.0));
+        p = _mm256_fmadd_pd(y, p, _mm256_set1_pd(1.0 / 120.0));
+        p = _mm256_fmadd_pd(y, p, _mm256_set1_pd(1.0 / 24.0));
+        p = _mm256_fmadd_pd(y, p, _mm256_set1_pd(1.0 / 6.0));
+        p = _mm256_fmadd_pd(y, p, _mm256_set1_pd(0.5));
+        p = _mm256_fmadd_pd(y, p, _mm256_set1_pd(1.0));
+        p = _mm256_fmadd_pd(y, p, _mm256_set1_pd(1.0));
+        p = _mm256_mul_pd(p, p);
+        p = _mm256_mul_pd(p, p);
+        p = _mm256_mul_pd(p, p);
+        return p;
+    }
+
     static void v2_scale_filter(const float* src,
         float* tmpA, float* tmpB, float* tmpC, int w, int h, const V2Kernel& k, WorkPool& pool,
         const float* noise, const float* residual, const unsigned char* workValid,
         float* lineZ, float* blobZ, float* lineContrast, float* blobContrast,
         float* cos2, float* sin2, float* coherence, unsigned char* lineScale, unsigned char* blobScale,
-        int scaleIndex, double sigma, double gainD2, bool allowBlob, double structureGain)
+        int scaleIndex, double sigma, double gainD2, bool allowBlob, double structureGain, bool allValid)
     {
         int radius = k.radius;
         int len = 2 * radius + 1;
@@ -1952,10 +2316,147 @@ namespace
                 }
                 // 垂直卷积完成后立即做特征值分解与结构更新，数据仍在 L1 缓存
                 int off = y * w;
-                for (int xx = 0; xx < w; ++xx)
+                const __m256d vZero = _mm256_setzero_pd();
+                const __m256d vOne = _mm256_set1_pd(1.0);
+                const __m256d vNegOne = _mm256_set1_pd(-1.0);
+                const __m256d vHalf = _mm256_set1_pd(0.5);
+                const __m256d vFour = _mm256_set1_pd(4.0);
+                const __m256d vEps12 = _mm256_set1_pd(1e-12);
+                const __m256d vEps9 = _mm256_set1_pd(1e-9);
+                const __m256d vMinMajor = _mm256_set1_pd(1e-8);
+                const __m256d vGain = _mm256_set1_pd(structureGain);
+                const __m256d vSignBit = _mm256_castsi256_pd(_mm256_set1_epi64x(0x8000000000000000LL));
+                const __m256d vSigma2 = _mm256_set1_pd(sigma2);
+                const __m256d vInvGain = _mm256_set1_pd(invGain);
+                int xx = 0;
+                for (; xx + 4 <= w; xx += 4)
                 {
                     int idx = off + xx;
-                    if (!workValid[idx]) continue;
+                    __m256d validMask;
+                    if (allValid)
+                    {
+                        validMask = _mm256_castsi256_pd(_mm256_set1_epi64x(-1));
+                    }
+                    else
+                    {
+                        unsigned int vm = *reinterpret_cast<const unsigned int*>(workValid + idx);
+                        if (vm == 0) continue;
+                        __m128i vb = _mm_cvtsi32_si128((int)vm);
+                        __m256d vValid = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm_cvtepu8_epi32(vb)));
+                        validMask = _mm256_cmp_pd(vValid, vZero, _CMP_GT_OQ);
+                    }
+                    __m256d rxx = load4f_pd(rowIxx + xx);
+                    __m256d ryy = load4f_pd(rowIyy + xx);
+                    __m256d rxy = load4f_pd(rowIxy + xx);
+                    __m256d vnz = load4f_pd(noise + idx);
+                    __m256d nzLe = _mm256_cmp_pd(vnz, vEps9, _CMP_LE_OQ);
+                    vnz = _mm256_blendv_pd(vnz, vEps9, nzLe);
+                    __m256d norm = _mm256_div_pd(vInvGain, vnz);
+                    __m256d hxx = _mm256_mul_pd(_mm256_mul_pd(vSigma2, rxx), norm);
+                    __m256d hyy = _mm256_mul_pd(_mm256_mul_pd(vSigma2, ryy), norm);
+                    __m256d hxy = _mm256_mul_pd(_mm256_mul_pd(vSigma2, rxy), norm);
+                    __m256d trace = _mm256_mul_pd(vHalf, _mm256_add_pd(hxx, hyy));
+                    __m256d hd = _mm256_sub_pd(hxx, hyy);
+                    __m256d hxy4 = _mm256_mul_pd(vFour, hxy);
+                    __m256d hxy4sq = _mm256_mul_pd(hxy4, hxy);
+                    __m256d r2 = _mm256_add_pd(_mm256_mul_pd(hd, hd), hxy4sq);
+                    __m256d diff = _mm256_mul_pd(vHalf, _mm256_sqrt_pd(r2));
+                    __m256d lamA = _mm256_add_pd(trace, diff);
+                    __m256d lamB = _mm256_sub_pd(trace, diff);
+                    __m256d absA = _mm256_andnot_pd(vSignBit, lamA);
+                    __m256d absB = _mm256_andnot_pd(vSignBit, lamB);
+                    __m256d aGeB = _mm256_cmp_pd(absA, absB, _CMP_GE_OQ);
+                    __m256d major = _mm256_blendv_pd(absB, absA, aGeB);
+                    __m256d minor = _mm256_blendv_pd(absA, absB, aGeB);
+                    __m256d majorAlg = _mm256_blendv_pd(lamB, lamA, aGeB);
+                    __m256d active = _mm256_and_pd(validMask, _mm256_cmp_pd(major, vMinMajor, _CMP_GE_OQ));
+                    if (_mm256_movemask_pd(active) == 0) continue;
+                    __m256d polGt = _mm256_cmp_pd(majorAlg, vZero, _CMP_GT_OQ);
+                    __m256d polarity = _mm256_blendv_pd(vOne, vNegOne, polGt);
+                    __m256d oldLineZ = load4f_pd(lineZ + idx);
+                    __m256d existingLine = _mm256_andnot_pd(vSignBit, oldLineZ);
+                    __m256d majorGain = _mm256_mul_pd(major, vGain);
+                    __m256d candLine = _mm256_and_pd(active, _mm256_cmp_pd(majorGain, existingLine, _CMP_GT_OQ));
+                    if (_mm256_movemask_pd(candLine) != 0)
+                    {
+                        __m256d ratio = _mm256_div_pd(minor, _mm256_add_pd(major, vEps12));
+                        __m256d lineMag = _mm256_mul_pd(major, fast_exp_neg_2r2_vec(ratio));
+                        __m256d lz = _mm256_mul_pd(lineMag, vGain);
+                        __m256d lineUpdate = _mm256_and_pd(candLine,
+                            _mm256_and_pd(_mm256_cmp_pd(lineMag, vZero, _CMP_GT_OQ),
+                                _mm256_cmp_pd(lz, existingLine, _CMP_GT_OQ)));
+                        int lineBits = _mm256_movemask_pd(lineUpdate);
+                        if (lineBits != 0)
+                        {
+                            __m256d newLineZ = _mm256_mul_pd(polarity, lz);
+                            __m256d resAbs = _mm256_andnot_pd(vSignBit, load4f_pd(residual + idx));
+                            __m256d newLC = _mm256_mul_pd(polarity, resAbs);
+                            __m256d invR = _mm256_div_pd(vOne, _mm256_add_pd(diff, diff));
+                            __m256d sgn = _mm256_blendv_pd(vOne, vNegOne, aGeB);
+                            __m256d cos2Calc = _mm256_mul_pd(_mm256_mul_pd(sgn, hd), invR);
+                            __m256d sin2Calc = _mm256_mul_pd(_mm256_mul_pd(sgn, _mm256_add_pd(hxy, hxy)), invR);
+                            __m256d r2Pos = _mm256_cmp_pd(r2, vZero, _CMP_GT_OQ);
+                            __m256d newCos2 = _mm256_blendv_pd(vNegOne, cos2Calc, r2Pos);
+                            __m256d newSin2 = _mm256_blendv_pd(vZero, sin2Calc, r2Pos);
+                            __m256d coh = _mm256_div_pd(_mm256_sub_pd(major, minor),
+                                _mm256_add_pd(_mm256_add_pd(major, minor), vEps12));
+                            if (lineBits == 15)
+                            {
+                                // 4 像素全更新（首尺度常态）：直接覆盖写，省去旧值加载与混合
+                                store4f_pd(lineZ + idx, newLineZ);
+                                store4f_pd(lineContrast + idx, newLC);
+                                store4f_pd(cos2 + idx, newCos2);
+                                store4f_pd(sin2 + idx, newSin2);
+                                store4f_pd(coherence + idx, coh);
+                                *reinterpret_cast<unsigned int*>(lineScale + idx) =
+                                    (unsigned int)scaleIndex * 0x01010101u;
+                            }
+                            else
+                            {
+                                store4f_pd(lineZ + idx, _mm256_blendv_pd(oldLineZ, newLineZ, lineUpdate));
+                                store4f_pd(lineContrast + idx,
+                                    _mm256_blendv_pd(load4f_pd(lineContrast + idx), newLC, lineUpdate));
+                                store4f_pd(cos2 + idx,
+                                    _mm256_blendv_pd(load4f_pd(cos2 + idx), newCos2, lineUpdate));
+                                store4f_pd(sin2 + idx,
+                                    _mm256_blendv_pd(load4f_pd(sin2 + idx), newSin2, lineUpdate));
+                                store4f_pd(coherence + idx,
+                                    _mm256_blendv_pd(load4f_pd(coherence + idx), coh, lineUpdate));
+                                if (lineBits & 1) lineScale[idx] = (unsigned char)scaleIndex;
+                                if (lineBits & 2) lineScale[idx + 1] = (unsigned char)scaleIndex;
+                                if (lineBits & 4) lineScale[idx + 2] = (unsigned char)scaleIndex;
+                                if (lineBits & 8) lineScale[idx + 3] = (unsigned char)scaleIndex;
+                            }
+                        }
+                    }
+                    if (allowBlob)
+                    {
+                        __m256d sameSign = _mm256_cmp_pd(_mm256_mul_pd(lamA, lamB), vZero, _CMP_GT_OQ);
+                        __m256d oldBlobZ = load4f_pd(blobZ + idx);
+                        __m256d existingBlob = _mm256_andnot_pd(vSignBit, oldBlobZ);
+                        __m256d bz = _mm256_mul_pd(minor, vGain);
+                        __m256d blobUpd = _mm256_and_pd(active,
+                            _mm256_and_pd(sameSign, _mm256_cmp_pd(bz, existingBlob, _CMP_GT_OQ)));
+                        int blobBits = _mm256_movemask_pd(blobUpd);
+                        if (blobBits != 0)
+                        {
+                            store4f_pd(blobZ + idx,
+                                _mm256_blendv_pd(oldBlobZ, _mm256_mul_pd(polarity, bz), blobUpd));
+                            __m256d resAbs = _mm256_andnot_pd(vSignBit, load4f_pd(residual + idx));
+                            store4f_pd(blobContrast + idx,
+                                _mm256_blendv_pd(load4f_pd(blobContrast + idx),
+                                    _mm256_mul_pd(polarity, resAbs), blobUpd));
+                            if (blobBits & 1) blobScale[idx] = (unsigned char)scaleIndex;
+                            if (blobBits & 2) blobScale[idx + 1] = (unsigned char)scaleIndex;
+                            if (blobBits & 4) blobScale[idx + 2] = (unsigned char)scaleIndex;
+                            if (blobBits & 8) blobScale[idx + 3] = (unsigned char)scaleIndex;
+                        }
+                    }
+                }
+                for (; xx < w; ++xx)
+                {
+                    int idx = off + xx;
+                    if (!allValid && !workValid[idx]) continue;
                     double nz = (double)noise[idx];
                     if (nz <= 1e-9) nz = 1e-9;
                     double norm = invGain / nz;
@@ -1977,7 +2478,7 @@ namespace
                     if (major * structureGain > existingLine)
                     {
                         double ratio = minor / (major + 1e-12);
-                        double lineMag = major * std::exp(-0.5 * (ratio / kBeta) * (ratio / kBeta));
+                        double lineMag = major * fast_exp_neg_2r2(ratio);
                         if (lineMag > 0.0)
                         {
                             double lz = lineMag * structureGain;
@@ -1986,14 +2487,20 @@ namespace
                                 lineZ[idx] = (float)(polarity * lz);
                                 lineContrast[idx] = (float)(polarity * std::fabs((double)residual[idx]));
                                 lineScale[idx] = (unsigned char)scaleIndex;
-                                double theta = 0.5 * std::atan2(2.0 * hxy, hxx - hyy);
-                                double nx, ny;
-                                if (absA >= absB) { nx = std::cos(theta); ny = std::sin(theta); }
-                                else { nx = -std::sin(theta); ny = std::cos(theta); }
-                                double tx = -ny;
-                                double ty = nx;
-                                cos2[idx] = (float)(tx * tx - ty * ty);
-                                sin2[idx] = (float)(2.0 * tx * ty);
+                                double hd = hxx - hyy;
+                                double r2 = hd * hd + 4.0 * hxy * hxy;
+                                if (r2 > 0.0)
+                                {
+                                    double invR = 1.0 / (2.0 * diff);
+                                    double sgn = (absA >= absB) ? -1.0 : 1.0;
+                                    cos2[idx] = (float)(sgn * hd * invR);
+                                    sin2[idx] = (float)(sgn * (2.0 * hxy) * invR);
+                                }
+                                else
+                                {
+                                    cos2[idx] = -1.0f;
+                                    sin2[idx] = 0.0f;
+                                }
                                 coherence[idx] = (float)((major - minor) / (major + minor + 1e-12));
                             }
                         }
@@ -2067,6 +2574,8 @@ namespace
         const double brightnessFactor = roiBrightnessGray / 73.0;
         WorkPool& pool = WorkPool::Instance();
         const int workCount = workW * workH;
+        // byte 无屏蔽输入在降采样阶段不会产生无效像素，后处理与等权盒式模糊可走全有效快路径
+        const bool allValidWork = (maskCount == 0 && !isFloat);
         if (workCount <= 0 || workW <= 0 || workH <= 0) return 0;
         const int floatSlots = 11;
         size_t arenaNeed = (size_t)workCount * floatSlots;
@@ -2233,7 +2742,7 @@ namespace
                 }
             }
         });
-        v2_box_blur_weighted(residual, weight, workW, workH, 32, baseline, tempA, tempB, pool);
+        v2_box_blur_weighted(residual, weight, workW, workH, 32, baseline, tempA, tempB, pool, allValidWork);
         const double invOutScale = 1.0 / (2.0 * 2.0);
         pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
         {
@@ -2249,7 +2758,7 @@ namespace
                 }
             }
         });
-        v2_box_blur_weighted(residual, weight2, workW, workH, 32, tempC, tempA, tempB, pool);
+        v2_box_blur_weighted(residual, weight2, workW, workH, 32, tempC, tempA, tempB, pool, false);
         pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
         {
             for (int y = ys; y < ye; ++y)
@@ -2266,7 +2775,7 @@ namespace
         });
 
         // 4) 局部噪声
-        v2_box_blur_weighted(residual, weight, workW, workH, 1, tempC, tempA, tempB, pool);
+        v2_box_blur_weighted(residual, weight, workW, workH, 1, tempC, tempA, tempB, pool, allValidWork);
         double sumAbs = 0.0;
         int validCount = 0;
         for (int i = 0; i < workCount; ++i)
@@ -2291,7 +2800,7 @@ namespace
                 }
             }
         });
-        v2_box_blur_weighted(tempD, weight, workW, workH, 7, noise, tempA, tempB, pool);
+        v2_box_blur_weighted(tempD, weight, workW, workH, 7, noise, tempA, tempB, pool, allValidWork);
         double floorNoise = std::max(0.05, 0.45 * brightnessFactor);
         pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
         {
@@ -2349,11 +2858,13 @@ namespace
             v2_scale_filter(residual, tempA, tempB, tempC, workW, workH, k, pool,
                 noise, residual, workValid, out.lineZ, out.blobZ, out.lineContrast, out.blobContrast,
                 out.cos2, out.sin2, out.coherence, out.lineScale, out.blobScale,
-                si, sigma, k.gainD2, allowBlob, kGain);
+                si, sigma, k.gainD2, allowBlob, kGain, allValidWork);
         }
 
         // 6) 沿线支持长度
-        pool.ParallelFor(0, workH, grainRows, [&](int ys, int ye)
+        int grainSupport = std::max(1, workH / (pool.Threads() * 6));
+        if (grainSupport > 4) grainSupport = 4;
+        pool.ParallelFor(0, workH, grainSupport, [&](int ys, int ye)
         {
             for (int y = ys; y < ye; ++y)
             {
@@ -2381,17 +2892,20 @@ namespace
                     int count = 1;
                     for (int dir = -1; dir <= 1; dir += 2)
                     {
+                        double stepX = dir * tx;
+                        double stepY = dir * ty;
                         double px = x;
                         double py = y;
                         for (int step = 1; step <= 32; ++step)
                         {
-                            px += dir * tx;
-                            py += dir * ty;
+                            px += stepX;
+                            py += stepY;
                             int ix = _mm_cvtsd_si32(_mm_set_sd(px));
                             int iy = _mm_cvtsd_si32(_mm_set_sd(py));
                             if (ix < 0 || ix >= workW || iy < 0 || iy >= workH) break;
                             int ni = iy * workW + ix;
-                            if (ni == idx || !workValid[ni]) break;
+                            // lineZ 在清零阶段已全量置 0，无效像素永不写入，故 lineZ==0 同时覆盖 ni==idx 与无效像素
+                            if (ni == idx) break;
                             float nzv = out.lineZ[ni];
                             if (nzv == 0.0f || (nzv > 0.0f ? 1 : -1) != sign) break;
                             double an = std::fabs((double)nzv);
@@ -2601,6 +3115,13 @@ extern "C" __declspec(dllexport) int __cdecl fd_box_blur3_exact(
     return RunBoxBlur3Exact(src, dst, bufA, bufB, w, h, size);
 }
 
+extern "C" __declspec(dllexport) int __cdecl fd_box_blur3_exact_batch(
+    const float* src, int taskCount, int w, int h,
+    float** dsts, float** bufAs, float** bufBs, const int* sizes)
+{
+    return RunBoxBlur3ExactBatch(src, taskCount, w, h, dsts, bufAs, bufBs, sizes);
+}
+
 extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze(
     const void* gray, int isFloat, int srcW, int srcH,
     const int* masks, int maskCount, int workW, int workH,
@@ -2620,6 +3141,32 @@ extern "C" __declspec(dllexport) int __cdecl fd_gray_analyze_strided(
 {
     return RunAlgorithm(gray, isFloat, srcW, srcH, srcStride, masks, maskCount, workW, workH,
         outFeature, outHeight, outValid, outEnhanced, roiBrightnessGray, outWork, outColProfile);
+}
+
+
+// ROI 字节灰度均值（AVX2）：供 ROI 前置通道快速判定使用，口径为 ROI 内全部像素算术平均
+extern "C" __declspec(dllexport) double __cdecl fd_roi_mean_byte(const void* base, int width, int height, int stride)
+{
+    if (!base || width <= 0 || height <= 0 || stride < width) return -1.0;
+    const unsigned char* p = static_cast<const unsigned char*>(base);
+    unsigned long long total = 0;
+    const __m256i zero = _mm256_setzero_si256();
+    for (int y = 0; y < height; ++y)
+    {
+        const unsigned char* row = p + (size_t)y * (size_t)stride;
+        int x = 0;
+        __m256i acc = zero;
+        for (; x + 32 <= width; x += 32)
+        {
+            __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + x));
+            acc = _mm256_add_epi64(acc, _mm256_sad_epu8(v, zero));
+        }
+        alignas(32) unsigned long long lanes[4];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), acc);
+        total += lanes[0] + lanes[1] + lanes[2] + lanes[3];
+        for (; x < width; ++x) total += row[x];
+    }
+    return (double)total / ((double)width * (double)height);
 }
 
 extern "C" __declspec(dllexport) int __cdecl fd_algo_abi_version()

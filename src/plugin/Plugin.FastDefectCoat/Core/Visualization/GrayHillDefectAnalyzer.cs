@@ -90,6 +90,37 @@ namespace Plugin.FastDefectCoat.Core.Visualization
     /// </summary>
     public static class GrayHillDefectAnalyzer
     {
+        // 线程本地工作缓冲：检测热路径逐帧复用，减少大数组分配与 Gen0 回收
+        [ThreadStatic] private static float[] tlsFlatH;
+        [ThreadStatic] private static float[] tlsSignedH;
+        [ThreadStatic] private static bool[] tlsBlocked;
+        [ThreadStatic] private static int[] tlsOrigSeedLabels;
+        [ThreadStatic] private static List<float> tlsBackgroundValues;
+        [ThreadStatic] private static List<float> tlsDeviationValues;
+        [ThreadStatic] private static float[] tlsMedianScratch;
+        [ThreadStatic] private static double[] tlsGraySum;
+        [ThreadStatic] private static int[] tlsGrayCnt;
+        [ThreadStatic] private static float[] tlsGrayResult;
+        [ThreadStatic] private static int[] tlsRowGy;
+        [ThreadStatic] private static int[] tlsColGx;
+        [ThreadStatic] private static int[,] tlsResultLabels;
+        private static int[,] RentResultLabels(int gh, int gw)
+        {
+            int[,] labels = tlsResultLabels;
+            if (labels == null || labels.GetLength(0) != gh || labels.GetLength(1) != gw)
+            {
+                labels = new int[gh, gw];
+                tlsResultLabels = labels;
+            }
+            else
+            {
+                for (int r = 0; r < gh; r++)
+                    for (int c = 0; c < gw; c++)
+                        labels[r, c] = 0;
+            }
+            return labels;
+        }
+
         private const int BackgroundSigmaMultiplier = 3;
         private const double MinBackgroundFloor = 1e-4;
         private const double BackgroundCapRatio = 0.85;
@@ -148,9 +179,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             if (minAreaPx2 < 0) minAreaPx2 = 0;
 
             int n = gw * gh;
-            float[] flatH = new float[n];
-            float[] signedH = new float[n];
-            bool[] blocked = new bool[n];
+            float[] flatH = tlsFlatH;
+            if (flatH == null || flatH.Length != n) { flatH = new float[n]; tlsFlatH = flatH; }
+            float[] signedH = tlsSignedH;
+            if (signedH == null || signedH.Length != n) { signedH = new float[n]; tlsSignedH = signedH; }
+            bool[] blocked = tlsBlocked;
+            if (blocked == null || blocked.Length != n) { blocked = new bool[n]; tlsBlocked = blocked; }
             int maskH = data.Masked == null ? 0 : data.Masked.GetLength(0);
             int maskW = data.Masked == null ? 0 : data.Masked.GetLength(1);
             for (int r = 0; r < gh; r++)
@@ -170,13 +204,18 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                             flatH[idx] = (float)Math.Abs(v);
                         }
                     }
+                    if (b)
+                    {
+                        signedH[idx] = 0f;
+                        flatH[idx] = 0f;
+                    }
                     blocked[idx] = b;
                 }
             }
 
             double sigmaMultiplier = options == null ? BackgroundSigmaMultiplier : options.BackgroundSigmaMultiplier;
             double grayMergeMaxDiff = options == null ? GrayMergeMaxDiff : options.GrayMergeMaxDiff;
-            double low = EstimateBackgroundLow(flatH, blocked, tstd, sigmaMultiplier, cancellationToken);
+            double low = EstimateBackgroundLow(flatH, blocked, n, tstd, sigmaMultiplier, cancellationToken);
             sbyte[] blockPolarity;
             int[] labelsFlat;
             if (data.StructureGrid != null)
@@ -194,7 +233,13 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     if (label <= 0 || blockPolarity[label] != 0) continue;
                     blockPolarity[label] = signedH[i] >= 0 ? (sbyte)1 : (sbyte)-1;
                 }
-                int[] origSeedLabels = (int[])labelsFlat.Clone();
+                int[] origSeedLabels = tlsOrigSeedLabels;
+                if (origSeedLabels == null || origSeedLabels.Length < labelsFlat.Length)
+                {
+                    origSeedLabels = new int[labelsFlat.Length];
+                    tlsOrigSeedLabels = origSeedLabels;
+                }
+                Array.Copy(labelsFlat, origSeedLabels, labelsFlat.Length);
                 bool[] droppedLightSeeds = SuppressWeakLightBlocks(data, labelsFlat, blockPolarity, gw, gh, maxSeedLabel);
                 MergeSimilarBlocks(data, labelsFlat, blockPolarity, gw, gh, cancellationToken, diagnostics, false,
                     grayMergeMaxDiff, BridgeMaxCellDistance);
@@ -820,8 +865,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int fw = data.FeatureWidth;
             int fh = data.FeatureHeight;
             if (workGray == null || fw <= 0 || fh <= 0 || workGray.Length < fw * fh) return null;
-            int[] rowGy = new int[fh];
-            int[] colGx = new int[fw];
+            int[] rowGy = tlsRowGy;
+            if (rowGy == null || rowGy.Length != fh) { rowGy = new int[fh]; tlsRowGy = rowGy; }
+            int[] colGx = tlsColGx;
+            if (colGx == null || colGx.Length != fw) { colGx = new int[fw]; tlsColGx = colGx; }
             for (int i = 0; i < fh; i++) rowGy[i] = -1;
             for (int i = 0; i < fw; i++) colGx[i] = -1;
             for (int gy = 0; gy < gh; gy++)
@@ -849,8 +896,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             bool[] valid = data.FeatureValid;
             bool hasValid = valid != null && valid.Length >= fw * fh;
             int n = gw * gh;
-            double[] sum = new double[n];
-            int[] cnt = new int[n];
+            double[] sum = tlsGraySum;
+            if (sum == null || sum.Length != n) { sum = new double[n]; tlsGraySum = sum; }
+            Array.Clear(sum, 0, n);
+            int[] cnt = tlsGrayCnt;
+            if (cnt == null || cnt.Length != n) { cnt = new int[n]; tlsGrayCnt = cnt; }
+            Array.Clear(cnt, 0, n);
             for (int fr = 0; fr < fh; fr++)
             {
                 int gy = rowGy[fr];
@@ -869,7 +920,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     cnt[idx]++;
                 }
             }
-            float[] result = new float[n];
+            float[] result = tlsGrayResult;
+            if (result == null || result.Length != n) { result = new float[n]; tlsGrayResult = result; }
             for (int i = 0; i < n; i++)
                 result[i] = cnt[i] > 0 ? (float)(sum[i] / cnt[i]) : float.NaN;
             return result;
@@ -879,11 +931,13 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         /// 自适应背景低阈值：仅统计有效非种子格（|h| ≤ 标准阈值）的 |h|，
         /// 取中值 + 3×1.4826×MAD，限制在 (0, 标准阈值) 内。
         /// </summary>
-        private static double EstimateBackgroundLow(float[] flatH, bool[] blocked, double tstd,
+        private static double EstimateBackgroundLow(float[] flatH, bool[] blocked, int n, double tstd,
             double sigmaMultiplier, CancellationToken cancellationToken)
         {
-            int n = flatH.Length;
-            List<float> values = new List<float>(n);
+            List<float> values = tlsBackgroundValues;
+            if (values == null) { values = new List<float>(n); tlsBackgroundValues = values; }
+            values.Clear();
+            if (values.Capacity < n) values.Capacity = n;
             for (int i = 0; i < n; i++)
             {
                 if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -902,7 +956,10 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             cancellationToken.ThrowIfCancellationRequested();
             double median = MedianOf(values);
             cancellationToken.ThrowIfCancellationRequested();
-            List<float> deviations = new List<float>(values.Count);
+            List<float> deviations = tlsDeviationValues;
+            if (deviations == null) { deviations = new List<float>(values.Count); tlsDeviationValues = deviations; }
+            deviations.Clear();
+            if (deviations.Capacity < values.Count) deviations.Capacity = values.Count;
             for (int i = 0; i < values.Count; i++)
                 deviations.Add((float)Math.Abs(values[i] - median));
             double mad = MedianOf(deviations);
@@ -924,7 +981,9 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         {
             int count = values.Count;
             if (count == 0) return 0;
-            float[] arr = values.ToArray();
+            float[] arr = tlsMedianScratch;
+            if (arr == null || arr.Length < count) { arr = new float[Math.Max(count, 16)]; tlsMedianScratch = arr; }
+            for (int i = 0; i < count; i++) arr[i] = values[i];
             int mid = count / 2;
             float hi = SelectKth(arr, 0, count - 1, mid);
             if ((count & 1) == 1) return hi;
@@ -1065,7 +1124,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             }
             if (regions.Count == 0) return GrayHillDefectResult.Empty(gw, gh);
 
-            int[,] labels = new int[gh, gw];
+            int[,] labels = RentResultLabels(gh, gw);
             for (int r = 0; r < gh; r++)
             {
                 if ((r & 31) == 0) cancellationToken.ThrowIfCancellationRequested();

@@ -131,23 +131,35 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             int sampleCount = 0;
             float minVal = float.MaxValue;
             float maxVal = float.MinValue;
-            for (int i = 0; i < n; i++)
-            {
-                if (!valid[i]) continue;
-                float v = work[i];
-                if (float.IsNaN(v) || float.IsInfinity(v)) continue;
-                samples[sampleCount++] = v;
-                if (v < minVal) minVal = v;
-                if (v > maxVal) maxVal = v;
-            }
-            if (sampleCount <= 0) return;
-            int i5 = QuantileIndex(sampleCount, 0.05);
-            int i75 = QuantileIndex(sampleCount, 0.75);
-            int i95 = QuantileIndex(sampleCount, 0.95);
             int[] ranks = FastOrderStatistic.TlsRanks(3);
             float[] stat = FastOrderStatistic.TlsResults(3);
-            ranks[0] = i5; ranks[1] = i75; ranks[2] = i95;
-            FastOrderStatistic.SelectBatch(samples, sampleCount, minVal, maxVal, ranks, 3, stat);
+            if (result.AllValid)
+            {
+                // byte 全有效路径：样本即 work[0..n)，值域固定 [0,255]，免去拷贝与折返
+                sampleCount = n;
+                ranks[0] = QuantileIndex(n, 0.05);
+                ranks[1] = QuantileIndex(n, 0.75);
+                ranks[2] = QuantileIndex(n, 0.95);
+                FastOrderStatistic.SelectBatch(work, n, 0f, 255f, ranks, 3, stat);
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (!valid[i]) continue;
+                    float v = work[i];
+                    if (float.IsNaN(v) || float.IsInfinity(v)) continue;
+                    samples[sampleCount++] = v;
+                    if (v < minVal) minVal = v;
+                    if (v > maxVal) maxVal = v;
+                }
+                if (sampleCount <= 0) return;
+                ranks[0] = QuantileIndex(sampleCount, 0.05);
+                ranks[1] = QuantileIndex(sampleCount, 0.75);
+                ranks[2] = QuantileIndex(sampleCount, 0.95);
+                FastOrderStatistic.SelectBatch(samples, sampleCount, minVal, maxVal, ranks, 3, stat);
+            }
+            if (sampleCount <= 0) return;
             float p5 = stat[0], p75 = stat[1], p95 = stat[2];
             GraySignalResult signals = result.Signals;
             if (signals == null)
@@ -245,22 +257,39 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 Array.Clear(colDark, 0, w);
                 Array.Clear(colValid, 0, w);
                 // 行主序一次扫描同时统计行、列暗像素与有效像素，减少一次跨步列扫描
+                bool allValid = result.AllValid;
                 for (int y = 0; y < h; y++)
                 {
                     int off = y * w, dark = 0, v = 0;
-                    for (int x = 0; x < w; x++)
+                    if (allValid)
                     {
-                        int idx = off + x;
-                        if (!valid[idx]) continue;
-                        v++;
-                        if (work[idx] < darkLimit)
+                        for (int x = 0; x < w; x++)
                         {
-                            dark++;
-                            colDark[x]++;
+                            if (work[off + x] < darkLimit)
+                            {
+                                dark++;
+                                colDark[x]++;
+                            }
+                            colValid[x]++;
                         }
-                        colValid[x]++;
+                        darkRow[y] = (byte)(dark * 2 >= w ? 1 : 0);
                     }
-                    darkRow[y] = (byte)(v > 0 && dark * 2 >= v ? 1 : 0);
+                    else
+                    {
+                        for (int x = 0; x < w; x++)
+                        {
+                            int idx = off + x;
+                            if (!valid[idx]) continue;
+                            v++;
+                            if (work[idx] < darkLimit)
+                            {
+                                dark++;
+                                colDark[x]++;
+                            }
+                            colValid[x]++;
+                        }
+                        darkRow[y] = (byte)(v > 0 && dark * 2 >= v ? 1 : 0);
+                    }
                 }
                 for (int x = 0; x < w; x++)
                     darkCol[x] = (byte)(colValid[x] > 0 && colDark[x] * 2 >= colValid[x] ? 1 : 0);

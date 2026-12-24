@@ -553,10 +553,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
             List<GrayRefinedDefectRegion> regions)
         {
             if (regions == null || regions.Count == 0) return;
-            for (int i = 0; i < regions.Count; i++)
+            Action<int> scoreOne = i =>
             {
                 GrayRefinedDefectRegion region = regions[i];
-                if (region == null) continue;
+                if (region == null) return;
                 double rawV = ResolveContrastV(region);
                 double area = DefectSizeEstimator.ComputeEffectiveAreaPx2(data, pixelSource, region,
                     out double maskArea, out double localArea);
@@ -567,7 +567,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 region.LocalStableAreaPx2 = localArea;
                 region.SizeFactor = sizeFactor;
                 region.Score = GrayHillDetectionParams.MapCompositeScore(rawV, sizeFactor);
+            };
+            if (regions.Count >= 4)
+            {
+                // 各候选尺寸/评分互相独立：缓冲均为线程本地，按候选并行缩短多候选图像耗时
+                int degree = Math.Min(Environment.ProcessorCount, regions.Count);
+                System.Threading.Tasks.Parallel.For(0, regions.Count,
+                    new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = degree }, scoreOne);
+                return;
             }
+            for (int i = 0; i < regions.Count; i++) scoreOne(i);
         }
 
         private static double ResolveContrastV(GrayRefinedDefectRegion region)

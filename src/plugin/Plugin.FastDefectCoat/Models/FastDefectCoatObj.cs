@@ -1,4 +1,4 @@
-using DefectRuleClassifier.Core.Models;
+﻿using DefectRuleClassifier.Core.Models;
 using Frame_Core;
 using Frame_Core.pluginParams;
 using FrameCommunity.公共类;
@@ -506,52 +506,63 @@ namespace Plugin.FastDefectCoat.Models
             BuildClassifiedDisplayRegions(Params.NgResults);
         }
 
-        /// <summary>按分类状态构造已分类/未分类/未达要求显示区域。</summary>
+        /// <summary>按分类状态构造已分类/未分类/未达要求显示区域（同类候选先收集再一次 union1，避免逐候选 Union2）。</summary>
         private void BuildClassifiedDisplayRegions(IEnumerable<NgDefectResult> results)
         {
-            HObject classified = null;
-            HObject unclassified = null;
-            HObject notMeet = null;
+            List<HObject> classifiedParts = null;
+            List<HObject> unclassifiedParts = null;
+            List<HObject> notMeetParts = null;
             if (results != null)
             {
                 foreach (NgDefectResult item in results)
                 {
                     if (item == null || item.Region == null || !item.Region.IsInitialized()) continue;
                     if (string.Equals(item.Source, "未达到设定要求", StringComparison.OrdinalIgnoreCase))
-                        AppendRegion(ref notMeet, item.Region);
+                        (notMeetParts ?? (notMeetParts = new List<HObject>())).Add(item.Region);
                     else if (string.Equals(item.ClassName, "未分类", StringComparison.OrdinalIgnoreCase) || string.Equals(item.Source, "未分类", StringComparison.OrdinalIgnoreCase))
-                        AppendRegion(ref unclassified, item.Region);
+                        (unclassifiedParts ?? (unclassifiedParts = new List<HObject>())).Add(item.Region);
                     else
-                        AppendRegion(ref classified, item.Region);
+                        (classifiedParts ?? (classifiedParts = new List<HObject>())).Add(item.Region);
                 }
             }
 
-            Params.ho_ClassifiedRegion = classified;
-            Params.ho_UnclassifiedRegion = unclassified;
-            Params.ho_NotMeetRegion = notMeet;
+            Params.ho_ClassifiedRegion = UnionParts(classifiedParts);
+            Params.ho_UnclassifiedRegion = UnionParts(unclassifiedParts);
+            Params.ho_NotMeetRegion = UnionParts(notMeetParts);
         }
 
-        /// <summary>合并一个结果 Region 到目标 Region。</summary>
-        private static void AppendRegion(ref HObject target, HObject source)
+        /// <summary>将多个结果 Region 一次 union1 合并；空列表返回 null。</summary>
+        private static HObject UnionParts(List<HObject> parts)
         {
-            if (source == null || source.IsInitialized() == false) return;
-            if (target == null || !target.IsInitialized())
-            {
-                target = source.CopyObj(1, -1);
-                return;
-            }
-
-            HObject merged = null;
+            if (parts == null || parts.Count == 0) return null;
+            if (parts.Count == 1) return parts[0].CopyObj(1, -1);
+            HObject tuple = null;
+            HObject union = null;
             try
             {
-                HOperatorSet.Union2(target, source, out merged);
-                target.Dispose();
-                target = merged;
-                merged = null;
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    HObject part = parts[i];
+                    if (part == null || !part.IsInitialized()) continue;
+                    if (tuple == null)
+                    {
+                        tuple = part.CopyObj(1, -1);
+                    }
+                    else
+                    {
+                        HObject merged;
+                        HOperatorSet.ConcatObj(tuple, part, out merged);
+                        tuple.Dispose();
+                        tuple = merged;
+                    }
+                }
+                if (tuple == null) return null;
+                HOperatorSet.Union1(tuple, out union);
+                return union;
             }
             finally
             {
-                merged?.Dispose();
+                tuple?.Dispose();
             }
         }
 

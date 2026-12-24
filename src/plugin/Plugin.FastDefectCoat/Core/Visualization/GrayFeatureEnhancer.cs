@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -131,6 +131,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         public int Height { get; set; }
         /// <summary>工作分辨率有效像素掩膜（false=屏蔽或无效），供网格聚合标记屏蔽块。</summary>
         public bool[] OutputValid { get; set; }
+        /// <summary>无屏蔽/无浮点无效值的 byte 热路径标记：OutputValid 全为 true，WorkGray 均有限且在 [0,255]。</summary>
+        internal bool AllValid { get; set; }
         /// <summary>工作尺度块均值灰度（行优先，供后处理复用，避免重复降采样）。</summary>
         public float[] WorkGray { get; set; }
         /// <summary>工作尺度列中值剖面。</summary>

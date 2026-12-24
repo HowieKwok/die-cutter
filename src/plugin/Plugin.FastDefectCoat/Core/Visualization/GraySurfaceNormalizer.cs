@@ -119,6 +119,31 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             Array.Clear(b.HasCoarseBlobGrid, 0, b.HasCoarseBlobGrid.Length);
         }
 
+        [ThreadStatic] private static double[] tlsCoarsePosMags;
+        [ThreadStatic] private static double[] tlsCoarseNegMags;
+        [ThreadStatic] private static double[] tlsCoarsePosHeights;
+        [ThreadStatic] private static double[] tlsCoarseNegHeights;
+
+        private static IntPtr PinRead(Array array, List<System.Runtime.InteropServices.GCHandle> pins)
+        {
+            if (array == null) return IntPtr.Zero;
+            System.Runtime.InteropServices.GCHandle handle =
+                System.Runtime.InteropServices.GCHandle.Alloc(array, System.Runtime.InteropServices.GCHandleType.Pinned);
+            pins.Add(handle);
+            return handle.AddrOfPinnedObject();
+        }
+
+        private static double[] RentCoarseDouble(ref double[] slot, int count)
+        {
+            double[] buf = slot;
+            if (buf == null || buf.Length < count)
+            {
+                buf = new double[Math.Max(1, count)];
+                slot = buf;
+            }
+            return buf;
+        }
+
         private static float[] RentCellBuffer(float[] current, int length)
         {
             if (current == null || current.Length < length) return new float[length];
@@ -289,6 +314,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             float[] featureMap = feature.Feature;
             float[] heightMap = feature.HeightMap;
             bool[] outputValidMap = feature.OutputValid;
+            bool allValidFeature = feature.AllValid && outputValidMap != null;
             float[,] lineHeightGrid = hasStructure ? (gridBuf != null ? gridBuf.LineHeightGrid : new float[gridHeight, gridWidth]) : null;
             float[,] blobHeightGrid = hasStructure ? (gridBuf != null ? gridBuf.BlobHeightGrid : new float[gridHeight, gridWidth]) : null;
             float[,] lineContrastGrid = hasStructure ? (gridBuf != null ? gridBuf.LineContrastGrid : new float[gridHeight, gridWidth]) : null;
@@ -328,6 +354,55 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             byte[] sDominantType = hasStructure ? structureFrame.DominantType : null;
             sbyte[] sPolarity = hasStructure ? structureFrame.Polarity : null;
             float[,] heights = gridBuf != null ? gridBuf.Heights : new float[gridHeight, gridWidth];
+            // 原生 v3 统一尺度空间数组可用且弱斑未关闭时，在同一网格遍历内完成粗尺度证据聚合与覆写，
+            // 跳过 UnifiedScaleSpaceEvidence.Apply 的第二次整网格像素遍历
+            double earlyWeakPeak = GrayHillDetectionParams.NormalizeWeakSpotPeakThreshold(
+                weakSpotPeakThreshold, GrayHillDetectionParams.DefaultWeakSpotPeakThreshold);
+            bool fusedUnified = hasStructure && !GrayHillDetectionParams.IsWeakSpotDisabled(earlyWeakPeak)
+                && structureFrame.HasNativeUnified
+                && structureFrame.UnifiedCoarseZ != null && structureFrame.UnifiedZ != null
+                && structureFrame.UnifiedHeight != null && structureFrame.UnifiedDogScale != null
+                && structureFrame.UnifiedCoarseZ.Length >= featureWidth * featureHeight
+                && structureFrame.UnifiedZ.Length >= featureWidth * featureHeight
+                && structureFrame.UnifiedHeight.Length >= featureWidth * featureHeight
+                && structureFrame.UnifiedDogScale.Length >= featureWidth * featureHeight;
+            float[] coarseZArr = fusedUnified ? structureFrame.UnifiedCoarseZ : null;
+            byte[] dogScaleArr = fusedUnified ? structureFrame.UnifiedDogScale : null;
+            float[] unifiedZArr = fusedUnified ? structureFrame.UnifiedZ : null;
+            float[] unifiedHeightArr = fusedUnified ? structureFrame.UnifiedHeight : null;
+            float[] workGrayArr = feature.WorkGray;
+            float[] colProfileArr = feature.ColumnProfile;
+            double coarseOverwriteRatio = unifiedScaleSpaceOptions != null
+                && unifiedScaleSpaceOptions.CoarseOverwriteRatio > 0
+                && !double.IsNaN(unifiedScaleSpaceOptions.CoarseOverwriteRatio)
+                ? unifiedScaleSpaceOptions.CoarseOverwriteRatio
+                : UnifiedScaleSpaceEvidence.CoarseOverwriteRatio;
+            // 钉住只读特征数组，像素聚合循环走指针读取，避免逐像素数组边界检查
+            List<System.Runtime.InteropServices.GCHandle> gridReadPins = new List<System.Runtime.InteropServices.GCHandle>(24);
+            IntPtr pFeatureI = PinRead(featureMap, gridReadPins);
+            IntPtr pHeightI = PinRead(heightMap, gridReadPins);
+            IntPtr pLineHI = PinRead(sLineHeight, gridReadPins);
+            IntPtr pBlobHI = PinRead(sBlobHeight, gridReadPins);
+            IntPtr pLineCGI = PinRead(sLineContrastGray, gridReadPins);
+            IntPtr pBlobCGI = PinRead(sBlobContrastGray, gridReadPins);
+            IntPtr pCos2I = PinRead(sOrientationCos2, gridReadPins);
+            IntPtr pSin2I = PinRead(sOrientationSin2, gridReadPins);
+            IntPtr pCohI = PinRead(sCoherence, gridReadPins);
+            IntPtr pSuppLenI = PinRead(sSupportLength, gridReadPins);
+            IntPtr pSuppRatioI = PinRead(sSupportRatio, gridReadPins);
+            IntPtr pLineZI = PinRead(sLineZ, gridReadPins);
+            IntPtr pLineScaleI = PinRead(sLineScale, gridReadPins);
+            IntPtr pBlobZI = PinRead(sBlobZ, gridReadPins);
+            IntPtr pBlobScaleI = PinRead(sBlobScale, gridReadPins);
+            IntPtr pCombinedZI = PinRead(sCombinedZ, gridReadPins);
+            IntPtr pDomTypeI = PinRead(sDominantType, gridReadPins);
+            IntPtr pPolarityI = PinRead(sPolarity, gridReadPins);
+            IntPtr pCoarseZI = PinRead(coarseZArr, gridReadPins);
+            IntPtr pDogScaleI = PinRead(dogScaleArr, gridReadPins);
+            IntPtr pWorkGrayI = PinRead(workGrayArr, gridReadPins);
+            IntPtr pColProfileI = PinRead(colProfileArr, gridReadPins);
+            try
+            {
             // 网格聚合按行并行：并行度按网格总格数动态缩放，小网格自动退回串行
             ParallelWork.RunByWork(gridHeight, gridCount, 1024, cancellationToken, gy =>
             {
@@ -340,6 +415,14 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 tlsCellBlobMagBuffer = RentCellBuffer(tlsCellBlobMagBuffer, cellBufferLength);
                 float[] cellLineMagBuffer = tlsCellLineMagBuffer;
                 float[] cellBlobMagBuffer = tlsCellBlobMagBuffer;
+                double[] coarsePosMags = null, coarseNegMags = null, coarsePosHeights = null, coarseNegHeights = null;
+                if (fusedUnified)
+                {
+                    coarsePosMags = RentCoarseDouble(ref tlsCoarsePosMags, cellBufferLength);
+                    coarseNegMags = RentCoarseDouble(ref tlsCoarseNegMags, cellBufferLength);
+                    coarsePosHeights = RentCoarseDouble(ref tlsCoarsePosHeights, cellBufferLength);
+                    coarseNegHeights = RentCoarseDouble(ref tlsCoarseNegHeights, cellBufferLength);
+                }
                 double localMaxPositive = 0;
                 double localMaxNegative = 0;
                 int localMaskedCells = 0;
@@ -377,11 +460,19 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     }
 
                     int cellIndex = gy * gridWidth + gx;
+                    if (fusedUnified)
+                    {
+                        coarseBlobHeightGrid[gy, gx] = 0f;
+                        coarseBlobContrastGrid[gy, gx] = 0f;
+                        coarseBlobScaleGrid[gy, gx] = 0f;
+                        hasCoarseBlobGrid[gy, gx] = false;
+                    }
                     if (cellMasked)
                     {
                         maskedGrid[gy, gx] = true;
                         localMaskedCells++;
                         cellValues[cellIndex] = 0;
+                        if (fusedUnified) rawSnrGrid[gy, gx] = 0f;
                         continue;
                     }
 
@@ -406,20 +497,77 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     double structMaxAbs = 0;
                     byte cellDomType = 0;
                     sbyte cellPolarity = 0;
+                    int coarsePosCount = 0, coarseNegCount = 0;
+                    double coarsePosMaxAbs = 0, coarseNegMaxAbs = 0;
+                    double coarsePosContrast = 0, coarseNegContrast = 0;
+                    double coarsePosScale = 0, coarseNegScale = 0;
+                    unsafe
+                    {
+                    float* pFeature = (float*)pFeatureI;
+                    float* pHeight = (float*)pHeightI;
+                    float* pLineH = (float*)pLineHI;
+                    float* pBlobH = (float*)pBlobHI;
+                    float* pLineCG = (float*)pLineCGI;
+                    float* pBlobCG = (float*)pBlobCGI;
+                    float* pCos2 = (float*)pCos2I;
+                    float* pSin2 = (float*)pSin2I;
+                    float* pCoh = (float*)pCohI;
+                    float* pSuppLen = (float*)pSuppLenI;
+                    float* pSuppRatio = (float*)pSuppRatioI;
+                    float* pLineZ = (float*)pLineZI;
+                    byte* pLineScale = (byte*)pLineScaleI;
+                    float* pBlobZ = (float*)pBlobZI;
+                    byte* pBlobScale = (byte*)pBlobScaleI;
+                    float* pCombinedZ = (float*)pCombinedZI;
+                    byte* pDomType = (byte*)pDomTypeI;
+                    sbyte* pPolarity = (sbyte*)pPolarityI;
+                    float* pCoarseZ = (float*)pCoarseZI;
+                    byte* pDogScale = (byte*)pDogScaleI;
+                    float* pWorkGray = (float*)pWorkGrayI;
+                    float* pColProfile = (float*)pColProfileI;
                     for (int r = frStart; r < frEnd && !cellHasInvalid; r++)
                     {
                         int rowOffset = r * featureWidth;
                         for (int c = fcStart; c < fcEnd; c++)
                         {
                             int featureIndex = rowOffset + c;
-                            if (outputValidMap != null && featureIndex < outputValidMap.Length
+                            if (!allValidFeature && outputValidMap != null && featureIndex < outputValidMap.Length
                                 && !outputValidMap[featureIndex])
                             {
                                 cellHasInvalid = true;
                                 break;
                             }
-                            double rawValue = featureMap[featureIndex];
-                            if (!double.IsNaN(rawValue) && !double.IsInfinity(rawValue))
+                            if (fusedUnified)
+                            {
+                                double cz = pCoarseZ[featureIndex];
+                                if (cz > 0)
+                                {
+                                    coarsePosMags[coarsePosCount] = cz;
+                                    coarsePosHeights[coarsePosCount] = Math.Abs(GrayStructureScoreAdapter.ZToHeight(cz));
+                                    if (cz > coarsePosMaxAbs)
+                                    {
+                                        coarsePosMaxAbs = cz;
+                                        coarsePosScale = pDogScale[featureIndex];
+                                        coarsePosContrast = pWorkGray[featureIndex] - pColProfile[c];
+                                    }
+                                    coarsePosCount++;
+                                }
+                                else if (cz < 0)
+                                {
+                                    double mag = -cz;
+                                    coarseNegMags[coarseNegCount] = mag;
+                                    coarseNegHeights[coarseNegCount] = Math.Abs(GrayStructureScoreAdapter.ZToHeight(cz));
+                                    if (mag > coarseNegMaxAbs)
+                                    {
+                                        coarseNegMaxAbs = mag;
+                                        coarseNegScale = pDogScale[featureIndex];
+                                        coarseNegContrast = pWorkGray[featureIndex] - pColProfile[c];
+                                    }
+                                    coarseNegCount++;
+                                }
+                            }
+                            double rawValue = pFeature[featureIndex];
+                            if (allValidFeature || (!double.IsNaN(rawValue) && !double.IsInfinity(rawValue)))
                             {
                                 if (rawValue > cellRawPos) cellRawPos = rawValue;
                                 else if (rawValue < 0 && -rawValue > cellRawNeg) cellRawNeg = -rawValue;
@@ -435,8 +583,8 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                                     }
                                 }
                             }
-                            double value = heightMap[featureIndex];
-                            if (double.IsNaN(value) || double.IsInfinity(value)) continue;
+                            double value = pHeight[featureIndex];
+                            if (!allValidFeature && (double.IsNaN(value) || double.IsInfinity(value))) continue;
                             double abs = Math.Abs(value);
                             if (abs > 0 && nz < cellBufferLimit)
                             {
@@ -450,7 +598,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                             }
                             if (hasStructure)
                             {
-                                float lh = sLineHeight[featureIndex];
+                                float lh = pLineH[featureIndex];
                                 double lah = Math.Abs(lh);
                                 if (lah > 0 && lineNz < cellBufferLimit)
                                 {
@@ -458,7 +606,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                                     lineNz++;
                                     if (lah > lineMaxAbs) { lineMaxAbs = lah; lineMaxSigned = lh; }
                                 }
-                                float bh = sBlobHeight[featureIndex];
+                                float bh = pBlobH[featureIndex];
                                 double bah = Math.Abs(bh);
                                 if (bah > 0 && blobNz < cellBufferLimit)
                                 {
@@ -466,46 +614,48 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                                     blobNz++;
                                     if (bah > blobMaxAbs) { blobMaxAbs = bah; blobMaxSigned = bh; }
                                 }
-                                float lc = sLineContrastGray[featureIndex];
+                                float lc = pLineCG[featureIndex];
                                 double lca = Math.Abs(lc);
                                 if (lca > lineContrastAbs) { lineContrastAbs = lca; lineContrastSigned = lc; }
-                                float bc = sBlobContrastGray[featureIndex];
+                                float bc = pBlobCG[featureIndex];
                                 double bca = Math.Abs(bc);
                                 if (bca > blobContrastAbs) { blobContrastAbs = bca; blobContrastSigned = bc; }
-                                double lw = Math.Abs(sLineZ[featureIndex]);
+                                double lw = Math.Abs(pLineZ[featureIndex]);
                                 if (lw > 0)
                                 {
-                                    double c2 = sOrientationCos2[featureIndex];
-                                    double s2 = sOrientationSin2[featureIndex];
+                                    double c2 = pCos2[featureIndex];
+                                    double s2 = pSin2[featureIndex];
                                     sumCos2 += c2 * lw;
                                     sumSin2 += s2 * lw;
-                                    sumCoh += sCoherence[featureIndex] * lw;
-                                    sumSuppLen += sSupportLength[featureIndex] * lw;
-                                    sumSuppRatio += sSupportRatio[featureIndex] * lw;
-                                    sumLineScale += sLineScale[featureIndex] * lw;
+                                    sumCoh += pCoh[featureIndex] * lw;
+                                    sumSuppLen += pSuppLen[featureIndex] * lw;
+                                    sumSuppRatio += pSuppRatio[featureIndex] * lw;
+                                    sumLineScale += pLineScale[featureIndex] * lw;
                                     sumLineW += lw;
                                 }
-                                double bw = Math.Abs(sBlobZ[featureIndex]);
+                                double bw = Math.Abs(pBlobZ[featureIndex]);
                                 if (bw > 0)
                                 {
-                                    sumBlobScale += sBlobScale[featureIndex] * bw;
+                                    sumBlobScale += pBlobScale[featureIndex] * bw;
                                     sumBlobW += bw;
                                 }
-                                double cw = Math.Abs(sCombinedZ[featureIndex]);
+                                double cw = Math.Abs(pCombinedZ[featureIndex]);
                                 if (cw > structMaxAbs)
                                 {
                                     structMaxAbs = cw;
-                                    cellDomType = sDominantType[featureIndex];
-                                    cellPolarity = sPolarity[featureIndex];
+                                    cellDomType = pDomType[featureIndex];
+                                    cellPolarity = pPolarity[featureIndex];
                                 }
                             }
                         }
+                    }
                     }
                     if (cellHasInvalid)
                     {
                         maskedGrid[gy, gx] = true;
                         localMaskedCells++;
                         cellValues[cellIndex] = 0;
+                        if (fusedUnified) rawSnrGrid[gy, gx] = 0f;
                         continue;
                     }
                     // 原始响应网格与高度网格在同一次格子遍历中完成聚合
@@ -529,56 +679,100 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     if (nz == 0)
                     {
                         cellValues[cellIndex] = 0;
-                        continue;
-                    }
-                    if (cellRawPos > localMaxPositive) localMaxPositive = cellRawPos;
-                    if (cellRawNeg > localMaxNegative) localMaxNegative = cellRawNeg;
-                    int topCount = Math.Max(1, (nz + 9) / 10);
-                    double magnitude;
-                    if (topCount == 1)
-                    {
-                        // 取绝对值最大一个，与排序后取最后一个元素完全等价
-                        magnitude = maxAbs;
                     }
                     else
                     {
-                        SmallSortAscending(cellMagBuffer, nz);
-                        double sum = 0;
-                        for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
-                        magnitude = sum / topCount;
-                    }
-                    double signedValue = maxSigned >= 0 ? magnitude : -magnitude;
-                    cellValues[cellIndex] = signedValue;
-                    if (hasStructure)
-                    {
-                        lineHeightGrid[gy, gx] = AggregateTopMagnitude(cellLineMagBuffer, lineNz, lineMaxSigned, lineMaxAbs);
-                        blobHeightGrid[gy, gx] = AggregateTopMagnitude(cellBlobMagBuffer, blobNz, blobMaxSigned, blobMaxAbs);
-                        lineContrastGrid[gy, gx] = (float)lineContrastSigned;
-                        blobContrastGrid[gy, gx] = (float)blobContrastSigned;
-                        if (sumLineW > 1e-9)
+                        if (cellRawPos > localMaxPositive) localMaxPositive = cellRawPos;
+                        if (cellRawNeg > localMaxNegative) localMaxNegative = cellRawNeg;
+                        int topCount = Math.Max(1, (nz + 9) / 10);
+                        double magnitude;
+                        if (topCount == 1)
                         {
-                            double c2 = sumCos2 / sumLineW;
-                            double s2 = sumSin2 / sumLineW;
-                            double len = Math.Sqrt(c2 * c2 + s2 * s2);
-                            if (len > 1e-9) { c2 /= len; s2 /= len; }
-                            cos2Grid[gy, gx] = (float)c2;
-                            sin2Grid[gy, gx] = (float)s2;
-                            coherenceGrid[gy, gx] = (float)(sumCoh / sumLineW);
-                            supportLengthGrid[gy, gx] = (float)(sumSuppLen / sumLineW);
-                            supportRatioGrid[gy, gx] = (float)(sumSuppRatio / sumLineW);
-                            lineScaleGrid[gy, gx] = (float)(sumLineScale / sumLineW);
+                            // 取绝对值最大一个，与排序后取最后一个元素完全等价
+                            magnitude = maxAbs;
                         }
-                        if (sumBlobW > 1e-9)
-                            blobScaleGrid[gy, gx] = (float)(sumBlobScale / sumBlobW);
-                        dominantTypeGrid[gy, gx] = cellDomType;
-                        polarityGrid[gy, gx] = cellPolarity;
-                        hasStructureGrid[gy, gx] = structMaxAbs > 1e-9;
+                        else
+                        {
+                            SmallSortAscending(cellMagBuffer, nz);
+                            double sum = 0;
+                            for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
+                            magnitude = sum / topCount;
+                        }
+                        double signedValue = maxSigned >= 0 ? magnitude : -magnitude;
+                        cellValues[cellIndex] = signedValue;
+                        if (hasStructure)
+                        {
+                            lineHeightGrid[gy, gx] = AggregateTopMagnitude(cellLineMagBuffer, lineNz, lineMaxSigned, lineMaxAbs);
+                            blobHeightGrid[gy, gx] = AggregateTopMagnitude(cellBlobMagBuffer, blobNz, blobMaxSigned, blobMaxAbs);
+                            lineContrastGrid[gy, gx] = (float)lineContrastSigned;
+                            blobContrastGrid[gy, gx] = (float)blobContrastSigned;
+                            if (sumLineW > 1e-9)
+                            {
+                                double c2 = sumCos2 / sumLineW;
+                                double s2 = sumSin2 / sumLineW;
+                                double len = Math.Sqrt(c2 * c2 + s2 * s2);
+                                if (len > 1e-9) { c2 /= len; s2 /= len; }
+                                cos2Grid[gy, gx] = (float)c2;
+                                sin2Grid[gy, gx] = (float)s2;
+                                coherenceGrid[gy, gx] = (float)(sumCoh / sumLineW);
+                                supportLengthGrid[gy, gx] = (float)(sumSuppLen / sumLineW);
+                                supportRatioGrid[gy, gx] = (float)(sumSuppRatio / sumLineW);
+                                lineScaleGrid[gy, gx] = (float)(sumLineScale / sumLineW);
+                            }
+                            if (sumBlobW > 1e-9)
+                                blobScaleGrid[gy, gx] = (float)(sumBlobScale / sumBlobW);
+                            dominantTypeGrid[gy, gx] = cellDomType;
+                            polarityGrid[gy, gx] = cellPolarity;
+                            hasStructureGrid[gy, gx] = structMaxAbs > 1e-9;
+                        }
+                    }
+                    if (fusedUnified)
+                    {
+                        double posTop = UnifiedScaleSpaceEvidence.TopTenMean(coarsePosMags, coarsePosCount);
+                        double negTop = UnifiedScaleSpaceEvidence.TopTenMean(coarseNegMags, coarseNegCount);
+                        bool light = posTop >= negTop;
+                        double coarseRawTop = light ? posTop : negTop;
+                        double coarseHeightTop = UnifiedScaleSpaceEvidence.TopTenMean(
+                            light ? coarsePosHeights : coarseNegHeights, light ? coarsePosCount : coarseNegCount);
+                        double coarseContrastAtMax = light ? coarsePosContrast : coarseNegContrast;
+                        double coarseScaleAtMax = light ? coarsePosScale : coarseNegScale;
+                        double fineRawMag = Math.Abs((double)rawSnrGrid[gy, gx]);
+                        bool coarseDominates = coarseRawTop > fineRawMag * coarseOverwriteRatio && coarseRawTop > 0.1;
+                        double fineZ = cellValues[cellIndex];
+                        if (fineZ > 1) fineZ = 1;
+                        if (fineZ < -1) fineZ = -1;
+                        float fineHeightValue = (float)fineZ;
+                        if (coarseDominates)
+                        {
+                            double coarseSign = light ? 1.0 : -1.0;
+                            if (Math.Abs((double)fineHeightValue) >= GrayHillDetectionParams.ObviousnessReferenceThreshold
+                                && (double)fineHeightValue * coarseSign < 0)
+                                coarseDominates = false;
+                        }
+                        if (coarseRawTop > 0.1 && coarseHeightTop > 1e-6)
+                        {
+                            hasCoarseBlobGrid[gy, gx] = true;
+                            coarseBlobHeightGrid[gy, gx] = (float)(light ? coarseHeightTop : -coarseHeightTop);
+                            coarseBlobContrastGrid[gy, gx] = (float)(light ? Math.Abs(coarseContrastAtMax) : -Math.Abs(coarseContrastAtMax));
+                            coarseBlobScaleGrid[gy, gx] = 4f + (float)coarseScaleAtMax;
+                        }
+                        if (coarseDominates)
+                        {
+                            rawSnrGrid[gy, gx] = (float)(light ? coarseRawTop : -coarseRawTop);
+                            cellValues[cellIndex] = light ? coarseHeightTop : -coarseHeightTop;
+                        }
                     }
                 }
                 rowMaxPositive[gy] = localMaxPositive;
                 rowMaxNegative[gy] = localMaxNegative;
                 rowMaskedCells[gy] = localMaskedCells;
             });
+            }
+            finally
+            {
+                for (int i = 0; i < gridReadPins.Count; i++)
+                    if (gridReadPins[i].IsAllocated) gridReadPins[i].Free();
+            }
             int maskedCellCount = 0;
             for (int gy = 0; gy < gridHeight; gy++)
             {
@@ -708,6 +902,12 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 result.NativeUnifiedZ = structureFrame.UnifiedZ;
                 result.NativeUnifiedHeight = structureFrame.UnifiedHeight;
                 result.NativeUnifiedDogScale = structureFrame.UnifiedDogScale;
+            }
+            if (fusedUnified)
+            {
+                result.SourceFeature = unifiedZArr;
+                result.SourceFeatureHeight = unifiedHeightArr;
+                result.UnifiedEvidenceApplied = true;
             }
             UnifiedScaleSpaceEvidence.Apply(result, weakSpotPeakThreshold, unifiedScaleSpaceOptions);
             return result;

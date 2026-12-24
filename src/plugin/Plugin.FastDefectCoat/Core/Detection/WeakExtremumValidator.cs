@@ -1,4 +1,4 @@
-using Plugin.FastDefectCoat.Core.Visualization;
+﻿using Plugin.FastDefectCoat.Core.Visualization;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -164,21 +164,29 @@ namespace Plugin.FastDefectCoat.Core.Detection
             bool batchReady = false;
             float[][] smoothBySlot = null;
             float[] fallbackBySlot = null;
-            if (uniqueCount > 1 && GrayAnomalyEnhancer.NativeExactBlurAvailable)
+            if (uniqueCount > 0 && GrayAnomalyEnhancer.NativeExactBlurAvailable)
             {
                 bool anyInvalid = false;
                 for (int i = 0; i < n; i++) if (!valid[i]) { anyInvalid = true; break; }
                 if (!anyInvalid)
                 {
                     EnsureSmoothSlots(buf, n);
-                    Parallel.For(0, uniqueCount, u =>
+                    int[] batchBoxes = new int[uniqueCount];
+                    for (int u = 0; u < uniqueCount; u++)
                     {
                         double sigma = uniqueSigmas[u];
                         int box = (int)Math.Round(Math.Sqrt(12.0 * sigma * sigma / 3.0 + 1.0));
-                        if (box < 1) box = 1;
-                        GrayDefectRefiner.BoxBlur3(residual, buf.SmoothSlots[u],
-                            buf.SmoothScratchA[u], buf.SmoothScratchB[u], workW, workH, box);
-                    });
+                        batchBoxes[u] = box < 1 ? 1 : box;
+                    }
+                    if (!GrayAnomalyEnhancer.TryBoxBlur3ExactBatch(residual, workW, workH,
+                            buf.SmoothSlots, buf.SmoothScratchA, buf.SmoothScratchB, batchBoxes, uniqueCount))
+                    {
+                        Parallel.For(0, uniqueCount, u =>
+                        {
+                            GrayDefectRefiner.BoxBlur3(residual, buf.SmoothSlots[u],
+                                buf.SmoothScratchA[u], buf.SmoothScratchB[u], workW, workH, batchBoxes[u]);
+                        });
+                    }
                     smoothBySlot = new float[uniqueCount][];
                     fallbackBySlot = new float[uniqueCount];
                     for (int u = 0; u < uniqueCount; u++)

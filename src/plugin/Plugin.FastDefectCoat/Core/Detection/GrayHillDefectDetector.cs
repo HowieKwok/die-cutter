@@ -74,16 +74,19 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 result.PreprocessInfo = string.Format(
                     "三维检测：网格={0}，标准阈值={1:F3}",
                     gridSize, hillOptions.StandardThreshold);
-                if (TryHandleRoiPrecheck(gray, plan, advanced, pixelToMmH, pixelToMmV, result))
+                // 热路径优先零拷贝读取 HALCON 原图 ROI 指针；非 byte/非单通道等再回退裁剪拷贝
+                bool viewExtracted = HalconRoiGrayExtractor.TryExtractView(gray, plan.CropRoi, out GrayRoiSource source, out string extractError);
+                double fastRoiMean = 0;
+                bool hasFastRoiMean = viewExtracted && IsRectangularRoi(request, plan)
+                    && GrayAnomalyEnhancer.TryComputeRoiByteMean(source, out fastRoiMean);
+                if (TryHandleRoiPrecheck(gray, plan, advanced, pixelToMmH, pixelToMmV, result, hasFastRoiMean, fastRoiMean))
                 {
                     result.Success = true;
                     result.Message = "检测完成";
                     return result;
                 }
 
-                // 热路径优先零拷贝读取 HALCON 原图 ROI 指针；非 byte/非单通道等再回退裁剪拷贝
-                if (!HalconRoiGrayExtractor.TryExtractView(gray, plan.CropRoi, out GrayRoiSource source, out string extractError)
-                    && !HalconRoiGrayExtractor.TryExtract(gray, plan.CropRoi, out source, out extractError))
+                if (!viewExtracted && !HalconRoiGrayExtractor.TryExtract(gray, plan.CropRoi, out source, out extractError))
                 {
                     result.Message = extractError;
                     result.DebugLogs.Add("检测终止：" + extractError);
@@ -242,8 +245,19 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// 直接用 HALCON Intensity + ReduceDomain + Threshold + Connection + AreaCenter 提取候选 Region，
         /// 不进入三维统计检测算法；候选分数固定为 0.999。
         /// </summary>
+        private static bool IsRectangularRoi(DefectDetectRequest request, GrayHillInputPlan plan)
+        {
+            if (plan == null || plan.UsePixelValidityMask || plan.HasRotatedRoi) return false;
+            if (request == null) return true;
+            bool useLocalRoi = request.DetectMode == FrameCommunity.公共类.DetectRangeMode.LocalRoi
+                && request.EnableLocalRoi && request.LocalRoi != null;
+            if (!useLocalRoi) return true;
+            return request.LocalRoi.Shape == FrameCommunity.公共类.RoiShapeType.Rectangle1;
+        }
+
         private static bool TryHandleRoiPrecheck(HObject gray, GrayHillInputPlan plan,
-            AdvancedDetectionParams advanced, double pixelToMmH, double pixelToMmV, DefectDetectResult result)
+            AdvancedDetectionParams advanced, double pixelToMmH, double pixelToMmV, DefectDetectResult result,
+            bool hasRoiMean = false, double roiMeanValue = 0)
         {
             HObject roiRegion = null;
             HObject reduced = null;
@@ -254,16 +268,24 @@ namespace Plugin.FastDefectCoat.Core.Detection
             try
             {
                 if (gray == null || !gray.IsInitialized() || plan == null) return false;
-                if (plan.RoiRegion != null && plan.RoiRegion.IsInitialized())
-                    roiRegion = plan.RoiRegion.CopyObj(1, -1);
+                double roiMean;
+                if (hasRoiMean)
+                {
+                    roiMean = roiMeanValue;
+                }
                 else
-                    HOperatorSet.GenRectangle1(out roiRegion, plan.CropRoi.Row1, plan.CropRoi.Col1,
-                        plan.CropRoi.Row2, plan.CropRoi.Col2);
-                if (!GrayHillInputPlanner.HasRegion(roiRegion)) return false;
+                {
+                    if (plan.RoiRegion != null && plan.RoiRegion.IsInitialized())
+                        roiRegion = plan.RoiRegion.CopyObj(1, -1);
+                    else
+                        HOperatorSet.GenRectangle1(out roiRegion, plan.CropRoi.Row1, plan.CropRoi.Col1,
+                            plan.CropRoi.Row2, plan.CropRoi.Col2);
+                    if (!GrayHillInputPlanner.HasRegion(roiRegion)) return false;
 
-                HOperatorSet.Intensity(roiRegion, gray, out HTuple meanTuple, out HTuple _);
-                if (meanTuple.TupleLength() == 0) return false;
-                double roiMean = meanTuple.D;
+                    HOperatorSet.Intensity(roiRegion, gray, out HTuple meanTuple, out HTuple _);
+                    if (meanTuple.TupleLength() == 0) return false;
+                    roiMean = meanTuple.D;
+                }
                 AdvancedDetectionParams precheckParams = AdvancedDetectionParams.From(advanced);
                 bool isLight;
                 int thresholdMin;
@@ -272,6 +294,16 @@ namespace Plugin.FastDefectCoat.Core.Detection
                         precheckParams.RoiReferenceGray, precheckParams.RoiDarkDeviation, precheckParams.RoiBrightDeviation,
                         out isLight, out thresholdMin, out thresholdMax))
                     return false;
+
+                if (roiRegion == null)
+                {
+                    if (plan.RoiRegion != null && plan.RoiRegion.IsInitialized())
+                        roiRegion = plan.RoiRegion.CopyObj(1, -1);
+                    else
+                        HOperatorSet.GenRectangle1(out roiRegion, plan.CropRoi.Row1, plan.CropRoi.Col1,
+                            plan.CropRoi.Row2, plan.CropRoi.Col2);
+                    if (!GrayHillInputPlanner.HasRegion(roiRegion)) return false;
+                }
 
                 HOperatorSet.ReduceDomain(gray, roiRegion, out reduced);
                 HOperatorSet.Threshold(reduced, out thresholdRegion, thresholdMin, thresholdMax);
@@ -397,6 +429,106 @@ namespace Plugin.FastDefectCoat.Core.Detection
         /// <summary>
         /// 将山丘缺陷网格区域转换为候选缺陷。坐标映射与网格边界映射保持一致。
         /// </summary>
+        private sealed class PreparedCandidate
+        {
+            public HObject Region;
+            public HObject DarkRegion;
+            public HObject LightRegion;
+            public double AreaPx;
+            public double Row;
+            public double Col;
+            public double WidthPx;
+            public double HeightPx;
+        }
+
+        /// <summary>单候选掩码 Region / 亮暗子区 / 几何量准备（互不依赖，多候选时可并行）。</summary>
+        private static PreparedCandidate PrepareCandidate(GraySurfaceData data, GrayRefinedDefectRegion rr, GrayHillInputPlan plan)
+        {
+            if (rr == null) return null;
+            HObject region = null;
+            HObject darkRegion = null;
+            HObject lightRegion = null;
+            try
+            {
+                // 所有来源统一使用合并后的真实工作尺度掩码映射为源图 Region（真实轮廓，不再用 bbox 近似）
+                region = BuildRefinedMaskRegion(data, rr);
+                if (plan.HasRotatedRoi && plan.RoiRegion != null && GrayHillInputPlanner.HasRegion(region))
+                {
+                    HObject clipped = null;
+                    HOperatorSet.Intersection(region, plan.RoiRegion, out clipped);
+                    region.Dispose();
+                    region = clipped;
+                }
+                if (plan.MaskRegion != null && GrayHillInputPlanner.HasRegion(plan.MaskRegion))
+                {
+                    HObject diff = null;
+                    HOperatorSet.Difference(region, plan.MaskRegion, out diff);
+                    region.Dispose();
+                    region = diff;
+                }
+                if (!GrayHillInputPlanner.HasRegion(region)) return null;
+                if (rr.LightMaskRuns != null || rr.DarkMaskRuns != null)
+                {
+                    // 复合候选按所有成员极性掩码拆分亮/暗子区，被吸收成员不再丢失极性归属
+                    lightRegion = BuildMaskRegion(data, rr, rr.LightMaskRuns, false);
+                    darkRegion = BuildMaskRegion(data, rr, rr.DarkMaskRuns, false);
+                    ClipRegionInPlace(ref lightRegion, region);
+                    ClipRegionInPlace(ref darkRegion, region);
+                    // 成员掩码重叠像素归代表极性，保证亮/暗子区互斥且并集覆盖整个候选
+                    if (rr.IsLight) ClipRegionDifferenceInPlace(ref darkRegion, lightRegion);
+                    else ClipRegionDifferenceInPlace(ref lightRegion, darkRegion);
+                }
+                else if (rr.IsLight)
+                {
+                    lightRegion = region.CopyObj(1, -1);
+                    HOperatorSet.GenEmptyRegion(out darkRegion);
+                }
+                else
+                {
+                    darkRegion = region.CopyObj(1, -1);
+                    HOperatorSet.GenEmptyRegion(out lightRegion);
+                }
+
+                HOperatorSet.AreaCenter(region, out HTuple areaTuple, out HTuple rowTuple, out HTuple colTuple);
+                double areaPx = areaTuple.TupleLength() == 0 ? 0 : areaTuple.D;
+                double row = rowTuple.TupleLength() == 0 ? 0 : rowTuple.D;
+                double col = colTuple.TupleLength() == 0 ? 0 : colTuple.D;
+                // 显示/定位中心优先使用源图分辨率核心能量中心；面积中心仅作旧路径兜底
+                if (rr.HasGeometry)
+                {
+                    row = rr.CenterRow;
+                    col = rr.CenterCol;
+                }
+                HOperatorSet.SmallestRectangle1(region, out HTuple row1, out HTuple col1, out HTuple row2, out HTuple col2);
+                if (row1.TupleLength() == 0 || col1.TupleLength() == 0
+                    || row2.TupleLength() == 0 || col2.TupleLength() == 0)
+                    return null;
+                double widthPx = Math.Max(0, col2.D - col1.D + 1);
+                double heightPx = Math.Max(0, row2.D - row1.D + 1);
+                PreparedCandidate prepared = new PreparedCandidate
+                {
+                    Region = region,
+                    DarkRegion = darkRegion,
+                    LightRegion = lightRegion,
+                    AreaPx = areaPx,
+                    Row = row,
+                    Col = col,
+                    WidthPx = widthPx,
+                    HeightPx = heightPx
+                };
+                region = null;
+                darkRegion = null;
+                lightRegion = null;
+                return prepared;
+            }
+            finally
+            {
+                region?.Dispose();
+                darkRegion?.Dispose();
+                lightRegion?.Dispose();
+            }
+        }
+
         private static void AppendCandidates(
             DefectDetectResult result,
             GraySurfaceData data,
@@ -411,139 +543,125 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 || data.SourceWidth <= 0 || data.SourceHeight <= 0) return;
             if (refinedRegions == null || refinedRegions.Count == 0) return;
 
-            List<HObject> resultParts = new List<HObject>(refinedRegions.Count);
-            List<HObject> darkParts = new List<HObject>(refinedRegions.Count);
-            List<HObject> lightParts = new List<HObject>(refinedRegions.Count);
-            foreach (GrayRefinedDefectRegion rr in refinedRegions)
+            int regionCount = refinedRegions.Count;
+            PreparedCandidate[] prepared = new PreparedCandidate[regionCount];
+            if (regionCount >= 4)
             {
-                if (rr == null) continue;
-                HObject region = null;
-                HObject darkRegion = null;
-                HObject lightRegion = null;
-                try
+                // 候选掩码/几何准备互相独立：并行构造后按原顺序回收，保证候选编号与日志顺序不变
+                int degree = Math.Min(4, regionCount);
+                System.Threading.Tasks.Parallel.For(0, regionCount,
+                    new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = degree },
+                    i => { prepared[i] = PrepareCandidate(data, refinedRegions[i], plan); });
+            }
+            else
+            {
+                for (int i = 0; i < regionCount; i++)
+                    prepared[i] = PrepareCandidate(data, refinedRegions[i], plan);
+            }
+
+            List<HObject> resultParts = new List<HObject>(regionCount);
+            List<HObject> darkParts = new List<HObject>(regionCount);
+            List<HObject> lightParts = new List<HObject>(regionCount);
+            try
+            {
+                for (int i = 0; i < regionCount; i++)
                 {
-                    // 所有来源统一使用合并后的真实工作尺度掩码映射为源图 Region（真实轮廓，不再用 bbox 近似）
-                    region = BuildRefinedMaskRegion(data, rr);
-                    if (plan.HasRotatedRoi && plan.RoiRegion != null && GrayHillInputPlanner.HasRegion(region))
+                    GrayRefinedDefectRegion rr = refinedRegions[i];
+                    PreparedCandidate pc = prepared[i];
+                    if (rr == null || pc == null) continue;
+                    prepared[i] = null;
+                    HObject region = pc.Region;
+                    HObject darkRegion = pc.DarkRegion;
+                    HObject lightRegion = pc.LightRegion;
+                    pc.Region = null;
+                    pc.DarkRegion = null;
+                    pc.LightRegion = null;
+                    try
                     {
-                        HObject clipped = null;
-                        HOperatorSet.Intersection(region, plan.RoiRegion, out clipped);
-                        region.Dispose();
-                        region = clipped;
-                    }
-                    if (plan.MaskRegion != null && GrayHillInputPlanner.HasRegion(plan.MaskRegion))
-                    {
-                        HObject diff = null;
-                        HOperatorSet.Difference(region, plan.MaskRegion, out diff);
-                        region.Dispose();
-                        region = diff;
-                    }
-                    if (!GrayHillInputPlanner.HasRegion(region)) continue;
-                    if (rr.LightMaskRuns != null || rr.DarkMaskRuns != null)
-                    {
-                        // 复合候选按所有成员极性掩码拆分亮/暗子区，被吸收成员不再丢失极性归属
-                        lightRegion = BuildMaskRegion(data, rr, rr.LightMaskRuns, false);
-                        darkRegion = BuildMaskRegion(data, rr, rr.DarkMaskRuns, false);
-                        ClipRegionInPlace(ref lightRegion, region);
-                        ClipRegionInPlace(ref darkRegion, region);
-                        // 成员掩码重叠像素归代表极性，保证亮/暗子区互斥且并集覆盖整个候选
-                        if (rr.IsLight) ClipRegionDifferenceInPlace(ref darkRegion, lightRegion);
-                        else ClipRegionDifferenceInPlace(ref lightRegion, darkRegion);
-                    }
-                    else if (rr.IsLight)
-                    {
-                        lightRegion = region.CopyObj(1, -1);
-                        HOperatorSet.GenEmptyRegion(out darkRegion);
-                    }
-                    else
-                    {
-                        darkRegion = region.CopyObj(1, -1);
-                        HOperatorSet.GenEmptyRegion(out lightRegion);
-                    }
+                        double areaPx = pc.AreaPx;
+                        double row = pc.Row;
+                        double col = pc.Col;
+                        double widthPx = pc.WidthPx;
+                        double heightPx = pc.HeightPx;
 
-                    HOperatorSet.AreaCenter(region, out HTuple areaTuple, out HTuple rowTuple, out HTuple colTuple);
-                    double areaPx = areaTuple.TupleLength() == 0 ? 0 : areaTuple.D;
-                    double row = rowTuple.TupleLength() == 0 ? 0 : rowTuple.D;
-                    double col = colTuple.TupleLength() == 0 ? 0 : colTuple.D;
-                    // 显示/定位中心优先使用源图分辨率核心能量中心；面积中心仅作旧路径兜底
-                    if (rr.HasGeometry)
-                    {
-                        row = rr.CenterRow;
-                        col = rr.CenterCol;
+                        double signedPeak = rr.SignedPeak;
+                        if (Math.Abs(signedPeak) < 1e-9)
+                            signedPeak = rr.IsLight ? 1 : -1;
+                        bool isBright = signedPeak >= 0;
+                        string polarity = isBright ? "亮缺陷" : "暗缺陷";
+
+                        double width = widthPx * pixelToMmH;
+                        double height = heightPx * pixelToMmV;
+                        double areaMm = areaPx * pixelToMmH * pixelToMmV;
+                        double length = Math.Max(width, height);
+                        double shortSide = Math.Min(width, height);
+
+                        // 裁剪小图与灰度均值移出检测热路径，由 ResultDetailMaterializer 按需补算
+                        // 掩码 Region 直接移交候选对象，避免逐个候选二次复制
+                        DefectCandidate candidate = new DefectCandidate
+                        {
+                            Index = result.Candidates.Count + 1,
+                            Polarity = polarity,
+                            Region = region,
+                            CropImage = null,
+                            DarkRegion = darkRegion,
+                            LightRegion = lightRegion,
+                            InvalidRegion = plan.MaskRegion == null ? null : plan.MaskRegion.CopyObj(1, -1),
+                            WidthPx = widthPx,
+                            HeightPx = heightPx,
+                            PixelToMmH = pixelToMmH,
+                            PixelToMmV = pixelToMmV,
+                            ReferenceGray = DefaultReferenceGray
+                        };
+                        region = null;
+                        darkRegion = null;
+                        lightRegion = null;
+                        WriteBaseFeatures(candidate, areaMm, areaPx, length, shortSide, height, width,
+                            heightPx, widthPx, row, col, polarity);
+                        // 三维统计与候选来源写入候选特征袋，供 Fast 规则特征提取
+                        candidate.Features.Set("peak_height", rr.PeakHeight);
+                        candidate.Features.Set("signed_peak", rr.SignedPeak);
+                        candidate.Features.Set("hill_cells", rr.HillCells);
+                        candidate.Features.Set("weak_spot", rr.Source == GrayRefinedRegionSource.WeakBlob ? 1 : 0);
+                        candidate.Features.Set("region_source", (double)(int)rr.Source);
+                        candidate.Features.Set("score", rr.Score);
+                        // 显示几何（旋转矩形 + 圆心）写入特征袋，供主图叠加与批量导出共用同一口径
+                        if (rr.HasGeometry)
+                        {
+                            candidate.Features.Set(GrayDefectGeometryRefiner.ValidKey, 1);
+                            candidate.Features.Set(GrayDefectGeometryRefiner.CenterRowKey, rr.CenterRow);
+                            candidate.Features.Set(GrayDefectGeometryRefiner.CenterColKey, rr.CenterCol);
+                            candidate.Features.Set(GrayDefectGeometryRefiner.RectRowKey, rr.RectRow);
+                            candidate.Features.Set(GrayDefectGeometryRefiner.RectColKey, rr.RectCol);
+                            candidate.Features.Set(GrayDefectGeometryRefiner.RectPhiKey, rr.RectPhi);
+                            candidate.Features.Set(GrayDefectGeometryRefiner.RectLength1Key, rr.RectLength1);
+                            candidate.Features.Set(GrayDefectGeometryRefiner.RectLength2Key, rr.RectLength2);
+                        }
+                        result.Candidates.Add(candidate);
+                        if (GrayHillInputPlanner.HasRegion(candidate.Region)) resultParts.Add(candidate.Region);
+                        if (GrayHillInputPlanner.HasRegion(candidate.DarkRegion)) darkParts.Add(candidate.DarkRegion);
+                        if (GrayHillInputPlanner.HasRegion(candidate.LightRegion)) lightParts.Add(candidate.LightRegion);
+                        result.DebugLogs.Add(string.Format(
+                            "候选#{0}：{1} Area={2:F2}px² L={3:F2} W={4:F2} PeakH={5:F3} Row={6:F2} Col={7:F2} Score={8:F3}",
+                            candidate.Index, polarity, areaPx, length, shortSide, rr.PeakHeight, row, col, rr.Score));
                     }
-                    HOperatorSet.SmallestRectangle1(region, out HTuple row1, out HTuple col1, out HTuple row2, out HTuple col2);
-                    if (row1.TupleLength() == 0 || col1.TupleLength() == 0
-                        || row2.TupleLength() == 0 || col2.TupleLength() == 0)
-                        continue;
-                    double widthPx = Math.Max(0, col2.D - col1.D + 1);
-                    double heightPx = Math.Max(0, row2.D - row1.D + 1);
-
-                    double signedPeak = rr.SignedPeak;
-                    if (Math.Abs(signedPeak) < 1e-9)
-                        signedPeak = rr.IsLight ? 1 : -1;
-                    bool isBright = signedPeak >= 0;
-                    string polarity = isBright ? "亮缺陷" : "暗缺陷";
-
-                    double width = widthPx * pixelToMmH;
-                    double height = heightPx * pixelToMmV;
-                    double areaMm = areaPx * pixelToMmH * pixelToMmV;
-                    double length = Math.Max(width, height);
-                    double shortSide = Math.Min(width, height);
-
-                    // 裁剪小图与灰度均值移出检测热路径，由 ResultDetailMaterializer 按需补算
-                    // 掩码 Region 直接移交候选对象，避免逐个候选二次复制
-                    DefectCandidate candidate = new DefectCandidate
+                    finally
                     {
-                        Index = result.Candidates.Count + 1,
-                        Polarity = polarity,
-                        Region = region,
-                        CropImage = null,
-                        DarkRegion = darkRegion,
-                        LightRegion = lightRegion,
-                        InvalidRegion = plan.MaskRegion == null ? null : plan.MaskRegion.CopyObj(1, -1),
-                        WidthPx = widthPx,
-                        HeightPx = heightPx,
-                        PixelToMmH = pixelToMmH,
-                        PixelToMmV = pixelToMmV,
-                        ReferenceGray = DefaultReferenceGray
-                    };
-                    region = null;
-                    darkRegion = null;
-                    lightRegion = null;
-                    WriteBaseFeatures(candidate, areaMm, areaPx, length, shortSide, height, width,
-                        heightPx, widthPx, row, col, polarity);
-                    // 三维统计与候选来源写入候选特征袋，供 Fast 规则特征提取
-                    candidate.Features.Set("peak_height", rr.PeakHeight);
-                    candidate.Features.Set("signed_peak", rr.SignedPeak);
-                    candidate.Features.Set("hill_cells", rr.HillCells);
-                    candidate.Features.Set("weak_spot", rr.Source == GrayRefinedRegionSource.WeakBlob ? 1 : 0);
-                    candidate.Features.Set("region_source", (double)(int)rr.Source);
-                    candidate.Features.Set("score", rr.Score);
-                    // 显示几何（旋转矩形 + 圆心）写入特征袋，供主图叠加与批量导出共用同一口径
-                    if (rr.HasGeometry)
-                    {
-                        candidate.Features.Set(GrayDefectGeometryRefiner.ValidKey, 1);
-                        candidate.Features.Set(GrayDefectGeometryRefiner.CenterRowKey, rr.CenterRow);
-                        candidate.Features.Set(GrayDefectGeometryRefiner.CenterColKey, rr.CenterCol);
-                        candidate.Features.Set(GrayDefectGeometryRefiner.RectRowKey, rr.RectRow);
-                        candidate.Features.Set(GrayDefectGeometryRefiner.RectColKey, rr.RectCol);
-                        candidate.Features.Set(GrayDefectGeometryRefiner.RectPhiKey, rr.RectPhi);
-                        candidate.Features.Set(GrayDefectGeometryRefiner.RectLength1Key, rr.RectLength1);
-                        candidate.Features.Set(GrayDefectGeometryRefiner.RectLength2Key, rr.RectLength2);
+                        region?.Dispose();
+                        darkRegion?.Dispose();
+                        lightRegion?.Dispose();
                     }
-                    result.Candidates.Add(candidate);
-                    if (GrayHillInputPlanner.HasRegion(candidate.Region)) resultParts.Add(candidate.Region);
-                    if (GrayHillInputPlanner.HasRegion(candidate.DarkRegion)) darkParts.Add(candidate.DarkRegion);
-                    if (GrayHillInputPlanner.HasRegion(candidate.LightRegion)) lightParts.Add(candidate.LightRegion);
-                    result.DebugLogs.Add(string.Format(
-                        "候选#{0}：{1} Area={2:F2}px² L={3:F2} W={4:F2} PeakH={5:F3} Row={6:F2} Col={7:F2} Score={8:F3}",
-                        candidate.Index, polarity, areaPx, length, shortSide, rr.PeakHeight, row, col, rr.Score));
                 }
-                finally
+            }
+            finally
+            {
+                for (int i = 0; i < regionCount; i++)
                 {
-                    region?.Dispose();
-                    darkRegion?.Dispose();
-                    lightRegion?.Dispose();
+                    PreparedCandidate pc = prepared[i];
+                    if (pc == null) continue;
+                    pc.Region?.Dispose();
+                    pc.DarkRegion?.Dispose();
+                    pc.LightRegion?.Dispose();
                 }
             }
             // 所有候选掩码收集后一次 union1 合并输出区域，替代逐候选多次 Union2 的累积拷贝

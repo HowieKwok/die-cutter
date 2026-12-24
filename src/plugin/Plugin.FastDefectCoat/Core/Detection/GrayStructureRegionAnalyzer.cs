@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Threading;
 using Plugin.FastDefectCoat.Core.Visualization;
@@ -13,6 +13,17 @@ namespace Plugin.FastDefectCoat.Core.Detection
     /// </summary>
     internal static class GrayStructureRegionAnalyzer
     {
+        [ThreadStatic] private static int[] tlsLabels;
+        [ThreadStatic] private static sbyte[] tlsPolarity;
+        [ThreadStatic] private static float[] tlsAbsH;
+        [ThreadStatic] private static float[] tlsElev;
+        [ThreadStatic] private static bool[] tlsIsMaxCell;
+        [ThreadStatic] private static bool[] tlsVisited;
+        [ThreadStatic] private static int[] tlsQueue;
+        [ThreadStatic] private static List<int> tlsSeedPolarity;
+        [ThreadStatic] private static List<int> tlsSeedType;
+        [ThreadStatic] private static List<double> tlsSeedPeakAbs;
+        [ThreadStatic] private static int[] tlsHeapBuf;
         /// <summary>线状种子最小跨截面真实灰度落差（工作灰度级）。</summary>
         public const double MinLineSeedContrastGray = 2.0;
         /// <summary>上下贴边强局部边缘缺陷最小灰度落差（工作灰度级，保留原有强贴边判定）。</summary>
@@ -59,10 +70,11 @@ namespace Plugin.FastDefectCoat.Core.Detection
             private int[] heap;
             private int count;
 
-            public CellHeap(float[] keys, int capacity)
+            public CellHeap(float[] keys, int capacity, int[] buffer = null)
             {
                 this.keys = keys;
-                heap = new int[Math.Max(4, capacity)];
+                int need = Math.Max(4, capacity);
+                heap = buffer != null && buffer.Length >= need ? buffer : new int[need];
             }
 
             public int Count { get { return count; } }
@@ -121,7 +133,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
             GrayHillMergeDiagnostics diagnostics, GrayHillDefectOptions hillOptions = null)
         {
             int n = gw * gh;
-            int[] labels = new int[n];
+            int[] labels = tlsLabels;
+            if (labels == null || labels.Length != n) { labels = new int[n]; tlsLabels = labels; }
+            Array.Clear(labels, 0, n);
             GrayStructureGrid grid = data == null ? null : data.StructureGrid;
             if (grid == null || signedH == null || gw <= 0 || gh <= 0)
                 return labels;
@@ -140,9 +154,14 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (double.IsNaN(minBlobSeedContrast) || double.IsInfinity(minBlobSeedContrast) || minBlobSeedContrast < 0)
                 minBlobSeedContrast = MinBlobSeedContrastGray;
 
-            sbyte[] polarity = new sbyte[n];
-            float[] absH = new float[n];
-            float[] elev = new float[n];
+            sbyte[] polarity = tlsPolarity;
+            if (polarity == null || polarity.Length != n) { polarity = new sbyte[n]; tlsPolarity = polarity; }
+            Array.Clear(polarity, 0, n);
+            float[] absH = tlsAbsH;
+            if (absH == null || absH.Length != n) { absH = new float[n]; tlsAbsH = absH; }
+            float[] elev = tlsElev;
+            if (elev == null || elev.Length != n) { elev = new float[n]; tlsElev = elev; }
+            Array.Clear(elev, 0, n);
             for (int i = 0; i < n; i++)
             {
                 if (blocked[i])
@@ -158,7 +177,9 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 elev[i] = ah;
             }
 
-            bool[] isMaxCell = new bool[n];
+            bool[] isMaxCell = tlsIsMaxCell;
+            if (isMaxCell == null || isMaxCell.Length != n) { isMaxCell = new bool[n]; tlsIsMaxCell = isMaxCell; }
+            Array.Clear(isMaxCell, 0, n);
             for (int r = 0; r < gh; r++)
             {
                 if ((r & 31) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -187,11 +208,20 @@ namespace Plugin.FastDefectCoat.Core.Detection
                 }
             }
 
-            bool[] visited = new bool[n];
-            int[] queue = new int[n];
-            List<int> seedPolarity = new List<int>();
-            List<int> seedType = new List<int>();
-            List<double> seedPeakAbs = new List<double>();
+            bool[] visited = tlsVisited;
+            if (visited == null || visited.Length != n) { visited = new bool[n]; tlsVisited = visited; }
+            Array.Clear(visited, 0, n);
+            int[] queue = tlsQueue;
+            if (queue == null || queue.Length != n) { queue = new int[n]; tlsQueue = queue; }
+            List<int> seedPolarity = tlsSeedPolarity;
+            if (seedPolarity == null) { seedPolarity = new List<int>(); tlsSeedPolarity = seedPolarity; }
+            seedPolarity.Clear();
+            List<int> seedType = tlsSeedType;
+            if (seedType == null) { seedType = new List<int>(); tlsSeedType = seedType; }
+            seedType.Clear();
+            List<double> seedPeakAbs = tlsSeedPeakAbs;
+            if (seedPeakAbs == null) { seedPeakAbs = new List<double>(); tlsSeedPeakAbs = seedPeakAbs; }
+            seedPeakAbs.Clear();
             int seedCount = 0;
             for (int start = 0; start < n; start++)
             {
@@ -356,7 +386,10 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (seedCount == 0) return labels;
 
             // 高度优先泛洪：同极性 + 结构类型一致 + 切线连续（交叉/低确定性放宽）
-            CellHeap heap = new CellHeap(absH, n + seedCount);
+            int heapNeed = Math.Max(4, n + seedCount);
+            int[] heapBuf = tlsHeapBuf;
+            if (heapBuf == null || heapBuf.Length < heapNeed) { heapBuf = new int[heapNeed]; tlsHeapBuf = heapBuf; }
+            CellHeap heap = new CellHeap(absH, heapNeed, heapBuf);
             for (int i = 0; i < n; i++)
                 if (labels[i] > 0) heap.Push(i);
             double maxCosTurn = Math.Cos(2.0 * MaxGrowTurnDegrees * Math.PI / 180.0);

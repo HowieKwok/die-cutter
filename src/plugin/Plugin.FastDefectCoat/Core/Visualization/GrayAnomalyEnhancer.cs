@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -748,6 +748,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
         private static bool nativeStructureAvailable;
         private static bool nativeUnifiedAvailable;
         private static bool nativeExactBlurAvailable;
+        private static bool nativeMeanAvailable;
         private static readonly object NativeLoadLock = new object();
 
         [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -764,6 +765,72 @@ namespace Plugin.FastDefectCoat.Core.Visualization
 
         [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int fd_algo_abi_version();
+
+        [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern double fd_roi_mean_byte(IntPtr gray, int width, int height, int stride);
+
+        [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int fd_box_blur3_exact_batch(IntPtr src, int taskCount, int w, int h,
+            IntPtr[] dsts, IntPtr[] bufAs, IntPtr[] bufBs, int[] sizes);
+
+        /// <summary>批量精确盒式模糊：多尺度任务按行/列统一并行，单任务结果与 TryBoxBlur3Exact 逐位一致。</summary>
+        public static bool TryBoxBlur3ExactBatch(float[] src, int w, int h,
+            float[][] dsts, float[][] bufAs, float[][] bufBs, int[] sizes, int taskCount)
+        {
+            if (!EnsureNative() || !nativeExactBlurAvailable) return false;
+            if (src == null || dsts == null || bufAs == null || bufBs == null || sizes == null
+                || taskCount <= 0 || taskCount > dsts.Length || taskCount > bufAs.Length
+                || taskCount > bufBs.Length || taskCount > sizes.Length) return false;
+            List<GCHandle> handles = new List<GCHandle>(taskCount * 3 + 1);
+            IntPtr[] dstPtrs = new IntPtr[taskCount];
+            IntPtr[] bufAPtrs = new IntPtr[taskCount];
+            IntPtr[] bufBPtrs = new IntPtr[taskCount];
+            try
+            {
+                for (int t = 0; t < taskCount; t++)
+                {
+                    if (dsts[t] == null || bufAs[t] == null || bufBs[t] == null) return false;
+                    GCHandle hd = GCHandle.Alloc(dsts[t], GCHandleType.Pinned);
+                    handles.Add(hd);
+                    dstPtrs[t] = hd.AddrOfPinnedObject();
+                    GCHandle ha = GCHandle.Alloc(bufAs[t], GCHandleType.Pinned);
+                    handles.Add(ha);
+                    bufAPtrs[t] = ha.AddrOfPinnedObject();
+                    GCHandle hb = GCHandle.Alloc(bufBs[t], GCHandleType.Pinned);
+                    handles.Add(hb);
+                    bufBPtrs[t] = hb.AddrOfPinnedObject();
+                }
+                GCHandle hs = GCHandle.Alloc(src, GCHandleType.Pinned);
+                handles.Add(hs);
+                int rc = fd_box_blur3_exact_batch(hs.AddrOfPinnedObject(), taskCount, w, h,
+                    dstPtrs, bufAPtrs, bufBPtrs, sizes);
+                return rc == 0;
+            }
+            catch (EntryPointNotFoundException) { nativeExactBlurAvailable = false; return false; }
+            catch (DllNotFoundException) { return false; }
+            finally
+            {
+                for (int i = 0; i < handles.Count; i++)
+                    if (handles[i].IsAllocated) handles[i].Free();
+            }
+        }
+
+        /// <summary>原生 AVX2 快速计算 ROI 字节灰度均值；仅支持零拷贝 byte 指针视图，失败返回 false 由调用方回退 HALCON。</summary>
+        public static bool TryComputeRoiByteMean(GrayRoiSource source, out double mean)
+        {
+            mean = 0;
+            if (source == null || !source.HasNativePointer || source.PixelIsFloat) return false;
+            if (!EnsureNative() || !nativeMeanAvailable) return false;
+            try
+            {
+                double value = fd_roi_mean_byte(source.PixelPointer, source.Width, source.Height, source.Stride);
+                if (double.IsNaN(value) || double.IsInfinity(value) || value < 0) return false;
+                mean = value;
+                return true;
+            }
+            catch (EntryPointNotFoundException) { nativeMeanAvailable = false; return false; }
+            catch (DllNotFoundException) { return false; }
+        }
 
         [DllImport("FastDefectCoatAlgo.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int fd_gray_analyze_v2(IntPtr gray, int isFloat, int srcW, int srcH, int srcStride,
@@ -849,6 +916,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                     nativeStructureAvailable = false;
                     nativeUnifiedAvailable = false;
                     nativeExactBlurAvailable = false;
+                    nativeMeanAvailable = false;
                     if (nativeAvailable)
                     {
                         try
@@ -857,6 +925,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                             nativeStructureAvailable = abiVersion >= 2;
                             nativeUnifiedAvailable = abiVersion >= 3;
                             nativeExactBlurAvailable = abiVersion >= 3;
+                            nativeMeanAvailable = abiVersion >= 3;
                                 }
                         catch (EntryPointNotFoundException)
                         {
@@ -872,6 +941,13 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 }
                 return nativeAvailable;
             }
+        }
+
+        private static bool HasByteInput(GrayRoiSource source, bool hasBytes, int pixelCount)
+        {
+            if (hasBytes) return true;
+            if (source == null || source.PixelIsFloat) return false;
+            return source.HasNativePointer;
         }
 
         private static void PinArray(Array arr, List<GCHandle> handles, out IntPtr ptr)
@@ -928,6 +1004,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
                 colProfile = new float[workW];
             }
             int maskCount = localMasks == null ? 0 : localMasks.Count;
+            bool allValidPixels = maskCount == 0 && HasByteInput(source, hasBytes, width * height);
             int[] maskArr = null;
             if (maskCount > 0)
             {
@@ -1027,6 +1104,7 @@ namespace Plugin.FastDefectCoat.Core.Visualization
             frame.Height = workH;
             return new GrayFeatureResult
             {
+                AllValid = allValidPixels,
                 Feature = frame.CombinedZ,
                 HeightMap = frame.CombinedHeight,
                 DetectHeightMap = frame.CombinedHeight,

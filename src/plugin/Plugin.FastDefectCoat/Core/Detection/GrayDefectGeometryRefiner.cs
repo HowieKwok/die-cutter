@@ -46,7 +46,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             if (regions.Count >= 4)
             {
                 // 各候选几何精修互相独立：并行处理以缩短多候选图像的插件耗时
-                int degree = Math.Min(8, regions.Count);
+                int degree = Math.Min(Environment.ProcessorCount, regions.Count);
                 System.Threading.Tasks.Parallel.For(0, regions.Count,
                     new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = degree }, i =>
                 {

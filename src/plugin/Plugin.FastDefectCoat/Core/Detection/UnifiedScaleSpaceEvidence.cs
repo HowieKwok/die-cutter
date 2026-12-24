@@ -580,7 +580,7 @@ namespace Plugin.FastDefectCoat.Core.Detection
             return true;
         }
 
-        private static double TopTenMean(double[] values, int count)
+        internal static double TopTenMean(double[] values, int count)
         {
             if (values == null || count <= 0) return 0;
             int top = Math.Max(1, (count + 9) / 10);
