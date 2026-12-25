@@ -226,7 +226,7 @@ namespace Frame_Core.业务类
                 return false;
 
             paramsFindIntersection.ho_Image = imageInfo.ho_image;
-            paramsFindIntersection.m_bUsePositionFollow = follow;
+            paramsFindIntersection.m_bUsePositionFollow = true;
             paramsFindIntersection.m_fBaseCol = Point基准.Col;
             paramsFindIntersection.m_fBaseRow = Point基准.Row;
             paramsFindIntersection.m_fBaseAngle = 0;
