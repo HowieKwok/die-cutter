@@ -610,13 +610,27 @@ namespace Mef_VisionFrame
                     }
                 }
 
-                // 明细落盘：这一帧检出的每个缺陷一行（没有缺陷时为空表，与激光一致）
+                // 明细落盘：这一帧检出的每个缺陷一行；帧级回传结论插到帧号后一列（index 2）。
+                List<List<RowData>> defectRows = product.productDataResult.DefectData;
+                ResultType defectVerdictType = verdict == Frame_Core.业务参数类.FrameSettlementState.Ng ? ResultType.NG
+                    : verdict == Frame_Core.业务参数类.FrameSettlementState.Review ? ResultType.Warn : ResultType.OK;
+                string defectVerdictText = VerdictToText(verdict);
+                foreach (List<RowData> row in defectRows)
+                {
+                    row.Insert(2, new RowData { dataStr = defectVerdictText, resultType = defectVerdictType });
+                }
+                // 无缺陷帧补一行占位：停用独立回传 CSV 后，OK 帧结论在明细表里也得有一行承载。
+                if (defectRows.Count == 0)
+                {
+                    defectRows.Add(BuildDefectPlaceholderRow(frameId, window.m_nProductID, defectVerdictText, isNG, defectVerdictType));
+                }
+
                 string detailPath = role == CamRole.模切主相机 ? Data.Station1_ALineCamPath_Defect : Data.Station1_BLineCamPath_Defect;
-                FileOperationCSV.WriteData_CSV(detailPath, Data.Station1_DefectTitle.ToArray(), product.productDataResult.DefectData, Service_Camera.GetCam_Name(camIndex));
+                FileOperationCSV.WriteData_CSV(detailPath, Data.Station1_DefectTitle.ToArray(), defectRows, Service_Camera.GetCam_Name(camIndex));
 
                 // 右侧"EA 缺陷明细"面板：与 CSV 同一批行，界面线程取走显示
                 QueuePackage<List<RowData>> detailQueue = role == CamRole.模切主相机 ? Data.UpCamDefectShowQueue : Data.DownCamDefectShowQueue;
-                foreach (List<RowData> row in product.productDataResult.DefectData)
+                foreach (List<RowData> row in defectRows)
                 {
                     detailQueue.Enqueue(row, 200);
                 }
