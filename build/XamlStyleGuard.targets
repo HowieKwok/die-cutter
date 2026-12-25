@@ -111,6 +111,10 @@
     <XamlStyleBaseline Include="src\plugin\Plugin.CACRunCalibration\WPF架构\WPFRunCalibration.xaml" />
     <XamlStyleBaseline Include="src\plugin\Plugin.DefectCoat\Views\ClassifyResultWindow.xaml" />
     <XamlStyleBaseline Include="src\plugin\Plugin.DefectCoat\WPF架构\DefectCoatUser.xaml" />
+    <XamlStyleBaseline Include="src\plugin\Plugin.BatchDefectCoat\Views\ClassifyResultWindow.xaml" />
+    <XamlStyleBaseline Include="src\plugin\Plugin.BatchDefectCoat\WPF架构\BatchDefectCoatUser.xaml" />
+    <XamlStyleBaseline Include="src\plugin\Plugin.FastDefectCoat\Views\ClassifyResultWindow.xaml" />
+    <XamlStyleBaseline Include="src\plugin\Plugin.FastDefectCoat\WPF架构\FastDefectCoatUser.xaml" />
     <XamlStyleBaseline Include="src\plugin\Plugin.FindIntersection\WPF架构\FindIntersectionWpfView.xaml" />
     <XamlStyleBaseline Include="src\plugin\Plugin.ReusableMeasureDetect\WPF架构\ReusableMeasureDetectUser.xaml" />
     <XamlStyleBaseline Include="src\plugin\Plugin.TemplateMatch\WPF架构\TemplateMatchUser.xaml" />

@@ -158,6 +158,7 @@ namespace DevMgmt.Cameras
                     SetFieldIsShow(cameraParameter, nameof(CameraParameterBase.Port), true);
                     SetFieldIsShow(cameraParameter, nameof(CameraParameterBase.ImageWidth), true);
                     SetFieldIsShow(cameraParameter, nameof(CameraParameterBase.ImageHeight), true);
+                    SetFieldIsShow(cameraParameter, nameof(CameraParameterBase.StitchPoolCount), true);
                 }
 
                 // 5. 线扫/采集卡类相机专属字段
@@ -177,6 +178,7 @@ namespace DevMgmt.Cameras
                     SetFieldIsShow(cameraParameter, nameof(CameraParameterBase.Port), true);
                     SetFieldIsShow(cameraParameter, nameof(CameraParameterBase.ImageWidth), true);
                     SetFieldIsShow(cameraParameter, nameof(CameraParameterBase.ImageHeight), true);
+                    SetFieldIsShow(cameraParameter, nameof(CameraParameterBase.StitchPoolCount), true);
                 }
             }
             catch (Exception ex)

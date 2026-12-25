@@ -1,4 +1,5 @@
-﻿using Plugin.DefectCoat.Models;
+﻿using Plugin.DefectCoat.Core.Visualization;
+using Plugin.DefectCoat.Models;
 using HalconDotNet;
 using System;
 using System.Reflection;
@@ -42,6 +43,9 @@ namespace Plugin.DefectCoat.Services
 
         /// <summary>候选结果 Region 引用，用于红色叠加显示；释放权属于 Params/检测结果。</summary>
         private HObject resultRegion;
+
+        /// <summary>山丘判定合并缺陷 Region（本类拥有释放权）。</summary>
+        private HObject hillRegion;
 
         /// <summary>当前检测 ROI 扣除屏蔽区后的灰度均值，仅用于鼠标状态栏显示。</summary>
         private HTuple grayMean=0;
@@ -89,6 +93,27 @@ namespace Plugin.DefectCoat.Services
             ShowImage(parameters.ho_Image, fit);
         }
 
+        /// <summary>
+        /// 自动同步 ViewROI 框与参数：图像变化时重载图像，否则只刷新 ROI 显示和坐标，
+        /// 供宿主执行回调、打开统计窗等路径调用，避免必须点击“绘制/刷新ROI”按钮。
+        /// </summary>
+        public void SyncRoiFromParams(ParamsDefectCoat parameters)
+        {
+            if (disposed || parameters == null) return;
+            bool imageChanged = !ReferenceEquals(image, parameters.ho_Image) || !HasObject(image);
+            if (imageChanged)
+            {
+                RefreshFromParams(parameters, true);
+                return;
+            }
+            SetViewRoiVisible(parameters.ShowViewRoi);
+            if (parameters.ShowViewRoi)
+            {
+                EnsureRectangle(parameters);
+                Repaint();
+            }
+        }
+
         /// <summary>显示主图。传入图像只保存引用，不 CopyObj，不 Dispose。</summary>
         public void ShowImage(HObject hoImage, bool fit)
         {
@@ -115,6 +140,11 @@ namespace Plugin.DefectCoat.Services
             roiRegion = null;
             maskRegion = null;
             resultRegion = null;
+            if (hillRegion != null)
+            {
+                try { hillRegion.Dispose(); } catch { }
+                hillRegion = null;
+            }
             viewCtrl.ho_Image = null;
             viewCtrl.ho_Image_Changed = null;
             try
@@ -148,6 +178,51 @@ namespace Plugin.DefectCoat.Services
             maskRegion = null;
             resultRegion = null;
             Repaint();
+        }
+
+        /// <summary>更新主图上的山丘判定合并缺陷叠加区域；由适配器持有 Region 生命周期。</summary>
+        public void ShowHillDefectOverlay(GrayHillDefectOverlay overlay)
+        {
+            if (disposed) return;
+            HObject old = hillRegion;
+            hillRegion = BuildHillDefectRegion(overlay);
+            try { old?.Dispose(); } catch { }
+            Repaint();
+        }
+
+        private static HObject BuildHillDefectRegion(GrayHillDefectOverlay overlay)
+        {
+            if (overlay == null || overlay.Rectangles == null || overlay.Rectangles.Count == 0) return null;
+            HObject region = null;
+            try
+            {
+                HOperatorSet.GenEmptyObj(out region);
+                for (int i = 0; i < overlay.Rectangles.Count; i++)
+                {
+                    RoiRect rect = overlay.Rectangles[i];
+                    HObject piece = null;
+                    HObject merged = null;
+                    try
+                    {
+                        HOperatorSet.GenRectangle1(out piece, rect.Row1, rect.Col1, rect.Row2, rect.Col2);
+                        HOperatorSet.Union2(region, piece, out merged);
+                        region.Dispose();
+                        region = merged;
+                        merged = null;
+                    }
+                    finally
+                    {
+                        piece?.Dispose();
+                        merged?.Dispose();
+                    }
+                }
+                return region;
+            }
+            catch
+            {
+                region?.Dispose();
+                return null;
+            }
         }
 
         /// <summary>
@@ -225,6 +300,11 @@ namespace Plugin.DefectCoat.Services
                 window.HMouseMove -= mouseMoveHandler;
                 session.Redraw -= OnRedraw;
                 session.RoiChanged -= OnRoiChanged;
+                if (hillRegion != null)
+                {
+                    try { hillRegion.Dispose(); } catch { }
+                    hillRegion = null;
+                }
                 session.Dispose();
             }
             catch
@@ -269,7 +349,8 @@ namespace Plugin.DefectCoat.Services
         /// </summary>
         private void OnRoiChanged(int value)
         {
-            if (HasObject(image))
+            // 拖动过程中跳过 HALCON 灰度均值计算，避免每次鼠标移动都做 Region 运算卡住拖拽
+            if (value != ROIController.EVENT_MOVING_ROI && HasObject(image))
             {
                 HOperatorSet.GenEmptyObj(out HObject tempRegion);
                 if(maskRegion!=null)
@@ -311,6 +392,12 @@ namespace Plugin.DefectCoat.Services
                     window.HalconWindow.SetColor("red");
                     window.HalconWindow.SetDraw("margin");
                     window.HalconWindow.DispObj(resultRegion);
+                }
+                if (HasObject(hillRegion))
+                {
+                    window.HalconWindow.SetColor("green");
+                    window.HalconWindow.SetDraw("margin");
+                    window.HalconWindow.DispObj(hillRegion);
                 }
             }
             catch

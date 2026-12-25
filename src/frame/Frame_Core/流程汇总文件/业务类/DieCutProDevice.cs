@@ -1,4 +1,4 @@
-﻿using DefectRuleClassifier.Core.Models;
+using DefectRuleClassifier.Core.Models;
 using Extensions;
 using Frame_Core.pluginParams;
 using Frame_Core.业务参数类;
@@ -93,8 +93,9 @@ namespace Frame_Core.业务类
             catch (Exception ee)
             {
 
-                System.Windows.MessageBox.Show(ee.ToString());
-                Log4netRecord.ErrorLog.Debug("初始化系统数据报错————\n" + ee.ToString());
+                Log4netRecord.ErrorLog.Error("初始化系统数据报错", ee);
+                Frame_Core.业务类.AlertCenter.RaiseOnce("设备初始化异常_DieCut", "设备初始化异常",
+                    "初始化系统数据报错：" + ee.Message, Frame_Core.业务类.AlertPriority.Error);
                 return false;
 
             }
@@ -1127,7 +1128,7 @@ namespace Frame_Core.业务类
             catch (Exception ee)
             {
                 MessageNotify.AddErrorLog("ProProcessCropBaseCam():" + ee.ToString());
-                Frame_Core.业务类.AlertCenter.Raise(
+                Frame_Core.业务类.AlertCenter.RaiseOnce(
                     "流程异常_ProProcessCropBaseCam", "流程异常",
                     "ProProcessCropBaseCam():" + ee, Frame_Core.业务类.AlertPriority.Error);
                 //throw;
@@ -1137,6 +1138,8 @@ namespace Frame_Core.业务类
 
         public void ProProcess新相机裁图流程(Process process)
         {
+            HObject poolImage = null;      // 两帧拼图池导出的外部图；未投递时 catch 归还
+            bool imageDelivered = false;   // 窗口已交给 Server 队列
             try
             {
                 int ProcessID = process.processInfo.ProcessID;
@@ -1235,11 +1238,25 @@ namespace Frame_Core.业务类
                         HOperatorSet.CountSeconds(out HTuple start);
                         try
                         {
-                            HOperatorSet.ConcatObj(image1.ho_image, image2.ho_image, out CropPartParams.Image_part);
-                            HOperatorSet.TileImagesOffset(CropPartParams.Image_part, out CropPartParams.Image_part, (new HTuple(0)).TupleConcat(image1.imageHeight), (new HTuple(0)).TupleConcat(0),
-                                                         (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1),
-                                                          image1.imageWidth, image1.imageHeight + image2.imageHeight);
+                            // 池优先：预分配缓存 + memcpy + 零拷贝导出；失败则回退旧算子路径。
+                            poolImage = ProParam相机模切业务.TryStitchTwoFrames(image1.ho_image, image2.ho_image);
+                            if (poolImage != null)
+                            {
+                                CropPartParams.Image_part = poolImage;
+                            }
+                            else
+                            {
+                                HOperatorSet.ConcatObj(image1.ho_image, image2.ho_image, out CropPartParams.Image_part);
+                                HOperatorSet.TileImagesOffset(CropPartParams.Image_part, out CropPartParams.Image_part, (new HTuple(0)).TupleConcat(image1.imageHeight), (new HTuple(0)).TupleConcat(0),
+                                                             (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1), (new HTuple(-1)).TupleConcat(-1),
+                                                              image1.imageWidth, image1.imageHeight + image2.imageHeight);
+                            }
                             flag = true;
+                        }
+                        catch (OutOfMemoryException)
+                        {
+                            // 内存已不可信，交给外层/看门狗，不在本层吞掉
+                            throw;
                         }
                         catch (Exception)
                         {
@@ -1254,6 +1271,7 @@ namespace Frame_Core.业务类
 
                         CropPartParams.m_fElapsedMs = (end1.D - start.D) * 1000.0;
                         CropPartParams.m_bRunSuccess = flag;
+                        TwoFrameStitchPool.LogTiming(camID, CropPartParams.m_fElapsedMs, poolImage != null);
 
                         if (flag)
                         {
@@ -1350,6 +1368,7 @@ namespace Frame_Core.业务类
                                 MessageNotify.AddErrorLog("裁剪后的图像不满足裁图条件\n" + "裁剪后的图像上边位置值:" + topLineTemp.ToString() + "\n裁剪后的图像下边位置值:" + bottomLineTemp.ToString() + "\n裁剪后的图像中间位置值:" + midLineTemp.ToString());
                                 HOperatorSet.CountSeconds(out Product模切帧图.detectionTime.Image_EndTime);
 
+                                imageDelivered = true;
                                 ProParam相机模切业务.ProductCallBack(Product模切帧图);
                                 return;
                             }
@@ -1416,6 +1435,7 @@ namespace Frame_Core.业务类
                                 //不应该失败，肯定跟参数设置有关
                                 MessageNotify.AddErrorLog("拼小图模块执行失败:" + "不应该失败，推理的肯定跟参数设置有关，检查参数");
                                 HOperatorSet.CountSeconds(out Product模切帧图.detectionTime.Image_EndTime);
+                                imageDelivered = true;
                                 ProParam相机模切业务.ProductCallBack(Product模切帧图);
                                 return;
 
@@ -1502,6 +1522,7 @@ namespace Frame_Core.业务类
                     HOperatorSet.CountSeconds(out Product模切帧图.detectionTime.Image_EndTime);
                     HTuple end = (Product模切帧图.detectionTime.Image_EndTime - Product模切帧图.detectionTime.Image_StartTime) * 1000;
                     ShowHalconWindow2.m_messageShowInfos.Add(new MessageShowInfo() { m_strMessage = $"当前耗时:{end.D.ToString("0.00")}" });
+                    imageDelivered = true;
                     ProParam相机模切业务.ProductCallBack(Product模切帧图);
 
 
@@ -1512,9 +1533,12 @@ namespace Frame_Core.业务类
             catch (Exception ee)
             {
                 MessageNotify.AddErrorLog("ProProcessCropBaseCam():" + ee.ToString());
-                Frame_Core.业务类.AlertCenter.Raise(
+                Frame_Core.业务类.AlertCenter.RaiseOnce(
                     "流程异常_ProProcessCropBaseCam", "流程异常",
                     "ProProcessCropBaseCam():" + ee, Frame_Core.业务类.AlertPriority.Error);
+
+                // 池图未投递：归还租约；已投递则由显示/存图管线释放。
+                TwoFrameStitchPool.ReleaseUndeliveredStitchImage(poolImage, imageDelivered);
                 //throw;
             }
         }
@@ -1767,7 +1791,7 @@ namespace Frame_Core.业务类
             catch (Exception ee)
             {
                 MessageNotify.AddErrorLog("ProProcessCropFromCam():" + ee.ToString());
-                Frame_Core.业务类.AlertCenter.Raise(
+                Frame_Core.业务类.AlertCenter.RaiseOnce(
                     "流程异常_ProProcessCropFromCam", "流程异常",
                     "ProProcessCropFromCam():" + ee, Frame_Core.业务类.AlertPriority.Error);
                 //throw;
@@ -2194,7 +2218,7 @@ namespace Frame_Core.业务类
             catch (Exception ee)
             {
                 MessageNotify.AddErrorLog($"流程{ProcessID}ProProcessEACam():" + ee.ToString());
-                Frame_Core.业务类.AlertCenter.Raise(
+                Frame_Core.业务类.AlertCenter.RaiseOnce(
                     "流程异常_ProProcessEACam", "流程异常",
                     "ProProcessEACam():" + ee, Frame_Core.业务类.AlertPriority.Error);
                 // throw;
@@ -3187,7 +3211,7 @@ namespace Frame_Core.业务类
             catch (Exception ee)
             {
                 MessageNotify.AddErrorLog($"流程{ProcessID}ProProcess极片尺寸带极耳检测流程():" + ee.ToString());
-                Frame_Core.业务类.AlertCenter.Raise(
+                Frame_Core.业务类.AlertCenter.RaiseOnce(
                     "流程异常_极片尺寸带极耳检测", "流程异常",
                     "ProProcess极片尺寸带极耳检测流程():" + ee, Frame_Core.业务类.AlertPriority.Error);
                 //throw;
@@ -3565,7 +3589,7 @@ namespace Frame_Core.业务类
             catch (Exception ee)
             {
                 MessageNotify.AddErrorLog($"流程{ProcessID}ProProcess极片尺寸检测流程():" + ee.ToString());
-                Frame_Core.业务类.AlertCenter.Raise(
+                Frame_Core.业务类.AlertCenter.RaiseOnce(
                     "流程异常_极片尺寸检测", "流程异常",
                     "ProProcess极片尺寸检测流程():" + ee, Frame_Core.业务类.AlertPriority.Error);
 
@@ -3850,7 +3874,7 @@ namespace Frame_Core.业务类
             catch (Exception ee)
             {
                 MessageNotify.AddErrorLog($"流程{ProcessID}ProProcess纠偏检测流程():" + ee.ToString());
-                Frame_Core.业务类.AlertCenter.Raise(
+                Frame_Core.业务类.AlertCenter.RaiseOnce(
                     "流程异常_纠偏检测", "流程异常",
                     "ProProcess纠偏检测流程():" + ee, Frame_Core.业务类.AlertPriority.Error);
                 //throw;

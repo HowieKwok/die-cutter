@@ -1,0 +1,62 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="14.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{D3B2A9E7-4C1F-4E67-9B5A-7A8F6D2C4E11}</ProjectGuid>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>GraySurfaceHarness</RootNamespace>
+    <AssemblyName>GraySurfaceHarness</AssemblyName>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <PluginName Condition=" '$(PluginName)' == '' ">BatchDefectCoat</PluginName>
+    <PluginDir>..\..\plugin\Plugin.$(PluginName)</PluginDir>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup>
+    <DefineConstants Condition=" '$(PluginName)' == 'DefectCoat' ">$(DefineConstants);DEFECTCOAT</DefineConstants>
+    <DefineConstants Condition=" '$(PluginName)' == 'FastDefectCoat' ">$(DefineConstants);FASTDEFECTCOAT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayFeatureEnhancer.cs" Link="Plugin\GrayFeatureEnhancer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayAnomalyEnhancer.cs" Link="Plugin\GrayAnomalyEnhancer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayRoiSource.cs" Link="Plugin\GrayRoiSource.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GraySurfaceData.cs" Link="Plugin\GraySurfaceData.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GraySurfaceNormalizer.cs" Link="Plugin\GraySurfaceNormalizer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayHillDefectAnalyzer.cs" Link="Plugin\GrayHillDefectAnalyzer.cs" />
+  </ItemGroup>
+  <ItemGroup Condition=" '$(PluginName)' == 'FastDefectCoat' ">
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayProfileChannelAnalyzer.cs" Link="Plugin\GrayProfileChannelAnalyzer.cs" />
+    <Compile Include="$(PluginDir)\Core\Detection\GrayStructureRegionAnalyzer.cs" Link="Plugin\GrayStructureRegionAnalyzer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GraySignalContracts.cs" Link="Plugin\GraySignalContracts.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayStructureWorkspace.cs" Link="Plugin\GrayStructureWorkspace.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayIlluminationBaseline.cs" Link="Plugin\GrayIlluminationBaseline.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayLocalNoiseField.cs" Link="Plugin\GrayLocalNoiseField.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\GrayStructureScoreAdapter.cs" Link="Plugin\GrayStructureScoreAdapter.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\HessianStructureAnalyzer.cs" Link="Plugin\HessianStructureAnalyzer.cs" />
+    <Compile Include="$(PluginDir)\Core\Visualization\FastOrderStatistic.cs" Link="Plugin\FastOrderStatistic.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

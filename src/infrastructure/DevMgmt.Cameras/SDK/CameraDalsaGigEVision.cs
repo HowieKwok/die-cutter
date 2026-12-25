@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -11,6 +11,7 @@ using DALSA.SaperaLT.SapClassBasic;
 using System.Collections;
 
 using LogTool;
+using FrameCommunity;
 
 namespace DevMgmt.Cameras.SDK
 {
@@ -57,7 +58,7 @@ namespace DevMgmt.Cameras.SDK
             get { return bo_jisuan; }
             set { bo_jisuan = value; }
         }
-        public virtual bool IsCameraStatue
+        public override bool IsCameraStatue
         {
             get { return L_Xfer.Grabbing; }
         }
@@ -192,7 +193,8 @@ namespace DevMgmt.Cameras.SDK
             }
             if (m_vecDeviceName.Capacity == 0)
             {
-                System.Windows.Forms.MessageBox.Show("没有发现相机！");
+                Log4netRecord.ErrorLog.Error("没有发现相机！");
+                DeviceAlertBridge.Report("相机初始化异常_DalsaGigE", "相机初始化异常", "没有发现相机！", DeviceAlertLevel.Error);
                 return false;
             }
             int iCamNum = m_vecServerName.Count;   //将设备数量传给全局变量

@@ -43,6 +43,7 @@ namespace Mef_VisionFrame
 
             // 信号通道先建好再起通讯线程：通讯线程一启动就会推进心跳与多次NG
             InitSignalChannels();
+            InitHeartbeat();
             InitPlcResultCallbacks();
             InitThread();
 
@@ -158,6 +159,12 @@ namespace Mef_VisionFrame
         {
             try
             {
+                if (IsIdleSwitchInProgress)
+                {
+                    AppLog.Warn("正在切换运行配置，拒绝启动流程。");
+                    return false;
+                }
+
                 // 序列器封组窗口与合并槽等待必须同源：两套超时不一致会让迟到帧在两边错号。
                 Frame_Core.业务参数类.五金模切帧序号.Size.WindowMilliseconds = ReadSizeWaitMs();
                 Frame_Core.业务参数类.五金模切帧序号.Size.MaxJoinIdleMilliseconds = ReadSizeMaxJoinIdleMs();
@@ -174,6 +181,9 @@ namespace Mef_VisionFrame
                     MessageNotify.AddErrorLog("五金模切：PLC 结果发布线程启动失败，生产未开始。");
                     return false;
                 }
+
+                // 结果发布要按 Register 起点判端到端超时：真机也启用计时（每帧只多一次窗口写入）。
+                Frame_Core.业务参数类.五金模切帧计时.Enabled = true;
 
                 foreach (ProcessServices item in Project.Instance.m_ProcessList)
                 {
@@ -256,6 +266,76 @@ namespace Mef_VisionFrame
             AppLog.Info("五金模切不再支持 CCD 软件复位，请使用【结束膜卷】/【开始膜卷】。");
         }
 
+        /// <summary>
+        /// 五金空闲守卫：必须是控制器 Idle（Paused 不是空闲），且帧/结果/在途缓存全部清空。
+        /// </summary>
+        public override bool TryCheckIdleForSwitch(out string reason)
+        {
+            MetalRunController run = RunControl;
+            if (run == null)
+            {
+                reason = "运行控制器尚未就绪。";
+                return false;
+            }
+
+            if (run.State != MetalRunState.Idle)
+            {
+                switch (run.State)
+                {
+                    case MetalRunState.Running:
+                        reason = "当前正在运行，请先结束膜卷并回到空闲状态后再切换。";
+                        break;
+                    case MetalRunState.Paused:
+                        reason = "当前处于暂停状态，请先结束膜卷并回到空闲状态后再切换。";
+                        break;
+                    case MetalRunState.Stopping:
+                        reason = "正在停止排空，请等待排空结束后再切换。";
+                        break;
+                    case MetalRunState.Faulted:
+                        reason = "当前为故障态，请重启软件后再切换。";
+                        break;
+                    default:
+                        reason = "当前不是空闲状态，无法切换模式。";
+                        break;
+                }
+                return false;
+            }
+
+            if (run.StepBusy || run.IsEndPending)
+            {
+                reason = "当前仍有单步或结束确认在途，无法切换模式。";
+                return false;
+            }
+
+            if (!TryCheckCommonIdleForSwitch(out reason)) return false;
+
+            MetalRunPending pending;
+            try
+            {
+                pending = InspectPending() ?? new MetalRunPending();
+            }
+            catch (Exception ex)
+            {
+                reason = "读取待处理缓存失败：" + ex.Message;
+                return false;
+            }
+
+            if (pending.FrameQueueCount > 0 || pending.CallbackInFlight > 0)
+            {
+                reason = "仍有图片缓存未处理：" + pending.FrameDetail;
+                return false;
+            }
+
+            if (pending.DrainRemaining > 0 || pending.InFlightProductCount > 0)
+            {
+                reason = "仍有结果或在途产品未处理：" + pending.ToDisplayText();
+                return false;
+            }
+
+            reason = null;
+            return true;
+        }
+
         #endregion
 
         #region 膜卷
@@ -263,6 +343,11 @@ namespace Mef_VisionFrame
         /// <summary>兼容旧调用：界面新代码直接走 RunControl.StartFilmRoll。</summary>
         public override bool StartFilmRoll(string filmRollName)
         {
+            if (IsIdleSwitchInProgress)
+            {
+                MessageBox.Show("正在切换运行配置，请稍候。");
+                return false;
+            }
             if (RunControl == null)
             {
                 MessageBox.Show("运行控制器未初始化");
@@ -370,7 +455,7 @@ namespace Mef_VisionFrame
                 {
                     // 异常帧按 NG 结算成功：重置该线连续待检，避免恢复后接上故障前的计数
                     ClearDefectReviewFrameCountsOnNg(ResolveCamIndex(role, occurrence));
-                    Frame_Core.业务类.五金模切告警.Raise(
+                    Frame_Core.业务类.五金模切告警.RaiseOnce(
                         Frame_Core.业务类.五金模切告警.帧结算异常,
                         "帧结算异常",
                         $"帧 {frameId} 判定抛出异常，已按 NG 结算并回传。{ex.Message}");
@@ -525,18 +610,33 @@ namespace Mef_VisionFrame
                     }
                 }
 
-                // 明细落盘：这一帧检出的每个缺陷一行（没有缺陷时为空表，与激光一致）
+                // 明细落盘：这一帧检出的每个缺陷一行；帧级回传结论插到帧号后一列（index 2）。
+                List<List<RowData>> defectRows = product.productDataResult.DefectData;
+                ResultType defectVerdictType = verdict == Frame_Core.业务参数类.FrameSettlementState.Ng ? ResultType.NG
+                    : verdict == Frame_Core.业务参数类.FrameSettlementState.Review ? ResultType.Warn : ResultType.OK;
+                string defectVerdictText = VerdictToText(verdict);
+                foreach (List<RowData> row in defectRows)
+                {
+                    row.Insert(2, new RowData { dataStr = defectVerdictText, resultType = defectVerdictType });
+                }
+                // 无缺陷帧补一行占位：停用独立回传 CSV 后，OK 帧结论在明细表里也得有一行承载。
+                if (defectRows.Count == 0)
+                {
+                    defectRows.Add(BuildDefectPlaceholderRow(frameId, window.m_nProductID, defectVerdictText, isNG, defectVerdictType));
+                }
+
                 string detailPath = role == CamRole.模切主相机 ? Data.Station1_ALineCamPath_Defect : Data.Station1_BLineCamPath_Defect;
-                FileOperationCSV.WriteData_CSV(detailPath, Data.Station1_DefectTitle.ToArray(), product.productDataResult.DefectData, Service_Camera.GetCam_Name(camIndex));
+                FileOperationCSV.WriteData_CSV(detailPath, Data.Station1_DefectTitle.ToArray(), defectRows, Service_Camera.GetCam_Name(camIndex));
 
                 // 右侧"EA 缺陷明细"面板：与 CSV 同一批行，界面线程取走显示
                 QueuePackage<List<RowData>> detailQueue = role == CamRole.模切主相机 ? Data.UpCamDefectShowQueue : Data.DownCamDefectShowQueue;
-                foreach (List<RowData> row in product.productDataResult.DefectData)
+                foreach (List<RowData> row in defectRows)
                 {
                     detailQueue.Enqueue(row, 200);
                 }
 
                 // 结果入 A/B 队列，由合片线程按到达顺序配对；统计在合片后按“一片”计，不在这里算
+                product.productDataResult.RecipeSnapshot = product.RecipeSnapshot;
                 product.productDataResult.m_nImageFrameID = frameId;
                 product.productDataResult.m_nProductID = window.m_nProductID;
                 product.productDataResult.IsNG = isNG;
@@ -875,6 +975,8 @@ namespace Mef_VisionFrame
             // 调用方持有 _mergeLock，Count→Dequeue 之间不会被清场线程插队。
             ProductDataResult aLine = Data.ALine_DieCutEAProduct.Dequeue();
             ProductDataResult bLine = Data.BLine_DieCutEAProduct.Dequeue();
+            // 在途片按进入时的旧快照收尾：A/B 两面取最旧版本
+            CraftParam_五金模切 craft = ResolveCraft(RecipeSnapshot.PickOldest(aLine?.RecipeSnapshot, bLine?.RecipeSnapshot));
             // 合片三态：任一面 NG 即 NG；否则任一面待检即待检；两面都 OK 才是 OK
             Frame_Core.业务参数类.FrameSettlementState verdict =
                 Frame_Core.业务参数类.FrameSettlementRules.Combine(aLine.Verdict, bLine.Verdict);
@@ -897,14 +999,14 @@ namespace Mef_VisionFrame
                 List<string> reviewNames = new List<string>();
                 if (aLine?.reviewDefectNames != null) reviewNames.AddRange(aLine.reviewDefectNames);
                 if (bLine?.reviewDefectNames != null) reviewNames.AddRange(bLine.reviewDefectNames);
-                CountCumulativeReviewForDefect(reviewNames, "外观工位");
+                CountCumulativeReviewForDefect(reviewNames, "外观工位", craft);
             }
 
             // 累计 NG 按"片"计：A/B 两面同一类缺陷只算一次
             List<string> ngDefectNames = new List<string>();
             CollectNgDefectNames(aLine?.defectSummaries, ngDefectNames);
             CollectNgDefectNames(bLine?.defectSummaries, ngDefectNames);
-            CountCumulativeNgForDefect(_station1DefectCumulativeNgCounts, ngDefectNames, true, "外观工位");
+            CountCumulativeNgForDefect(_station1DefectCumulativeNgCounts, ngDefectNames, true, "外观工位", craft);
 
             Data.DefectStation_BindingDatasSave.Enqueue(
                 Data.Snapshot(Data.DefectCounts, Data.Station1_StatisticalData, false), 1);
@@ -924,6 +1026,8 @@ namespace Mef_VisionFrame
 
         public override void AlarmReset()
         {
+            TJBJInfo.AlarmResetAll();
+            Frame_Core.业务类.AlertCenter.ResetRun();
         }
 
         public override void SendStopAlarm(int index)
@@ -943,8 +1047,9 @@ namespace Mef_VisionFrame
         }
 
         /// <summary>
-        /// 底部状态栏。内容与激光模切一致（用户、相机、光源、控制卡、内存、CPU、磁盘），
-        /// 区别是 PLC 显示的是五金自己的 CIP 实例，不是激光那台 D 寄存器 PLC。
+        /// 底部状态栏（相机、光源、PLC、内存、CPU、磁盘）。
+        /// 五金走 PLC，不装控制卡，因此没有控制卡条目；
+        /// PLC 显示的是五金自己的 CIP 实例，不是激光那台 D 寄存器 PLC。
         /// </summary>
         public override List<StatusLabelItem> GetStatusBarInfo()
         {
@@ -965,12 +1070,6 @@ namespace Mef_VisionFrame
                 {
                     statusLabelItems.Add(new StatusLabelItem() { Text = item.LightControllerParameter.LightControllerName, Status = item.ConnStatus ? StatusLevel.Normal : StatusLevel.Alarm });
                 }
-
-                statusLabelItems.Add(new StatusLabelItem()
-                {
-                    Text = "控制卡",
-                    Status = ServiceCardManage.Instance.GetIControlCard()?.IsConnnected() != 0 ? StatusLevel.Normal : StatusLevel.Alarm
-                });
 
                 // 五金自己的 PLC。取错实例（取到激光那台）会导致状态永远是红的或永远绿，现场极难发现。
                 statusLabelItems.Add(new StatusLabelItem()

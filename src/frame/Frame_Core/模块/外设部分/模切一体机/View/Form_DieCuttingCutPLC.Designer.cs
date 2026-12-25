@@ -1,4 +1,4 @@
-﻿namespace Frame_Core
+namespace Frame_Core
 {
     partial class Form_DieCuttingCutPLC
     {
@@ -43,7 +43,19 @@
             this.groupBox1 = new System.Windows.Forms.GroupBox();
             this.cbx_ComType = new System.Windows.Forms.ComboBox();
             this.btn_Save = new System.Windows.Forms.Button();
+            this.label_Heartbeat = new System.Windows.Forms.Label();
+            this.panel_HeartbeatLamp = new System.Windows.Forms.Panel();
+            this.label_HeartbeatState = new System.Windows.Forms.Label();
+            this.timer_HeartbeatLamp = new System.Windows.Forms.Timer();
+            this.num_EndToEndTimeout = new System.Windows.Forms.NumericUpDown();
+            this.label_EndToEndTimeout = new System.Windows.Forms.Label();
+            this.chk_Reconnect = new System.Windows.Forms.CheckBox();
+            this.num_ReconnectDelayMs = new System.Windows.Forms.NumericUpDown();
+            this.label_Reconnect = new System.Windows.Forms.Label();
+            this.label_ReconnectUnit = new System.Windows.Forms.Label();
             ((System.ComponentModel.ISupportInitialize)(this.num_DevPort)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.num_EndToEndTimeout)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.num_ReconnectDelayMs)).BeginInit();
             this.groupBox1.SuspendLayout();
             this.SuspendLayout();
             // 
@@ -89,6 +101,38 @@
             this.num_DevPort.Name = "num_DevPort";
             this.num_DevPort.Size = new System.Drawing.Size(151, 21);
             this.num_DevPort.TabIndex = 112;
+            //
+            // num_EndToEndTimeout
+            //
+            this.num_EndToEndTimeout.Location = new System.Drawing.Point(171, 282);
+            this.num_EndToEndTimeout.Maximum = new decimal(new int[] {
+            5000,
+            0,
+            0,
+            0});
+            this.num_EndToEndTimeout.Minimum = new decimal(new int[] {
+            50,
+            0,
+            0,
+            0});
+            this.num_EndToEndTimeout.Name = "num_EndToEndTimeout";
+            this.num_EndToEndTimeout.Size = new System.Drawing.Size(151, 21);
+            this.num_EndToEndTimeout.TabIndex = 116;
+            this.num_EndToEndTimeout.Value = new decimal(new int[] {
+            250,
+            0,
+            0,
+            0});
+            //
+            // label_EndToEndTimeout
+            //
+            this.label_EndToEndTimeout.AutoSize = true;
+            this.label_EndToEndTimeout.Font = new System.Drawing.Font("宋体", 10.5F);
+            this.label_EndToEndTimeout.Location = new System.Drawing.Point(36, 285);
+            this.label_EndToEndTimeout.Name = "label_EndToEndTimeout";
+            this.label_EndToEndTimeout.Size = new System.Drawing.Size(133, 14);
+            this.label_EndToEndTimeout.TabIndex = 117;
+            this.label_EndToEndTimeout.Text = "单产品端到端超时(ms)：";
             // 
             // label58
             // 
@@ -178,6 +222,8 @@
             this.groupBox1.Controls.Add(this.cbx_ByteSelect);
             this.groupBox1.Controls.Add(this.label4);
             this.groupBox1.Controls.Add(this.num_DevPort);
+            this.groupBox1.Controls.Add(this.num_EndToEndTimeout);
+            this.groupBox1.Controls.Add(this.label_EndToEndTimeout);
             this.groupBox1.Controls.Add(this.label58);
             this.groupBox1.Controls.Add(this.label1);
             this.groupBox1.Controls.Add(this.label5);
@@ -215,17 +261,114 @@
             this.btn_Save.UseVisualStyleBackColor = true;
             this.btn_Save.Click += new System.EventHandler(this.btn_Save_Click);
             // 
+            // label_Heartbeat
+            // 
+            this.label_Heartbeat.AutoSize = true;
+            this.label_Heartbeat.Font = new System.Drawing.Font("宋体", 10.5F);
+            this.label_Heartbeat.Location = new System.Drawing.Point(20, 378);
+            this.label_Heartbeat.Name = "label_Heartbeat";
+            this.label_Heartbeat.Size = new System.Drawing.Size(56, 14);
+            this.label_Heartbeat.TabIndex = 123;
+            this.label_Heartbeat.Text = "心跳：";
+            // 
+            // panel_HeartbeatLamp
+            // 
+            this.panel_HeartbeatLamp.BackColor = System.Drawing.Color.Gainsboro;
+            this.panel_HeartbeatLamp.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
+            this.panel_HeartbeatLamp.Location = new System.Drawing.Point(82, 374);
+            this.panel_HeartbeatLamp.Name = "panel_HeartbeatLamp";
+            this.panel_HeartbeatLamp.Size = new System.Drawing.Size(18, 18);
+            this.panel_HeartbeatLamp.TabIndex = 124;
+            // 
+            // label_HeartbeatState
+            // 
+            this.label_HeartbeatState.AutoSize = true;
+            this.label_HeartbeatState.Font = new System.Drawing.Font("宋体", 10.5F);
+            this.label_HeartbeatState.ForeColor = System.Drawing.Color.DimGray;
+            this.label_HeartbeatState.Location = new System.Drawing.Point(106, 378);
+            this.label_HeartbeatState.Name = "label_HeartbeatState";
+            this.label_HeartbeatState.Size = new System.Drawing.Size(56, 14);
+            this.label_HeartbeatState.TabIndex = 125;
+            this.label_HeartbeatState.Text = "未连接";
+            // 
+            // timer_HeartbeatLamp
+            // 
+            this.timer_HeartbeatLamp.Interval = 250;
+            this.timer_HeartbeatLamp.Tick += new System.EventHandler(this.timer_HeartbeatLamp_Tick);
+            //
+            // label_Reconnect
+            //
+            this.label_Reconnect.AutoSize = true;
+            this.label_Reconnect.Font = new System.Drawing.Font("宋体", 10.5F);
+            this.label_Reconnect.Location = new System.Drawing.Point(200, 378);
+            this.label_Reconnect.Name = "label_Reconnect";
+            this.label_Reconnect.Size = new System.Drawing.Size(77, 14);
+            this.label_Reconnect.TabIndex = 126;
+            this.label_Reconnect.Text = "通信重连：";
+            //
+            // chk_Reconnect
+            //
+            this.chk_Reconnect.AutoSize = true;
+            this.chk_Reconnect.Font = new System.Drawing.Font("宋体", 10.5F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(134)));
+            this.chk_Reconnect.Location = new System.Drawing.Point(288, 376);
+            this.chk_Reconnect.Name = "chk_Reconnect";
+            this.chk_Reconnect.Size = new System.Drawing.Size(15, 18);
+            this.chk_Reconnect.TabIndex = 127;
+            this.chk_Reconnect.UseVisualStyleBackColor = true;
+            //
+            // num_ReconnectDelayMs
+            //
+            this.num_ReconnectDelayMs.Location = new System.Drawing.Point(315, 374);
+            this.num_ReconnectDelayMs.Maximum = new decimal(new int[] {
+            600000,
+            0,
+            0,
+            0});
+            this.num_ReconnectDelayMs.Minimum = new decimal(new int[] {
+            200,
+            0,
+            0,
+            0});
+            this.num_ReconnectDelayMs.Name = "num_ReconnectDelayMs";
+            this.num_ReconnectDelayMs.Size = new System.Drawing.Size(80, 21);
+            this.num_ReconnectDelayMs.TabIndex = 128;
+            this.num_ReconnectDelayMs.Value = new decimal(new int[] {
+            1000,
+            0,
+            0,
+            0});
+            //
+            // label_ReconnectUnit
+            //
+            this.label_ReconnectUnit.AutoSize = true;
+            this.label_ReconnectUnit.Font = new System.Drawing.Font("宋体", 10.5F);
+            this.label_ReconnectUnit.Location = new System.Drawing.Point(402, 378);
+            this.label_ReconnectUnit.Name = "label_ReconnectUnit";
+            this.label_ReconnectUnit.Size = new System.Drawing.Size(21, 14);
+            this.label_ReconnectUnit.TabIndex = 129;
+            this.label_ReconnectUnit.Text = "ms";
+            // 
             // Form_DieCuttingCutPLC
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 12F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.ClientSize = new System.Drawing.Size(610, 419);
+            this.Controls.Add(this.label_Heartbeat);
+            this.Controls.Add(this.panel_HeartbeatLamp);
+            this.Controls.Add(this.label_HeartbeatState);
             this.Controls.Add(this.groupBox1);
+            this.Controls.Add(this.label_Reconnect);
+            this.Controls.Add(this.chk_Reconnect);
+            this.Controls.Add(this.num_ReconnectDelayMs);
+            this.Controls.Add(this.label_ReconnectUnit);
             this.Controls.Add(this.btn_Save);
             this.Name = "Form_DieCuttingCutPLC";
             this.Text = "Form_DieCuttingCutPLC";
+            this.FormClosed += new System.Windows.Forms.FormClosedEventHandler(this.Form_DieCuttingCutPLC_FormClosed);
             this.Load += new System.EventHandler(this.Form_DieCuttingCutPLC_Load);
             ((System.ComponentModel.ISupportInitialize)(this.num_DevPort)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.num_EndToEndTimeout)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.num_ReconnectDelayMs)).EndInit();
             this.groupBox1.ResumeLayout(false);
             this.groupBox1.PerformLayout();
             this.ResumeLayout(false);
@@ -249,5 +392,15 @@
         private System.Windows.Forms.GroupBox groupBox1;
         private System.Windows.Forms.ComboBox cbx_ComType;
         private System.Windows.Forms.Button btn_Save;
+        private System.Windows.Forms.NumericUpDown num_EndToEndTimeout;
+        private System.Windows.Forms.Label label_EndToEndTimeout;
+        private System.Windows.Forms.Label label_Heartbeat;
+        private System.Windows.Forms.Panel panel_HeartbeatLamp;
+        private System.Windows.Forms.Label label_HeartbeatState;
+        private System.Windows.Forms.Timer timer_HeartbeatLamp;
+        private System.Windows.Forms.CheckBox chk_Reconnect;
+        private System.Windows.Forms.NumericUpDown num_ReconnectDelayMs;
+        private System.Windows.Forms.Label label_Reconnect;
+        private System.Windows.Forms.Label label_ReconnectUnit;
     }
 }

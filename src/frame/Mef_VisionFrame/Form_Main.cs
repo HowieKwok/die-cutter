@@ -34,7 +34,7 @@ namespace Mef_VisionFrame
         /// <summary>
         /// 获取软件编译时间，作用：用作软件界面版本时间
         /// </summary>
-        public string Str_LatestTimeProgram = "20200202-xxxx";
+        public string Str_LatestTimeProgram = "20260202-xxxx";
 
         static Form_Main form_Main;
 
@@ -208,6 +208,10 @@ namespace Mef_VisionFrame
 
 
             ProjectFactory.Load();
+            // 控制卡调试入口按机型能力显示；CraftType 越界时沿用 ProjectFactory 的激光回落，保留入口。
+            IDeviceProfile profile;
+            toolStripMenuItem7.Visible = !DeviceProfileRegistry.TryResolve(Project.Instance.systemInfo.CraftType, out profile)
+                || profile.UsesControlCard;
             uC_StateView1.LoadItems(ProjectFactory.F_Server?.WorkServerBase?.GetStatusBarInfo());
             SubscribeRunStateChanged();
             RefreshRunStateChip();
@@ -434,18 +438,15 @@ namespace Mef_VisionFrame
             if (!Project.Instance.Is五金模切)
             {
                 uC_StateView1.SetRunState(null);
-                SetCraftMenusEnabled(true);
+                SetSettingMenusEnabled(true, CanOpenCraftSettings(), true);
                 return;
             }
 
-            Server_五金模切 metal = ProjectFactory.F_Server == null
-                ? null
-                : ProjectFactory.F_Server.WorkServerBase as Server_五金模切;
-            MetalRunController run = metal == null ? null : metal.RunControl;
+            MetalRunController run = GetMetalRun();
             if (run == null)
             {
                 uC_StateView1.SetRunState(null);
-                SetCraftMenusEnabled(true);
+                SetSettingMenusEnabled(true, CanOpenCraftSettings(), true);
                 return;
             }
 
@@ -467,16 +468,67 @@ namespace Mef_VisionFrame
             }
             uC_StateView1.SetRunState(state);
 
-            // 运行/停止/故障/结束确认期间禁止进入调试设置/工艺标准；空闲与普通暂停保持可调参
-            SetCraftMenusEnabled(run.State == MetalRunState.Idle ||
-                                 (run.State == MetalRunState.Paused && !run.IsEndPending));
+            bool sim = Project.Instance.Is_simulation;
+            bool idle = run.State == MetalRunState.Idle;
+            // 调试设置：空闲或普通暂停可调参（仿真不受限）
+            bool debug = sim || idle || (run.State == MetalRunState.Paused && !run.IsEndPending);
+            // 相机设置只在未开始膜卷时可进入；工艺标准按共用规则：空闲/暂停（含故障暂停，不含结束待确认）
+            bool camera = sim || idle;
+            bool craft = CanOpenCraftSettings(run);
+            SetSettingMenusEnabled(debug, craft, camera);
         }
 
-        /// <summary>运行中禁止进入调试设置/工艺标准；暂停与空闲保持可调参。</summary>
-        private void SetCraftMenusEnabled(bool enabled)
+        /// <summary>调试设置、工艺标准、相机设置的启用状态分开：暂停可改工艺，但相机设置仍只在未开始膜卷时可进。</summary>
+        private void SetSettingMenusEnabled(bool debug, bool craft, bool camera)
         {
-            if (调试设置ToolStripMenuItem.Enabled != enabled) 调试设置ToolStripMenuItem.Enabled = enabled;
-            if (工艺标准ToolStripMenuItem.Enabled != enabled) 工艺标准ToolStripMenuItem.Enabled = enabled;
+            if (调试设置ToolStripMenuItem.Enabled != debug) 调试设置ToolStripMenuItem.Enabled = debug;
+            if (工艺标准ToolStripMenuItem.Enabled != craft) 工艺标准ToolStripMenuItem.Enabled = craft;
+            if (toolStripMenuItem4.Enabled != camera) toolStripMenuItem4.Enabled = camera;
+            // 运行中（含暂停、故障暂停、仿真运行）禁止改 PLC 连接参数
+            bool plcComm = !Project.Instance.Is_Run;
+            if (toolStripMenuItem6.Enabled != plcComm) toolStripMenuItem6.Enabled = plcComm;
+        }
+
+        /// <summary>
+        /// 工艺标准共用规则（激光/五金同一条）：空闲或暂停可进入；
+        /// 暂停含故障暂停，但不含结束膜卷等待确认；激光没有独立暂停态，以未运行(Is_Run=false)为准。
+        /// </summary>
+        private bool CanOpenCraftSettings(MetalRunController run = null)
+        {
+            if (run == null) run = GetMetalRun();
+            if (run != null)
+            {
+                return run.State == MetalRunState.Idle
+                    || (run.State == MetalRunState.Paused && !run.IsEndPending);
+            }
+            return !Project.Instance.Is_Run;
+        }
+
+        private bool EnsureCraftSettingAllowed()
+        {
+            if (CanOpenCraftSettings()) return true;
+            MessageBox.Show("工艺标准只能在空闲或暂停状态下打开，请先暂停运行。", "提示",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        /// <summary>自动模式下只允许在未开始膜卷时进入设置；仿真不受限。</summary>
+        private bool EnsureIdleForSettings(string action)
+        {
+            if (Project.Instance.Is_simulation) return true;
+            MetalRunController run = GetMetalRun();
+            if (run == null || run.State == MetalRunState.Idle) return true;
+            MessageBox.Show(action + "只能在未开始膜卷时打开，请先结束当前膜卷。", "提示",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        /// <summary>自动模式且膜卷未开始时允许在相机管理里测试采集；仿真下不开放。</summary>
+        private bool CanOperateCameraCapture()
+        {
+            if (Project.Instance.Is_simulation) return false;
+            MetalRunController run = GetMetalRun();
+            return run != null && run.State == MetalRunState.Idle;
         }
 
         /// <summary>
@@ -572,6 +624,7 @@ namespace Mef_VisionFrame
         private void 工艺标准ToolStripMenuItem_Click(object sender, EventArgs e)
         {
             if (!Project.Instance.purviewManage.GetWhetherPurview(Project.Instance.userManage.userData.CurrentUser, ModelName.工艺设置)) { return; }
+            if (!EnsureCraftSettingAllowed()) return;
             //panel_Main.Controls.Clear();
             //CraftSetting.FormBorderStyle = FormBorderStyle.None;
             //CraftSetting.Dock = DockStyle.Fill;
@@ -585,8 +638,6 @@ namespace Mef_VisionFrame
                 form.WindowState = FormWindowState.Maximized;
                 form.ShowDialog();
             }
-            ProjectFactory.F_View?.ProjectView?.InitView();
-            ProjectFactory.F_Server.WorkServerBase.Udpate();
 
         }
 
@@ -678,9 +729,19 @@ namespace Mef_VisionFrame
             try
             {
                 if (!Project.Instance.purviewManage.GetWhetherPurview(Project.Instance.userManage.userData.CurrentUser, ModelName.相机设置)) { return; }
+                if (!EnsureIdleForSettings("相机设置")) return;
                 WpfCameraDevWindow window = new WpfCameraDevWindow(Project.Instance.M_CamParam);
                 window.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
-                window.HideSomeControls();
+                if (Project.Instance.Is五金模切)
+                {
+                    // 自动模式 Idle 才允许测试真实相机；仿真与运行/暂停期按钮置灰
+                    window.CanCollect = CanOperateCameraCapture;
+                    window.ShowCaptureControls();
+                }
+                else
+                {
+                    window.HideSomeControls();
+                }
                 window.ShowDialog();
 
                 // 相机设置保存后刷新运行期预算绑定与图片探测，再重新校验状态栏。
@@ -710,6 +771,8 @@ namespace Mef_VisionFrame
         private void pLC通讯ToolStripMenuItem_Click(object sender, EventArgs e)
         {
             if (!Project.Instance.purviewManage.GetWhetherPurview(Project.Instance.userManage.userData.CurrentUser, ModelName.主设备通讯)) { return; }
+            // 菜单置灰与点击存在刷新间隙，入口再按运行态兜底
+            if (Project.Instance.Is_Run) return;
 
             // 按机型选对应的 PLC 服务实例：五金是 CIP 符号表，激光是 Fins 的 D 寄存器表，
             // 两者各有一份参数。传错了会出现"参数存下来了但连的是另一台的对象"。

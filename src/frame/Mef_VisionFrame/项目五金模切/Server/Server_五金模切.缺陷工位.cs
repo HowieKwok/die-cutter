@@ -26,6 +26,13 @@ namespace Mef_VisionFrame
     /// </summary>
     public partial class Server_五金模切
     {
+        /// <summary>按快照取五金配方；无快照时退回当前发布快照（帧内即当帧快照）。</summary>
+        private CraftParam_五金模切 ResolveCraft(RecipeSnapshot snapshot)
+        {
+            CraftParam_五金模切 snapCraft = snapshot == null ? null : snapshot.Craft as CraftParam_五金模切;
+            return snapCraft ?? Data.Craft;
+        }
+
         /// <summary>
         /// “未找到工艺类型”的日志限流。裁图异常/首片NG 是流程系统类名，
         /// 每次都会走无工艺兜底，不写文件日志；其它未知类名 10 秒一条。
@@ -65,11 +72,11 @@ namespace Mef_VisionFrame
 
         private DefectFrameResult JudgeAppearanceDefects(int camIndex, DieCutEAProduct product, ShowHalconWindow window)
         {
-            CraftParam_五金模切 craft = Data.Craft;
+            CraftParam_五金模切 craft = ResolveCraft(product?.RecipeSnapshot);
             if (craft == null)
             {
                 // 没有工艺规则就不能证明产品合格：判 NG 并告警，不能静默给 OK
-                Frame_Core.业务类.五金模切告警.Raise(
+                Frame_Core.业务类.五金模切告警.RaiseOnce(
                     "缺陷工艺缺失_外观",
                     "外观配方缺失",
                     "外观工位未加载工艺配方，本片按 NG 结算。");
@@ -94,10 +101,10 @@ namespace Mef_VisionFrame
 
         private DefectFrameResult JudgeSizeDefects(int camIndex, SizeDectectProduct product, ShowHalconWindow window)
         {
-            CraftParam_五金模切 craft = Data.Craft;
+            CraftParam_五金模切 craft = ResolveCraft(product?.RecipeSnapshot);
             if (craft == null)
             {
-                Frame_Core.业务类.五金模切告警.Raise(
+                Frame_Core.业务类.五金模切告警.RaiseOnce(
                     "缺陷工艺缺失_尺寸",
                     "尺寸配方缺失",
                     "尺寸工位未加载工艺配方，本片按 NG 结算。");
@@ -265,7 +272,7 @@ namespace Mef_VisionFrame
                     }
                     item.T_FileFormat = SaveImageTool.GetImageFormat(saveParam.NGImageSaveParamer.ImageFormat);
                     // 待检图始终落盘，不受“只存 NG/只存 OK”的保存模式限制
-                    item.T_IsSave = isReview || saveParam.NGImageSaveParamer.IsSave;
+                    item.T_IsSave = isReview || SaveImageTool.GetIsSave(saveParam.NGImageSaveParamer.SaveMode, isNg);
 
                     if (isNg)
                     {
@@ -323,9 +330,9 @@ namespace Mef_VisionFrame
                         ngWindow.m_imageSavePathInfo.Path = item.T_Path;
                         ngWindow.m_imageSavePathInfo.FileName = item.T_FileName;
                         ngWindow.m_imageSavePathInfo.FileFormat = saveParam.NGImageSaveParamer.ImageFormat;
-                        ngWindow.m_imageSavePathInfo.IsShow = saveParam.NGImageSaveParamer.IsShow;
+                        ngWindow.m_imageSavePathInfo.IsShow = SaveImageTool.GetIsShow(saveParam.NGImageSaveParamer.ShowMode, isNg);
                         // 待检图始终保存，否则人工复检时找不到图
-                        ngWindow.m_imageSavePathInfo.IsSave = isReview || saveParam.NGImageSaveParamer.IsSave;
+                        ngWindow.m_imageSavePathInfo.IsSave = isReview || SaveImageTool.GetIsSave(saveParam.NGImageSaveParamer.SaveMode, isNg);
 
                         // 缩略图/放大图显示“整图 + 缺陷标注”；保存仍是 m_hImage 的缺陷小图。
                         // shortcut: 每个缺陷缩放一次整图；单帧缺陷很多时再改为每帧共享一份预览。
@@ -568,6 +575,35 @@ namespace Mef_VisionFrame
         /// 一行缺陷明细。外观工位多一列"是否重度"，尺寸工位第二列是相机名——
         /// 列顺序必须与 Model 里两张表的表头一致，否则 CSV 会错列。
         /// </summary>
+        /// <summary>
+        /// 无缺陷帧的明细占位行：时间/帧号/回传结果/EA 补齐，其余缺陷项列留空，
+        /// 列数与 Station1_DefectTitle（外观表头）对齐；用于把帧级回传结论落进明细表。
+        /// </summary>
+        private static List<RowData> BuildDefectPlaceholderRow(int frameId, long productId,
+            string verdictText, bool isNg, ResultType verdictType)
+        {
+            List<RowData> row = new List<RowData>
+            {
+                new RowData { dataStr = DateTime.Now.ToString("yyyy-MM-dd_HH_mm_ss_fff"), resultType = ResultType.OK },
+                new RowData { dataStr = frameId.ToString(), resultType = verdictType },
+                new RowData { dataStr = verdictText, resultType = verdictType },
+                new RowData { dataStr = productId.ToString(), resultType = verdictType },
+                // 名称 / 插件 / 面积 / 宽度 / 高度 / 是否超规格 / 是否重度 留空
+                new RowData { dataStr = "", resultType = verdictType },
+                new RowData { dataStr = "", resultType = verdictType },
+                new RowData { dataStr = "", resultType = verdictType },
+                new RowData { dataStr = "", resultType = verdictType },
+                new RowData { dataStr = "", resultType = verdictType },
+                new RowData { dataStr = "", resultType = verdictType },
+                new RowData { dataStr = "", resultType = verdictType },
+                // 是否NG：按帧级结论填，保证数据分析口径一致
+                new RowData { dataStr = isNg ? "True" : "False", resultType = verdictType },
+                // 是否保存 / 路径 留空
+                new RowData { dataStr = "", resultType = verdictType },
+                new RowData { dataStr = "", resultType = verdictType },
+            };
+            return row;
+        }
         private static List<RowData> BuildDefectRow(NgDefectResult item, bool isAppearanceStation, string camName, HalconColor color)
         {
             ResultType resultType = color == HalconColor.red ? ResultType.NG

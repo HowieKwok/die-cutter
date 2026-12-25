@@ -17,6 +17,7 @@ namespace DevMgmt.Cameras.SDK
     {
         #region menber
         public bool m_bonline = false;
+        bool isGrab = false;
         MyCamera.MV_CC_DEVICE_INFO_LIST m_pDeviceList;
         CameraOperator m_pOperator;
 
@@ -50,6 +51,12 @@ namespace DevMgmt.Cameras.SDK
 
             get { return bo_jisuan; }
             set { bo_jisuan = value; }
+        }
+
+        /// <summary>是否正在采集。</summary>
+        public override bool IsCameraStatue
+        {
+            get { return isGrab; }
         }
 
         public override bool IsCameraOpen
@@ -214,10 +221,14 @@ namespace DevMgmt.Cameras.SDK
             nRet = m_pOperator.StartGrabbing();
             if (MyCamera.MV_OK != nRet)
             {
+                isGrab = false;
                 return false;
             }
             else
+            {
+                isGrab = true;
                 return true;
+            }
         }
 
         /// <summary>
@@ -237,9 +248,11 @@ namespace DevMgmt.Cameras.SDK
             }
             catch (Exception ex)
             {
+                isGrab = false;
                 Log4netRecord.ErrorLog.Debug(ex);
                 return false;
             }
+            isGrab = false;
             return true;
         }
 
@@ -249,6 +262,7 @@ namespace DevMgmt.Cameras.SDK
         /// <returns></returns>
         public override void DestroyCam()
         {
+            isGrab = false;
             try
             {
                 m_pOperator.Close();

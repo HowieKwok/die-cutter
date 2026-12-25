@@ -72,6 +72,11 @@ namespace DevMgmt.Cameras.SDK
             get { return bo_jisuan; }
             set { bo_jisuan = value; }
         }
+        /// <summary>是否正在采集。</summary>
+        public override bool IsCameraStatue
+        {
+            get { return IsStartGrabImage_Status; }
+        }
         public override bool IsCameraOpen
         {
             get

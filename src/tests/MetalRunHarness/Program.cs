@@ -60,9 +60,14 @@ namespace MetalRunHarness
             TestFrameWindow();
             TestSettlementWindowBounded();
             TestFrameTimingBounded();
-            TestPublisherMonotonicClock();
+            TestPublisherSingleAttempt();
+            TestPublisherOutcomes();
+            TestTryGetStartMs();
+            TestFrameTimingBreakdown();
             TestOrchestratorGrid();
             TestAlertCenterPriority();
+            TestAlertPolicyCore();
+            TestAlertCenterPolicies();
             TestCalibrationMatrixValidator();
             TestKeyedRateLimiter();
             TestFrameOutcomeScope();
@@ -70,9 +75,36 @@ namespace MetalRunHarness
             TestStartPreflight();
             TestLatestWinsSlot();
             TestFaultPause();
+            TestRecipeSnapshot();
 
             Console.WriteLine(_failed == 0 ? "ALL PASS" : ("FAILED: " + _failed));
             return _failed == 0 ? 0 : 1;
+        }
+
+        /// <summary>配方快照：版本取最旧与帧级上下文锁定/释放。</summary>
+        private static void TestRecipeSnapshot()
+        {
+            CraftBase c1 = new CraftBase();
+            CraftBase c2 = new CraftBase();
+            CraftBase c3 = new CraftBase();
+            RecipeSnapshot s1 = new RecipeSnapshot(1, c1);
+            RecipeSnapshot s2 = new RecipeSnapshot(2, c2);
+            RecipeSnapshot s3 = new RecipeSnapshot(3, c3);
+
+            Check(ReferenceEquals(RecipeSnapshot.PickOldest(null, s3, s1, s2), s1),
+                "PickOldest 取版本最旧快照");
+            Check(RecipeSnapshot.PickOldest(null, null) == null,
+                "PickOldest 无快照返回 null");
+
+            RecipeContext.BeginFrame(s2);
+            Check(ReferenceEquals(RecipeContext.CurrentFrameSnapshot, s2)
+                  && ReferenceEquals(RecipeContext.CurrentCraft, c2),
+                "帧上下文内读取当帧快照");
+            RecipeContext.EndFrame();
+            Check(RecipeContext.CurrentFrameSnapshot == null,
+                "结束帧后清空帧快照");
+            Check(ReferenceEquals(RecipeContext.CurrentCraft, Project.Instance.craftBase),
+                "帧外回退到已发布快照");
         }
 
         private static void Check(bool condition, string name)
@@ -148,37 +180,95 @@ namespace MetalRunHarness
             五金模切帧计时.Enabled = false;
         }
 
-        private static void TestPublisherMonotonicClock()
+        private static void TestPublisherSingleAttempt()
         {
-            PlcResultChannel channel = new PlcResultChannel("clock", 4);
-            long now = 1000;
+            PlcResultChannel channel = new PlcResultChannel("single", 4);
+            int writes = 0;
             PlcResultPublisher publisher = new PlcResultPublisher(
                 new[] { channel },
-                (ch, item) => false,
-                null, null,
-                () => now);
+                (ch, item) =>
+                {
+                    writes++;
+                    return PlcWriteOutcome.Failed;
+                });
 
             channel.Enqueue(1, PlcResult.Ok);
             publisher.Start();
-            Thread.Sleep(120);
-
-            PlcResultItem head;
-            Check(channel.TryPeek(out head) && head.Attempts == 1, "发布器首次失败计一次");
-
-            now += 299;
-            Thread.Sleep(100);
-            Check(channel.TryPeek(out head) && head.Attempts == 1, "未到 300ms 不重试");
-
-            now += 1;
-            Thread.Sleep(100);
-            Check(channel.TryPeek(out head) && head.Attempts == 2, "到 300ms 重试一次");
-
-            // 单调时钟超过 int.MaxValue：不能像 TickCount 那样回绕后永久跳过
-            now = (long)int.MaxValue + 5000;
-            Thread.Sleep(120);
-            Check(channel.TryPeek(out head) && head.Attempts >= 3, "时钟跨过 int.MaxValue 后仍能重试");
-
+            Thread.Sleep(300);
             publisher.Dispose();
+
+            Check(writes == 1, "写失败只尝试一次");
+            Check(channel.Count == 0, "写失败丢弃当前结果");
+            Check(!channel.IsPaused, "写失败不暂停通道");
+        }
+
+        private static void TestPublisherOutcomes()
+        {
+            PlcResultChannel channel = new PlcResultChannel("outcomes", 4);
+            PlcWriteOutcome[] outcomes =
+            {
+                PlcWriteOutcome.Failed,
+                PlcWriteOutcome.Expired,
+                PlcWriteOutcome.Sent,
+            };
+            int index = 0;
+            PlcResultPublisher publisher = new PlcResultPublisher(
+                new[] { channel },
+                (ch, item) =>
+                {
+                    PlcWriteOutcome outcome = outcomes[index < outcomes.Length ? index : outcomes.Length - 1];
+                    index++;
+                    return outcome;
+                });
+
+            channel.Enqueue(1, PlcResult.Ok);
+            channel.Enqueue(2, PlcResult.Ng);
+            channel.Enqueue(3, PlcResult.Review);
+            publisher.Start();
+            Thread.Sleep(300);
+            publisher.Dispose();
+
+            Check(index == 3, "每条结果各尝试一次");
+            Check(channel.Count == 0, "失败/过期后继续消费后续结果");
+        }
+
+        private static void TestTryGetStartMs()
+        {
+            五金模切帧计时.Enabled = true;
+            五金模切帧计时.NewGeneration(1);
+            五金模切帧计时.Begin(21, 五金模切帧序号.FrameStation.上线扫, 1);
+
+            long startMs;
+            Check(五金模切帧计时.TryGetStartMs(21, 五金模切帧序号.FrameStation.上线扫, out startMs)
+                && startMs > 0, "Register 后能取到起点");
+
+            五金模切帧计时.End(21, 五金模切帧序号.FrameStation.上线扫, FrameSettlementState.Ok);
+            Check(!五金模切帧计时.TryGetStartMs(21, 五金模切帧序号.FrameStation.上线扫, out startMs),
+                "End 后起点已移除");
+
+            五金模切帧计时.Enabled = false;
+        }
+
+        private static void TestFrameTimingBreakdown()
+        {
+            五金模切帧计时.Enabled = true;
+            五金模切帧计时.NewGeneration(1);
+            五金模切帧计时.Begin(31, 五金模切帧序号.FrameStation.上线扫, 1);
+            五金模切帧计时.ProcessBegin(31, 五金模切帧序号.FrameStation.上线扫);
+            五金模切帧计时.VisionBegin(31, 五金模切帧序号.FrameStation.上线扫);
+            Thread.Sleep(5);
+            五金模切帧计时.VisionEnd(31, 五金模切帧序号.FrameStation.上线扫);
+
+            FrameTimingResult result = 五金模切帧计时.End(
+                31, 五金模切帧序号.FrameStation.上线扫, FrameSettlementState.Ok);
+
+            Check(result.Measured, "End 返回已测量分段");
+            Check(result.VerdictMs >= result.StartMs, "结论时刻不早于起点");
+            Check(result.QueueWaitMs >= 0 && result.VisionMs >= 0 && result.SettleMs >= 0, "分段耗时非负");
+            Check(result.QueueWaitMs + result.VisionMs + result.SettleMs
+                <= result.VerdictMs - result.StartMs, "分段之和不超端到端");
+
+            五金模切帧计时.Enabled = false;
         }
 
         private static void TestOrchestratorGrid()
@@ -227,6 +317,100 @@ namespace MetalRunHarness
             {
                 AlertCenter.Raised -= handler;
                 AlertCenter.DismissAll();
+            }
+        }
+
+        private static void TestAlertPolicyCore()
+        {
+            long now = 1000;
+            AlertPolicyCore core = new AlertPolicyCore(() => now, 8);
+
+            // Once：同周期只提醒一次，确认不解除，Reset 后重新武装，优先级升级可重新提醒
+            AlertDecision d = core.Decide("once", AlertRepeatPolicy.Once, 0, AlertPriority.Warning);
+            Check(d.Notify && d.Occurrences == 1, "Policy Once 首次提醒");
+            now += 100;
+            d = core.Decide("once", AlertRepeatPolicy.Once, 0, AlertPriority.Warning);
+            Check(!d.Notify && d.Occurrences == 2, "Policy Once 同周期抑制并累计次数");
+            core.Acknowledge("once");
+            d = core.Decide("once", AlertRepeatPolicy.Once, 0, AlertPriority.Warning);
+            Check(!d.Notify, "Policy Once 用户确认后仍抑制");
+            d = core.Decide("once", AlertRepeatPolicy.Once, 0, AlertPriority.Error);
+            Check(d.Notify && d.IsUpdate, "Policy Once 优先级升级重新提醒");
+            core.Reset("once");
+            d = core.Decide("once", AlertRepeatPolicy.Once, 0, AlertPriority.Warning);
+            Check(d.Notify && d.Occurrences == 1, "Policy Once Reset 后重新武装");
+
+            // Throttled：窗口内抑制、窗口外提醒
+            now = 1000;
+            d = core.Decide("thr", AlertRepeatPolicy.Throttled, 1000, AlertPriority.Warning);
+            Check(d.Notify, "Policy Throttled 首次提醒");
+            now = 1500;
+            d = core.Decide("thr", AlertRepeatPolicy.Throttled, 1000, AlertPriority.Warning);
+            Check(!d.Notify && d.Occurrences == 2, "Policy Throttled 窗口内抑制并累计");
+            now = 2000;
+            d = core.Decide("thr", AlertRepeatPolicy.Throttled, 1000, AlertPriority.Warning);
+            Check(d.Notify && !d.IsUpdate && d.Occurrences == 3, "Policy Throttled 窗口外向再次提醒");
+            core.Acknowledge("thr");
+            now = 2500;
+            d = core.Decide("thr", AlertRepeatPolicy.Throttled, 1000, AlertPriority.Warning);
+            Check(!d.Notify, "Policy Throttled 确认后窗口内仍抑制");
+            now = 3000;
+            d = core.Decide("thr", AlertRepeatPolicy.Throttled, 1000, AlertPriority.Warning);
+            Check(d.Notify && d.Occurrences == 5, "Policy Throttled 确认后窗口外仍可提醒");
+
+            // Repeatable：窗口未关去重，确认后下一次事件重新提醒
+            now = 5000;
+            d = core.Decide("rep", AlertRepeatPolicy.Repeatable, 0, AlertPriority.Warning);
+            Check(d.Notify, "Policy Repeatable 首次提醒");
+            d = core.Decide("rep", AlertRepeatPolicy.Repeatable, 0, AlertPriority.Warning);
+            Check(!d.Notify && d.Occurrences == 2, "Policy Repeatable 未确认同 key 合并");
+            core.Acknowledge("rep");
+            d = core.Decide("rep", AlertRepeatPolicy.Repeatable, 0, AlertPriority.Warning);
+            Check(d.Notify && !d.IsUpdate, "Policy Repeatable 确认后下一次事件重新提醒");
+
+            core.ResetAll();
+            Check(core.TotalCount("rep") == 0, "Policy ResetAll 清空计数");
+        }
+
+        private static void TestAlertCenterPolicies()
+        {
+            AlertCenter.DismissAll();
+            long now = 10000;
+            AlertCenter.PolicyCore = new AlertPolicyCore(() => now);
+            int raised = 0;
+            Action<AlertRequest, bool> handler = delegate { raised++; };
+            AlertCenter.Raised += handler;
+            try
+            {
+                AlertCenter.RaiseOnce("p_once", "标题", "正文", AlertPriority.Error);
+                Check(raised == 1, "AlertCenter RaiseOnce 首次提醒");
+                AlertCenter.Acknowledge("p_once");
+                Check(AlertCenter.Snapshot().Count == 0, "AlertCenter 确认后 Snapshot 不再显示");
+                AlertCenter.RaiseOnce("p_once", "标题", "正文", AlertPriority.Error);
+                Check(raised == 1, "AlertCenter RaiseOnce 关窗后同一周期不重弹");
+                AlertCenter.Dismiss("p_once");
+                AlertCenter.RaiseOnce("p_once", "标题", "正文", AlertPriority.Error);
+                Check(raised == 2, "AlertCenter RaiseOnce Dismiss 后重新提醒");
+
+                AlertCenter.RaiseThrottled("p_thr", "标题", "正文", 1000, AlertPriority.Warning);
+                Check(raised == 3, "AlertCenter RaiseThrottled 首次提醒");
+                now += 500;
+                AlertCenter.RaiseThrottled("p_thr", "标题", "正文", 1000, AlertPriority.Warning);
+                Check(raised == 3, "AlertCenter RaiseThrottled 窗口内不重弹");
+                AlertRequest thr = AlertCenter.Snapshot().Find(x => x.Key == "p_thr");
+                Check(thr != null && thr.Occurrences == 2, "AlertCenter Throttled 窗口内累计次数");
+                now += 1000;
+                AlertCenter.RaiseThrottled("p_thr", "标题", "正文", 1000, AlertPriority.Warning);
+                Check(raised == 4, "AlertCenter RaiseThrottled 窗口外再次提醒");
+
+                AlertCenter.ResetRun();
+                Check(AlertCenter.Snapshot().Count == 0, "AlertCenter ResetRun 清空告警");
+            }
+            finally
+            {
+                AlertCenter.Raised -= handler;
+                AlertCenter.DismissAll();
+                AlertCenter.PolicyCore = new AlertPolicyCore();
             }
         }
 
@@ -640,7 +824,7 @@ namespace MetalRunHarness
                 (ch, item) =>
                 {
                     lock (writes) { writes.Add((int)item.Value); }
-                    return true;
+                    return PlcWriteOutcome.Sent;
                 });
 
             channel.Enqueue(7, PlcResult.Review);
@@ -656,33 +840,29 @@ namespace MetalRunHarness
         private static void TestPublisherDrainMode()
         {
             PlcResultChannel channel = new PlcResultChannel("drain", 4);
-            List<string> alerts = new List<string>();
             PlcResultPublisher publisher = new PlcResultPublisher(
                 new[] { channel },
-                (ch, item) => false,
-                (key, title, message) => { lock (alerts) alerts.Add(key); });
+                (ch, item) => PlcWriteOutcome.Failed);
 
             channel.Enqueue(7, PlcResult.Review);
             channel.Enqueue(7, PlcResult.Ok);
-            channel.Pause();                 // 模拟结束前通道已因 3 次失败暂停
-            publisher.EnterDrainMode();      // 排空模式必须解除暂停并丢弃
+            publisher.EnterDrainMode();      // 排空模式：失败即丢弃，不保留队首
             publisher.Start();
             Thread.Sleep(300);
             publisher.Dispose();
 
-            Check(channel.Count == 0, "排空模式清空已暂停通道");
-            Check(!channel.IsPaused, "排空模式解除通道暂停");
-            Check(alerts.Count == 0, "排空模式不弹 PLC 重试告警");
+            Check(channel.Count == 0, "排空模式丢弃剩余结果");
+            Check(!channel.IsPaused, "排空模式不暂停通道");
 
             PlcResultChannel normal = new PlcResultChannel("normal", 4);
             PlcResultPublisher normalPublisher = new PlcResultPublisher(
-                new[] { normal }, (ch, item) => false);
+                new[] { normal }, (ch, item) => PlcWriteOutcome.Failed);
             normal.Enqueue(8, PlcResult.Ok);
             normalPublisher.Start();
-            Thread.Sleep(1200);
+            Thread.Sleep(300);
             normalPublisher.Dispose();
 
-            Check(normal.IsPaused && normal.Count == 1, "正常模式 3 次失败仍暂停并保留队首");
+            Check(!normal.IsPaused && normal.Count == 0, "正常模式失败即丢弃、不暂停、不保留队首");
         }
 
         private static void TestFrameGate()
@@ -789,6 +969,28 @@ namespace MetalRunHarness
             Thread.Sleep(5);
             Frame_Core.业务参数类.PLC心跳状态.Report(true);
             Check(Frame_Core.业务参数类.PLC心跳状态.LastSuccessMs > firstBeat, "心跳成功时间随每次写入更新");
+
+            // 共用心跳驱动：按周期翻转、到期才触发、写入失败计数与上报
+            Frame_Core.业务参数类.PLC心跳状态.Reset();
+            var beats = new List<bool>();
+            int dueCount = 0;
+            var driver = new Frame_Core.业务参数类.PLC心跳驱动(
+                () => 500,
+                v => { beats.Add(v); return true; },
+                () => dueCount++);
+            Check(driver.Tick(1000), "心跳驱动首次调用即到期");
+            Check(driver.Tick(1200) == false, "心跳驱动未到周期不触发");
+            Check(driver.Tick(1500), "心跳驱动到周期触发");
+            Check(beats.Count == 2 && beats[0] && !beats[1], "心跳驱动每次翻转 0/1");
+            Check(dueCount == 2, "心跳驱动到期回调次数一致");
+            Check(!Frame_Core.业务参数类.PLC心跳状态.IsTimedOut, "心跳驱动成功后未断链");
+
+            Frame_Core.业务参数类.PLC心跳状态.Reset();
+            var failDriver = new Frame_Core.业务参数类.PLC心跳驱动(() => 1000, v => false);
+            failDriver.Tick(10);
+            failDriver.Tick(1010);
+            failDriver.Tick(2010);
+            Check(Frame_Core.业务参数类.PLC心跳状态.IsTimedOut, "连续 3 次驱动写失败判为断链");
         }
 
         private static void TestSizeManualFrameId()
@@ -1069,7 +1271,7 @@ namespace MetalRunHarness
                     (ch, item) =>
                     {
                         lock (writes) { writes.Add((int)item.Value); }
-                        return true;
+                        return PlcWriteOutcome.Sent;
                     });
                 publisher.Start();
                 Thread.Sleep(300);
@@ -1579,5 +1781,18 @@ namespace MetalRunHarness
             }
             public void RollbackStart() { Calls.Add("rollback"); Started = false; }
         }
+    }
+}
+
+namespace Frame_Core
+{
+    // 测试替身：RecipeSnapshot.cs 只依赖 CraftBase 与 Project 的快照发布接口
+    public class CraftBase { }
+
+    public class Project
+    {
+        public static readonly Project Instance = new Project();
+        public RecipeSnapshot CurrentRecipeSnapshot = new RecipeSnapshot(0, new CraftBase());
+        public CraftBase craftBase { get { return CurrentRecipeSnapshot.Craft; } }
     }
 }

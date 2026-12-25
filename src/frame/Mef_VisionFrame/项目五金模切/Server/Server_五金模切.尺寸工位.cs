@@ -77,6 +77,9 @@ namespace Mef_VisionFrame
 
             public readonly Dictionary<int, SizeDectectProduct> Products = new Dictionary<int, SizeDectectProduct>();
 
+            /// <summary>本组建组时锁定的配方快照（取组内最旧版本），在途组按它收尾。</summary>
+            public RecipeSnapshot RecipeSnapshot;
+
             /// <summary>三路里任何一路检出缺陷，这一片就是缺陷 NG（与尺寸超规一起决定工位结论）。</summary>
             public bool IsDefectNG;
 
@@ -117,6 +120,7 @@ namespace Mef_VisionFrame
                 AppLog.Error("尺寸工位收到非尺寸产品，无法结算，请检查流程回调绑定");
                 return;
             }
+            product.productDataResult.RecipeSnapshot = product.RecipeSnapshot;
 
             // 帧号先取出来：早返回与异常路径都要靠它补结算
             int frameId = product.FrameId;
@@ -192,13 +196,17 @@ namespace Mef_VisionFrame
                 if (occurrence != 0) return;
 
                 SizeStationGroup group;
-                ProcessExecutionResult result = WaitForSizeGroup(frameId, ReadSizeWaitMs(), out group);
+                ProcessExecutionResult result = WaitForSizeGroup(frameId, ReadSizeWaitMs(ResolveCraft(product.RecipeSnapshot)), out group);
 
                 if (result == ProcessExecutionResult.Success)
                 {
                     List<string> ngSizeNames = new List<string>();
                     List<SizeCraftStation_DieCuttingCut> reviewItems;
-                    bool sizeOk = JudgeStationSize(group, window, ngSizeNames, out reviewItems);
+                    List<RowData> sizeRow;
+                    List<string> sizeTitles;
+                    CraftParam_五金模切 groupCraft = ResolveCraft(RecipeSnapshot.PickOldest(group?.RecipeSnapshot, product.RecipeSnapshot));
+                    bool sizeOk = JudgeStationSize(group, window, ngSizeNames, out reviewItems, out sizeRow, out sizeTitles);
+                    bool hasSizeDetail = sizeRow.Count > 2;
                     // 三路里任何一路在流程层失败都会置 ForceNg：数据不完整不能算合格
                     bool forceNg = GroupForceNg(group);
                     bool ok = sizeOk && !group.IsDefectNG && !forceNg;
@@ -213,6 +221,19 @@ namespace Mef_VisionFrame
                     // 结算被拒说明这一帧已由别的路径结案，统计与日志也不能再记一次
                     if (EnqueueSizeResult(frameId, verdict))
                     {
+                        // 有有效尺寸项才写明细：配方缺失/项空的兜底行只有占位两列，写表会与表头列数错位。
+                        if (hasSizeDetail)
+                        {
+                            // 回传结果插到帧号后一列（index 2），与尺寸明细合并写进同一张过程数据表
+                            ResultType verdictType = verdict == Frame_Core.业务参数类.FrameSettlementState.Ng ? ResultType.NG
+                                : verdict == Frame_Core.业务参数类.FrameSettlementState.Review ? ResultType.Warn : ResultType.OK;
+                            sizeRow.Insert(2, new RowData { dataStr = VerdictToText(verdict), resultType = verdictType });
+                            sizeTitles.Insert(2, "回传结果");
+
+                            FileOperationCSV.WriteData_CSV(Data.Station3_Path_Size, sizeTitles.ToArray(), sizeRow.ToArray(), "极片尺寸工位");
+                            Data.Station3_SizeShowQueue.Enqueue(sizeRow, 200);
+                        }
+
                         WriteSizeSendLog(frameId, verdict);
 
                         // 尺寸待检：三路共用帧号，只由首路记一条
@@ -254,8 +275,8 @@ namespace Mef_VisionFrame
                             if (item?.productDataResult == null) continue;
                             CollectNgDefectNames(item.productDataResult.defectSummaries, ngDefectNames);
                         }
-                        CountCumulativeNgForSize(ngSizeNames, "尺寸工位");
-                        CountCumulativeNgForDefect(_station3DefectCumulativeNgCounts, ngDefectNames, false, "尺寸工位");
+                        CountCumulativeNgForSize(ngSizeNames, "尺寸工位", groupCraft);
+                        CountCumulativeNgForDefect(_station3DefectCumulativeNgCounts, ngDefectNames, false, "尺寸工位", groupCraft);
 
                         Data.SizeStation_BindingDatasSave.Enqueue(
                             Data.Snapshot(Data.SizeDefectCounts, Data.Station3_StatisticalData, true), 1);
@@ -292,7 +313,7 @@ namespace Mef_VisionFrame
                         Data.SizeDefectCounts.AddOrUpdate(SizeAbnormalName, 1, (k, v) => v + 1);
                         Data.SizeStation_BindingDatasSave.Enqueue(
                             Data.Snapshot(Data.SizeDefectCounts, Data.Station3_StatisticalData, true), 1);
-                        EnqueueInvalidSizeRow(window);
+                        EnqueueInvalidSizeRow(window, frameId);
                     }
                 }
             }
@@ -339,24 +360,35 @@ namespace Mef_VisionFrame
         /// 等不齐也要在"极片尺寸结果"面板占一行：列数与配方一致，值全写 -999，
         /// 这样切到该页看得出来"这一片没检成"，而不是表格里凭空少一行。
         /// </summary>
-        private void EnqueueInvalidSizeRow(ShowHalconWindow window)
+        private void EnqueueInvalidSizeRow(ShowHalconWindow window, int frameId)
         {
             List<string> titles = Data.Station3_Title_Size;
             List<RowData> row = new List<RowData>
             {
                 new RowData { dataStr = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff"), resultType = ResultType.NG },
-                new RowData { dataStr = (window?.m_nImageFrameID ?? 0).ToString(), resultType = ResultType.NG },
+                new RowData { dataStr = frameId.ToString(), resultType = ResultType.NG },
+                // 回传结果列：异常帧统一按 NG 回传
+                new RowData { dataStr = "NG", resultType = ResultType.NG },
             };
 
-            for (int i = 2; i < titles.Count; i++)
+            // 第 3 列起为配方尺寸项，异常帧没有有效测量值，统一填 -999
+            for (int i = 3; i < titles.Count; i++)
             {
                 row.Add(new RowData { dataStr = "-999", resultType = ResultType.NG });
             }
 
             Data.Station3_SizeShowQueue.Enqueue(row, 200);
+            FileOperationCSV.WriteData_CSV(Data.Station3_Path_Size, titles.ToArray(), row.ToArray(), "极片尺寸工位");
         }
 
         #region 等齐
+
+        /// <summary>三态结论回传文本：NG / 待检 / OK。</summary>
+        private static string VerdictToText(Frame_Core.业务参数类.FrameSettlementState verdict)
+        {
+            return verdict == Frame_Core.业务参数类.FrameSettlementState.Ng ? "NG"
+                : verdict == Frame_Core.业务参数类.FrameSettlementState.Review ? "待检" : "OK";
+        }
 
         /// <summary>组内是否有任一路在流程层失败（ForceNg）。数据不完整不能算合格。</summary>
         private static bool GroupForceNg(SizeStationGroup group)
@@ -429,7 +461,7 @@ namespace Mef_VisionFrame
                 // 覆盖会静默换掉等待方正在用的那一份，判定结果对不上原始触发
                 if (group.Products.ContainsKey(camIndex))
                 {
-                    Frame_Core.业务类.五金模切告警.Raise(
+                    Frame_Core.业务类.五金模切告警.RaiseOnce(
                         "尺寸重复帧",
                         "尺寸重复触发",
                         $"尺寸相机下标 {camIndex} 在帧 {frameId} 的组窗口内重复到图，已保留先入组的数据。");
@@ -438,6 +470,11 @@ namespace Mef_VisionFrame
 
                 group.Products[camIndex] = product;
                 if (isDefectNG) group.IsDefectNG = true;
+                if (group.RecipeSnapshot == null ||
+                    (product.RecipeSnapshot != null && product.RecipeSnapshot.Version < group.RecipeSnapshot.Version))
+                {
+                    group.RecipeSnapshot = product.RecipeSnapshot;
+                }
 
                 // 最后到达的一路负责唤醒等齐的一方
                 if (group.IsComplete) _sizeAllReadyEvent.Set();
@@ -589,9 +626,10 @@ namespace Mef_VisionFrame
             }
         }
 
-        private int ReadSizeWaitMs()
+        private int ReadSizeWaitMs(CraftParam_五金模切 craft = null)
         {
-            GlobalVariableItem item = Data.Craft?.Get_GlobalVariableItem("SizeStationTimeout");
+            if (craft == null) craft = Data.Craft;
+            GlobalVariableItem item = craft?.Get_GlobalVariableItem("SizeStationTimeout");
             if (item == null) return SizeDefaultWaitMs;
 
             int timeout = item.Value.ToInt();
@@ -599,9 +637,10 @@ namespace Mef_VisionFrame
         }
 
         /// <summary>尺寸组静默保护(ms)；未配置或 0 表示关闭，保持"回填最早缺它的组"。</summary>
-        private int ReadSizeMaxJoinIdleMs()
+        private int ReadSizeMaxJoinIdleMs(CraftParam_五金模切 craft = null)
         {
-            GlobalVariableItem item = Data.Craft?.Get_GlobalVariableItem("SizeGroupMaxJoinIdleMs");
+            if (craft == null) craft = Data.Craft;
+            GlobalVariableItem item = craft?.Get_GlobalVariableItem("SizeGroupMaxJoinIdleMs");
             if (item == null) return 0;
 
             int idle = item.Value.ToInt();
@@ -617,14 +656,21 @@ namespace Mef_VisionFrame
         /// 所以三路各测一段、再合成一个整片尺寸，是配方的事，不是代码的事。
         /// </summary>
         private bool JudgeStationSize(SizeStationGroup group, ShowHalconWindow window, List<string> ngSizeNames,
-            out List<SizeCraftStation_DieCuttingCut> reviewItems)
+            out List<SizeCraftStation_DieCuttingCut> reviewItems, out List<RowData> sizeRow, out List<string> titles)
         {
             reviewItems = new List<SizeCraftStation_DieCuttingCut>();
+            // 兜底占位：配方缺失/尺寸项为空的提前返回路径也保证 out 有值，列数与表头对齐。
+            sizeRow = new List<RowData>
+            {
+                new RowData { dataStr = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff"), resultType = ResultType.NG },
+                new RowData { dataStr = (window?.m_nImageFrameID ?? 0).ToString(), resultType = ResultType.NG },
+            };
+            titles = new List<string> { "时间", "帧号" };
 
-            CraftParam_五金模切 craft = Data.Craft;
+            CraftParam_五金模切 craft = ResolveCraft(group?.RecipeSnapshot);
             if (craft == null)
             {
-                Frame_Core.业务类.五金模切告警.Raise(
+                Frame_Core.业务类.五金模切告警.RaiseOnce(
                     "尺寸工艺缺失_工位",
                     "尺寸配方缺失",
                     "尺寸工位未加载工艺配方，本片按 NG 结算。");
@@ -637,7 +683,7 @@ namespace Mef_VisionFrame
             if (items == null || items.Count == 0)
             {
                 // 工位级没有任何尺寸项：没有规则就证明不了合格，不能直接判 OK
-                Frame_Core.业务类.五金模切告警.Raise(
+                Frame_Core.业务类.五金模切告警.RaiseOnce(
                     "尺寸工艺缺失_工位",
                     "尺寸工艺项为空",
                     "尺寸工位没有配置任何尺寸项，本片按 NG 结算。");
@@ -646,7 +692,7 @@ namespace Mef_VisionFrame
 
             bool isNG = false;
 
-            List<RowData> sizeRow = new List<RowData>
+            sizeRow = new List<RowData>
             {
                 new RowData { dataStr = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff"), resultType = ResultType.OK },
                 new RowData { dataStr = (window?.m_nImageFrameID ?? 0).ToString(), resultType = ResultType.OK },
@@ -668,10 +714,9 @@ namespace Mef_VisionFrame
             }
 
             // 一片一行：表头与行同源，用同一份 items 生成，避免开关切换时列数不一致
-            List<string> titles = new List<string> { "时间", "帧号" };
+            titles = new List<string> { "时间", "帧号" };
             foreach (SizeCraftStation_DieCuttingCut item in items) titles.Add(item.Name);
-            FileOperationCSV.WriteData_CSV(Data.Station3_Path_Size, titles.ToArray(), sizeRow.ToArray(), "极片尺寸工位");
-            Data.Station3_SizeShowQueue.Enqueue(sizeRow, 200);
+            // 落盘与出表移到主流程：回传结论 verdict 在此之后才算出，需一并并入本行。
 
             return !isNG;
         }
@@ -726,10 +771,10 @@ namespace Mef_VisionFrame
         /// </summary>
         private bool JudgeSingleCamSize(int camIndex, SizeDectectProduct product, ShowHalconWindow window)
         {
-            CraftParam_五金模切 craft = Data.Craft;
+            CraftParam_五金模切 craft = ResolveCraft(product?.RecipeSnapshot);
             if (craft == null)
             {
-                Frame_Core.业务类.五金模切告警.Raise(
+                Frame_Core.业务类.五金模切告警.RaiseOnce(
                     "尺寸工艺缺失_单路",
                     "尺寸配方缺失",
                     "尺寸工位未加载工艺配方，本片按 NG 结算。");

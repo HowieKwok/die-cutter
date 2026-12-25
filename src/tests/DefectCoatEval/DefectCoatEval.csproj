@@ -1,0 +1,158 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="14.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{5E7B2C41-8A1D-4E63-9F2C-3B6D9A1E7C42}</ProjectGuid>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>DefectCoatEval</RootNamespace>
+    <AssemblyName>DefectCoatEval</AssemblyName>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\plugin\Plugin.FastDefectCoat\Native\bin\x64\FastDefectCoatAlgo.dll">
+      <Link>FastDefectCoatAlgo.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="AdaptiveHillAnalyzer.cs" />
+    <Compile Include="MergeIsolationCheck.cs" />
+    <Compile Include="MergeOptimizeCheck.cs" />
+    <Compile Include="Prototype\WeakHysteresisCheck.cs" />
+    <Compile Include="Prototype\OfflineBridgeAnalyzer.cs" />
+    <Compile Include="Prototype\OfflineDefectInstanceConsolidator.cs" />
+    <Compile Include="Prototype\OfflineGrayDefectRefiner.cs" />
+    <Compile Include="Prototype\HillScorePrototype.cs" />
+    <Compile Include="Prototype\HillScoreCheck.cs" />
+    <Compile Include="Prototype\DefectOverlapCheck.cs" />
+    <Compile Include="Prototype\DefectConsolidationCheck.cs" />
+    <Compile Include="Prototype\WeakExtremumCheck.cs" />
+    <Compile Include="Prototype\StructureOrientationCheck.cs" />
+    <Compile Include="Prototype\Phase0ProbeCheck.cs" />
+    <Compile Include="Prototype\ScoreCheck.cs" />
+    <Compile Include="Prototype\ScoreCalibrationCheck.cs" />
+    <Compile Include="Prototype\AreaCheck.cs" />
+    <Compile Include="Prototype\AreaRefiner.cs" />
+    <Compile Include="Prototype\CandidateProbe.cs" />
+    <Compile Include="Prototype\OrientedLinePrototype.cs" />
+    <Compile Include="Prototype\GlobalContextValidator.cs" />
+    <Compile Include="Prototype\CompositeScorePrototype.cs" />
+    <Compile Include="Prototype\RoiPrecheckCheck.cs" />
+    <Compile Include="OfflineEdgeOptimizer.cs" />
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\HysteresisRegionExtractor.cs">
+      <Link>Algo\HysteresisRegionExtractor.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\WeakExtremumValidator.cs">
+      <Link>Algo\WeakExtremumValidator.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\DefectSizeEstimator.cs">
+      <Link>Algo\DefectSizeEstimator.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\RoiPrecheckRule.cs">
+      <Link>Algo\RoiPrecheckRule.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\DefectInstanceConsolidator.cs">
+      <Link>Algo\DefectInstanceConsolidator.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\AdvancedDetectionParams.cs">
+      <Link>Algo\AdvancedDetectionParams.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayHillDetectionParams.cs">
+      <Link>Algo\GrayHillDetectionParams.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayConspicuityScorer.cs">
+      <Link>Algo\GrayConspicuityScorer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\UnifiedScaleSpaceEvidence.cs">
+      <Link>Algo\UnifiedScaleSpaceEvidence.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayDefectRefiner.cs">
+      <Link>Algo\GrayDefectRefiner.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayDefectGeometryRefiner.cs">
+      <Link>Algo\GrayDefectGeometryRefiner.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayStructureRegionAnalyzer.cs">
+      <Link>Algo\GrayStructureRegionAnalyzer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Detection\GrayProfileOwnershipArbiter.cs">
+      <Link>Algo\GrayProfileOwnershipArbiter.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayRoiSource.cs">
+      <Link>Algo\GrayRoiSource.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GraySurfaceData.cs">
+      <Link>Algo\GraySurfaceData.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GraySurfaceNormalizer.cs">
+      <Link>Algo\GraySurfaceNormalizer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayFeatureEnhancer.cs">
+      <Link>Algo\GrayFeatureEnhancer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayAnomalyEnhancer.cs">
+      <Link>Algo\GrayAnomalyEnhancer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayBoundaryDomainAnalyzer.cs">
+      <Link>Algo\GrayBoundaryDomainAnalyzer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayProfileChannelAnalyzer.cs">
+      <Link>Algo\GrayProfileChannelAnalyzer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GraySignalContracts.cs">
+      <Link>Algo\GraySignalContracts.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayStructureWorkspace.cs">
+      <Link>Algo\GrayStructureWorkspace.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayIlluminationBaseline.cs">
+      <Link>Algo\GrayIlluminationBaseline.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayLocalNoiseField.cs">
+      <Link>Algo\GrayLocalNoiseField.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayStructureScoreAdapter.cs">
+      <Link>Algo\GrayStructureScoreAdapter.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\HessianStructureAnalyzer.cs">
+      <Link>Algo\HessianStructureAnalyzer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\FastOrderStatistic.cs">
+      <Link>Algo\FastOrderStatistic.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Core\Visualization\GrayHillDefectAnalyzer.cs">
+      <Link>Algo\GrayHillDefectAnalyzer.cs</Link>
+    </Compile>
+    <Compile Include="..\..\plugin\Plugin.FastDefectCoat\Services\SortingArchiveService.cs">
+      <Link>Algo\SortingArchiveService.cs</Link>
+    </Compile>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

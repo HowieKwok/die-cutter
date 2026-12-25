@@ -321,7 +321,7 @@ namespace Mef_VisionFrame
         {
             get
             {
-                List<string> titles = new List<string> { "时间", "帧号" };
+                List<string> titles = new List<string> { "时间", "帧号", "回传结果" };
                 if (Craft != null) titles.AddRange(Craft.Get_Station3_SizeNames_Runtime());
                 return titles;
             }
@@ -372,7 +372,7 @@ namespace Mef_VisionFrame
         /// <summary>缺陷明细 CSV 的表头（与激光模切一致）。</summary>
         public List<string> Station1_DefectTitle { get; } = new List<string>
         {
-            "时间", "帧号", "EA", "名称", "插件", "面积", "宽度", "高度", "是否超规格", "是否重度", "是否NG", "是否保存", "路径"
+            "时间", "帧号", "回传结果", "EA", "名称", "插件", "面积", "宽度", "高度", "是否超规格", "是否重度", "是否NG", "是否保存", "路径"
         };
 
         public List<string> Station3_DefectTitle { get; } = new List<string>
@@ -434,6 +434,40 @@ namespace Mef_VisionFrame
 
             DefectCounts.Clear();
             SizeDefectCounts.Clear();
+        }
+
+        /// <summary>
+        /// 运行中配方变更后刷新统计表行：按名称保留本卷累计计数；
+        /// 新项从 0 起，新配方删掉的旧项保留到本卷结束（下次换卷 Reset 时清掉）。
+        /// </summary>
+        public void RefreshStationStatisticsForRecipeChange()
+        {
+            List<string> defectNames = new List<string>();
+            if (Craft != null) defectNames.AddRange(Craft.Get_Station1_DefectNames_Runtime());
+            foreach (QualityData row in DefectStation_BindingDatas)
+            {
+                if (row == null || string.IsNullOrEmpty(row.Name)) continue;
+                if (!IsFixedStatRowName(row.Name, false) && !defectNames.Contains(row.Name)) defectNames.Add(row.Name);
+            }
+            BuildStatisticsRows(DefectStation_BindingDatas, defectNames, false);
+
+            List<string> sizeNames = new List<string>();
+            if (Craft != null)
+            {
+                sizeNames.AddRange(Craft.Get_Station3_SizeNames_Runtime());
+                foreach (string name in Craft.Get_Station3_DefectNames_Runtime())
+                {
+                    if (!sizeNames.Contains(name)) sizeNames.Add(name);
+                }
+            }
+            foreach (QualityData row in SizeStation_BindingDatas)
+            {
+                if (row == null || string.IsNullOrEmpty(row.Name)) continue;
+                if (!IsFixedStatRowName(row.Name, true) && !sizeNames.Contains(row.Name)) sizeNames.Add(row.Name);
+            }
+            BuildStatisticsRows(SizeStation_BindingDatas, sizeNames, true);
+
+            ApplyCounts();
         }
 
         /// <summary>

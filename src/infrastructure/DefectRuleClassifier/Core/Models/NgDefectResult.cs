@@ -1,4 +1,4 @@
-﻿using DefectRuleClassifier.ViewModels;
+using DefectRuleClassifier.ViewModels;
 using HalconDotNet;
 using System;
 using System.Xml.Serialization;
@@ -26,6 +26,7 @@ namespace DefectRuleClassifier.Core.Models
         private string polarity;
         private int classIndex = -1;
         private double confidence;
+        private double score;
         private DefectFeatureBag features = new DefectFeatureBag();
 
         /// <summary>缺陷序号，用于列表显示和结果定位。</summary>
@@ -69,6 +70,9 @@ namespace DefectRuleClassifier.Core.Models
 
         /// <summary>模型分类置信度，范围 0..1；非模型分类时为 0。</summary>
         public double Confidence { get => confidence; set => SetProperty(ref confidence, value); }
+
+        /// <summary>候选缺陷明显度分数，范围 0..1；未提供分数时为 NaN。</summary>
+        public double Score { get => score; set => SetProperty(ref score, value); }
 
         /// <summary>分类特征集合。规则分类按需读取，手动获取全部特征时会补齐更多特征。</summary>
         public DefectFeatureBag Features { get => features; set => SetProperty(ref features, value); }

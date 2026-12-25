@@ -96,11 +96,18 @@
     <Compile Include="Core\Detection\HalconThresholdDefectDetector.cs" />
     <Compile Include="Core\Detection\IDefectDetector.cs" />
     <Compile Include="Core\Pipeline\DefectDetectPipeline.cs" />
+    <Compile Include="Core\Visualization\GrayFeatureEnhancer.cs" />
+    <Compile Include="Core\Visualization\GrayHillDefectAnalyzer.cs" />
+    <Compile Include="Core\Visualization\GrayRoiSource.cs" />
+    <Compile Include="Core\Visualization\GraySurfaceData.cs" />
+    <Compile Include="Core\Visualization\GraySurfaceNormalizer.cs" />
     <Compile Include="Models\DefectCoatObj.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Services\DefaultConfigPathService.cs" />
     <Compile Include="Services\HalconMouseInfoArgs.cs" />
+    <Compile Include="Services\GraySurfaceController.cs" />
     <Compile Include="Services\HalconPreviewAdapter.cs" />
+    <Compile Include="Services\HalconRoiGrayExtractor.cs" />
     <Compile Include="Services\HalconViewRoiAdapter.cs" />
     <Compile Include="ViewModels\BindableBase.cs" />
     <Compile Include="ViewModels\CoatPartitionParamViewModel.cs" />
@@ -111,12 +118,19 @@
     <Compile Include="Views\ClassifyResultWindow.xaml.cs">
       <DependentUpon>ClassifyResultWindow.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Views\GraySurfaceWindow.xaml.cs">
+      <DependentUpon>GraySurfaceWindow.xaml</DependentUpon>
+    </Compile>
     <Compile Include="WPF架构\DefectCoatUser.xaml.cs">
       <DependentUpon>DefectCoatUser.xaml</DependentUpon>
     </Compile>
   </ItemGroup>
   <ItemGroup>
     <Page Include="Views\ClassifyResultWindow.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="Views\GraySurfaceWindow.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>

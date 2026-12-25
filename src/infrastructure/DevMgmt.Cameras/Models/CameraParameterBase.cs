@@ -108,6 +108,14 @@ namespace DevMgmt.Cameras.Models
             set => SetProperty(ref _MaxPendingMegabytes, value);
         }
 
+        private int _StitchPoolCount = 3;
+        /// <summary>两帧拼图缓存块数：0=关闭；每块约 图像宽×2×图像高 字节，仅线扫相机使用。</summary>
+        public int StitchPoolCount
+        {
+            get => _StitchPoolCount;
+            set => SetProperty(ref _StitchPoolCount, value);
+        }
+
         private string _emulationPath = "";
         public string EmulationPath
         {
@@ -237,6 +245,16 @@ namespace DevMgmt.Cameras.Models
                     new ComboBoxEnumItem { Value = 512, Text = "512 MB" },
                     new ComboBoxEnumItem { Value = 1024, Text = "1024 MB" },
                 }
+            });
+
+            // 两帧拼图缓存块数：0=关闭；仅线扫相机的两帧拼图使用。
+            ControlDisplay.Add(nameof(StitchPoolCount), new ControlDisplayBase
+            {
+                DisplayName = "拼图池块数(0关闭)",
+                DecimalPlaces = 0,
+                Increment = 1,
+                MinValue = 0,
+                MaxValue = 4
             });
 
             // 仿真图像路径

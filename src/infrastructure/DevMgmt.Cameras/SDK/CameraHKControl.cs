@@ -48,6 +48,12 @@ namespace DevMgmt.Cameras.SDK
             set { bo_jisuan = value; }
         }
 
+        /// <summary>是否正在采集。</summary>
+        public override bool IsCameraStatue
+        {
+            get { return isGrab; }
+        }
+
         public override QueuePackage<FrameCommunity.Data.ImageInfo> QueueGrabImage
         {
             get { return Queue_GrabImage; }
@@ -89,6 +95,7 @@ namespace DevMgmt.Cameras.SDK
 
         public override void DestroyCam()
         {
+            isGrab = false;
             try
             {
                 int ret = device?.Close() ?? -1;
@@ -333,9 +340,11 @@ namespace DevMgmt.Cameras.SDK
                 if (ret != MvError.MV_OK)
                 {
                     LogDebug.Error("Start grabbing failed:{0:x8}" + ret);
+                    isGrab = false;
                     return false;
                 }
 
+                isGrab = true;
                 return true;
             }
             catch (Exception ex)
@@ -358,8 +367,10 @@ namespace DevMgmt.Cameras.SDK
                 if (ret != MvError.MV_OK)
                 {
                     LogDebug.Error("Stop grabbing failed:{0:x8}" + ret);
+                    isGrab = false;
                     return false;
                 }
+                isGrab = false;
                 return true;
             }
             catch (Exception ex)

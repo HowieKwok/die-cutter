@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace Frame_Core
 {
@@ -145,8 +146,35 @@ namespace Frame_Core
         //系统参数
         public SystemInfo systemInfo = new SystemInfo();
 
-        //工艺配方参数
-        public CraftBase craftBase = new CraftBase();
+        //工艺配方参数：保存后原子发布新快照，运行期通过帧上下文读取，不再原地改旧对象
+        private RecipeSnapshot _currentRecipe = new RecipeSnapshot(0, new CraftBase());
+        private long _recipeVersion;
+
+        /// <summary>当前生效的配方参数：流程帧内读到当帧快照，帧外读到最新已发布快照。</summary>
+        public CraftBase craftBase
+        {
+            get
+            {
+                RecipeSnapshot frame = RecipeContext.CurrentFrameSnapshot;
+                return frame != null ? frame.Craft : Volatile.Read(ref _currentRecipe).Craft;
+            }
+            set { PublishRecipe(value); }
+        }
+
+        /// <summary>最新已发布的配方快照；在途片/组按它固定在途版本。</summary>
+        public RecipeSnapshot CurrentRecipeSnapshot
+        {
+            get { return Volatile.Read(ref _currentRecipe); }
+        }
+
+        /// <summary>原子发布新配方快照并递增版本号；落盘、校验、运行期应用由调用方负责。</summary>
+        public RecipeSnapshot PublishRecipe(CraftBase craft)
+        {
+            if (craft == null) throw new ArgumentNullException("craft");
+            RecipeSnapshot next = new RecipeSnapshot(Interlocked.Increment(ref _recipeVersion), craft);
+            Volatile.Write(ref _currentRecipe, next);
+            return next;
+        }
 
         //相机参数
         public CamParam M_CamParam = new CamParam();
@@ -233,10 +261,16 @@ namespace Frame_Core
 
         public void Init_Dev()
         {
+            IDeviceProfile profile = DeviceProfileRegistry.Resolve(systemInfo.CraftType);
+
             // 控制卡是 Server 构造的前置条件（构造期间就要配中断、建 IO 输出），
             // 因此单独成步并排在最前：它失败必须在它自己的名字下报出来，
             // 而不是变成后面某一步的异常、或者远处 Server 里的空引用。
-            RunDeviceStep("控制卡", InitControlCard);
+            // 不用控制卡的机型（五金走 PLC）直接跳过这一步。
+            if (profile.UsesControlCard)
+            {
+                RunDeviceStep("控制卡", delegate { InitControlCard(profile); });
+            }
 
             RunDeviceStep("相机", delegate
             {
@@ -262,9 +296,9 @@ namespace Frame_Core
         /// 控制卡实现由机型画像提供：真机是 0640 板卡，仿真时宿主把画像换成模拟卡。
         /// 画像契约保证返回值非空，因此"卡没创建出来"这种状态在类型层面不存在。
         /// </summary>
-        private void InitControlCard()
+        private void InitControlCard(IDeviceProfile profile)
         {
-            var card = DeviceProfileRegistry.Resolve(systemInfo.CraftType).CreateControlCard();
+            var card = profile.CreateControlCard();
             ServiceCardManage.Instance.Init(card, M_ParamControlCord);
         }
 
@@ -658,14 +692,14 @@ namespace Frame_Core
                 {
 
                     case MaterialCrafEnum.激光模切一体机:
-                        craftBase = craftBase.Read<PFTCleanCraft>();
-                        if (craftBase == null)
+                        CraftBase loadedCraft = craftBase.Read<PFTCleanCraft>();
+                        if (loadedCraft == null)
                         {
                             flag1 = false;
-                            craftBase = new PFTCleanCraft();
-                            craftBase.Init();
+                            loadedCraft = new PFTCleanCraft();
+                            loadedCraft.Init();
                         }
-
+                        craftBase = loadedCraft;
                         break;
 
 

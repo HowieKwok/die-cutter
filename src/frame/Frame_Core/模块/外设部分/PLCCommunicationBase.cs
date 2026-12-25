@@ -15,6 +15,7 @@ using NPOI.SS.Formula.Functions;
 using static log4net.Appender.RollingFileAppender;
 using System.Threading;
 using HslCommunication.Core.Device;
+using Frame_Core.业务类;
 
 namespace Frame_Core
 {
@@ -63,6 +64,16 @@ namespace Frame_Core
         public int ReadFailCount = 0;
 
         DeviceTcpNet networkDeviceBase = null;
+
+        /// <summary>连接重建与心跳/结果写互斥：热加载重连时不能写正在被释放的连接。</summary>
+        private readonly object _connectionLock = new object();
+
+        /// <summary>用户手动点"断开PLC"/取消启用：自动重连不得把它连回去。</summary>
+        private volatile bool _manualDisconnected;
+        /// <summary>已排定的自动重连时刻（单调毫秒）；0 = 未排期。</summary>
+        private long _reconnectDueMs;
+        /// <summary>重连排期与重试计数互斥：通讯线程看门狗与按钮连接线程不会同时改排期。</summary>
+        private readonly object _reconnectLock = new object();
         /// <summary>
         /// 读取失败警告监控
         /// </summary>
@@ -116,9 +127,21 @@ namespace Frame_Core
         /// <returns></returns>
         public bool Connect(bool isConnect, PLCTypeEnum pLCTypeEnum, CommunicationProtocolEnum protocolEnum, string ip, int port,emDataFormat dataFormat=emDataFormat.ABCD,int resultWriteTimeoutMs=0)
         {
+            lock (_connectionLock)
+            {
+                return ConnectCore(isConnect, pLCTypeEnum, protocolEnum, ip, port, dataFormat, resultWriteTimeoutMs);
+            }
+        }
+
+        private bool ConnectCore(bool isConnect, PLCTypeEnum pLCTypeEnum, CommunicationProtocolEnum protocolEnum, string ip, int port, emDataFormat dataFormat, int resultWriteTimeoutMs)
+        {
             try
             {
                 if (!isConnect) return false;
+
+                // 手动连接/自动重连进入这里：清掉人工断开标志与未完成的重连排期。
+                _manualDisconnected = false;
+                _reconnectDueMs = 0;
 
                 Disconnect();
                 Thread.Sleep(200);
@@ -178,8 +201,15 @@ namespace Frame_Core
                 networkDeviceBase.Port = port;
                 networkDeviceBase.ByteTransform.DataFormat = (HslCommunication.Core.DataFormat)dataFormat;
                 OperateResult connect = networkDeviceBase.ConnectServer();
-                if (connect.IsSuccess) InitState = true;
-                else InitState = false;
+                if (connect.IsSuccess)
+                {
+                    InitState = true;
+                    TJBJInfo.AlarmClear(AlarmName.主设备连接失败);
+                }
+                else
+                {
+                    InitState = false;
+                }
 
             }
             catch (Exception ex)
@@ -190,9 +220,24 @@ namespace Frame_Core
         }
 
         /// <summary>
-        /// 断开PLC
+        /// 断开PLC（异常/退出路径）：不阻止之后的自动重连。
         /// </summary>
         public void Disconnect()
+        {
+            lock (_connectionLock)
+            {
+                DisconnectCore();
+            }
+        }
+
+        /// <summary>手动断开（按钮/取消启用）：标记为人工断开，自动重连不会接管，直到下次手动/通道连接。</summary>
+        public void DisconnectManual()
+        {
+            _manualDisconnected = true;
+            Disconnect();
+        }
+
+        private void DisconnectCore()
         {
             try
             {
@@ -207,6 +252,73 @@ namespace Frame_Core
             {
                 Log4netRecord.ErrorLog.Debug(ex);
             }
+        }
+
+        /// <summary>仅超时参数变化时更新连接超时基线，不重建连接。</summary>
+        public void UpdateWriteTimeout(int resultWriteTimeoutMs)
+        {
+            if (resultWriteTimeoutMs <= 0) return;
+            lock (_connectionLock)
+            {
+                if (!InitState || networkDeviceBase == null) return;
+                networkDeviceBase.ReceiveTimeOut = resultWriteTimeoutMs;
+                networkDeviceBase.ConnectTimeOut = System.Math.Max(resultWriteTimeoutMs, 1000);
+            }
+        }
+
+        /// <summary>
+        /// 自动重连看门狗：通讯线程周期调用。满足"启用通讯 + 开启重连 + 未连接 + 非手动断开 + 非仿真断链"时，
+        /// 按参数延时排期重连；失败顺延一个延时周期再试，避免每条节拍都撞一次 HSL 连接超时。
+        /// </summary>
+        public void CheckAutoReconnect()
+        {
+            PLCDevParam p = m_pLCDevParam;
+            if (p == null || !p.IsConnect || !p.AutoReconnect) return;
+
+            if (InitState)
+            {
+                // 已连上：清掉排期与手动标志，下次断开重新计延时。
+                _manualDisconnected = false;
+                _reconnectDueMs = 0;
+                return;
+            }
+            if (_manualDisconnected) return;
+            if (SimulationLinkDown) return;
+
+            long nowMs = Frame_Core.业务参数类.MonotonicClock.NowMs();
+            int delayMs = Math.Max(200, p.ReconnectDelayMs);
+
+            lock (_reconnectLock)
+            {
+                if (_reconnectDueMs == 0)
+                {
+                    _reconnectDueMs = nowMs + delayMs;
+                    return;
+                }
+                if (nowMs < _reconnectDueMs) return;
+
+                bool ok = ReconnectFromParam();
+                if (ok)
+                {
+                    _reconnectDueMs = 0;
+                    _manualDisconnected = false;
+                }
+                else
+                {
+                    _reconnectDueMs = nowMs + delayMs;
+                }
+            }
+        }
+
+        /// <summary>按当前参数重新建立连接；五金带端到端超时基线，激光保持库默认。</summary>
+        private bool ReconnectFromParam()
+        {
+            PLCDevParam p = m_pLCDevParam;
+            if (p == null) return false;
+            PLCDevParam_五金 five = p as PLCDevParam_五金;
+            int timeoutMs = five != null ? Math.Max(50, five.EndToEndTimeoutMs) : 0;
+            return Connect(p.IsConnect, p.GetPLCType(), (CommunicationProtocolEnum)p.ComType,
+                p.PLC_IP, p.DevPort, (emDataFormat)p.nByteTrans, timeoutMs);
         }
 
         private void ReadResultProcessing<T>(CommunicationData<T> data, bool isSuccess, T value)
@@ -279,23 +391,28 @@ namespace Frame_Core
             return isSaveLog;
         }
 
-        public void Write(CommunicationData<bool> data, bool isSaveLog, log4net.ILog log)
+        public bool Write(CommunicationData<bool> data, bool isSaveLog, log4net.ILog log)
         {
-            if (!InitState) return;
-            // 仿真断链：心跳/多次NG 静默失败，不累计停机报警，也不产生服务端收包。
-            if (SimulationLinkDown) return;
-            string message = data.Name;
-            try
+            lock (_connectionLock)
             {
-                OperateResult operateResult = networkDeviceBase.Write(data.Address, data.Value);
+                if (!InitState) return false;
+                // 仿真断链：心跳/多次NG 静默失败，不累计停机报警，也不产生服务端收包。
+                if (SimulationLinkDown) return false;
+                string message = data.Name;
+                try
+                {
+                    OperateResult operateResult = networkDeviceBase.Write(data.Address, data.Value);
 
-                SendDataAlarmMonitoringProcessing(operateResult.IsSuccess);
+                    SendDataAlarmMonitoringProcessing(operateResult.IsSuccess);
 
-                if (isSaveLog) SaveWriteLog(data, operateResult, log);
-            }
-            catch (Exception ex)
-            {
-                Log4netRecord.ErrorLog.Debug(message, ex);
+                    if (isSaveLog) SaveWriteLog(data, operateResult, log);
+                    return operateResult.IsSuccess;
+                }
+                catch (Exception ex)
+                {
+                    Log4netRecord.ErrorLog.Debug(message, ex);
+                    return false;
+                }
             }
         }
 
@@ -321,71 +438,123 @@ namespace Frame_Core
         /// <summary>short 写（心跳/多次NG/复位）返回是否成功，供心跳看门狗判断链路。</summary>
         public bool Write(CommunicationData<short> data, bool isSaveLog, log4net.ILog log)
         {
-            if (!InitState) return false;
-            // 心跳/多次NG/复位都走 short 写；断链时静默跳过。
-            if (SimulationLinkDown) return false;
-            string message = data.Name;
-            try
+            lock (_connectionLock)
             {
-                OperateResult operateResult = networkDeviceBase.Write(data.Address, data.Value);
+                if (!InitState) return false;
+                // 心跳/多次NG/复位都走 short 写；断链时静默跳过。
+                if (SimulationLinkDown) return false;
+                string message = data.Name;
+                try
+                {
+                    OperateResult operateResult = networkDeviceBase.Write(data.Address, data.Value);
 
-                SendDataAlarmMonitoringProcessing(operateResult.IsSuccess);
+                    SendDataAlarmMonitoringProcessing(operateResult.IsSuccess);
 
-                if (isSaveLog) SaveWriteLog(data, operateResult, log);
-                return operateResult.IsSuccess;
-            }
-            catch (Exception ex)
-            {
-                Log4netRecord.ErrorLog.Debug(message, ex);
-                return false;
+                    if (isSaveLog) SaveWriteLog(data, operateResult, log);
+                    return operateResult.IsSuccess;
+                }
+                catch (Exception ex)
+                {
+                    Log4netRecord.ErrorLog.Debug(message, ex);
+                    return false;
+                }
             }
         }
 
+        /// <summary>结果写失败后的重连冷却：同一条故障链路每秒只尝试一次。</summary>
+        private const int ResultWriteRetryCooldownMs = 1000;
         private volatile bool _resultWriteTimedOut;
+        private long _resultWriteRetryAfterMs;
 
         /// <summary>
-        /// 结果专用写入：返回真实成败，且**不参与**"写失败次数过多"停机报警。
+        /// 结果专用单次写入：返回真实成败，且不参与"写失败次数过多"停机报警。
+        /// 必须在 PlcWriteLock 内调用；budgetMs 是本次写允许消耗的剩余端到端预算。
         ///
-        /// 为什么必须另开一个入口：现有 Write 是同步 void，把 OperateResult 吞掉了，
-        /// 调用方拿不到成败，无法做"失败重试 3 次"。而它的失败计数一旦累加，
-        /// 第 3 次就会触发停机报警——与"3 次失败只提示、不停机"的业务决策直接冲突。
+        /// 连接与收包各分一半预算，避免 HSL 的 ConnectTimeOut 与 ReceiveTimeOut
+        /// 叠加后超过 PLC 截止时间；写完在 finally 恢复设备原超时。
         ///
-        /// 停机报警的语义是"通讯链路坏了"，结果重试是业务层策略，两者不能共用一个计数。
-        ///
-        /// 失败后下次调用会先断开连接再写：超时的那次写即使已返回，
+        /// 失败后下次调用会先断开再显式重连：超时的那次写即使已返回，
         /// 底层连接也可能处于半死状态，继续在同一个 socket 上发下一条会让报文穿插。
-        /// 断开后由库在下一次写时自动重连，代价是一次 TCP 握手，远小于错配风险。
+        /// 重连每秒最多一次，其余结果直接丢弃，避免逐条等待 HSL 的连接超时。
         /// </summary>
-        public bool TryWriteWithoutAlarm(CommunicationData<short> data, log4net.ILog log)
+        public bool TryWriteOnce(CommunicationData<short> data, int budgetMs, log4net.ILog log)
         {
-            if (!InitState || data == null) return false;
-            // 仿真断链：结果写直接返回失败，发布器连续 3 次后暂停通道，队列只增不减。
+            lock (_connectionLock)
+            {
+                return TryWriteOnceCore(data, budgetMs, log);
+            }
+        }
+
+        private bool TryWriteOnceCore(CommunicationData<short> data, int budgetMs, log4net.ILog log)
+        {
+            if (!InitState || data == null || budgetMs <= 0) return false;
+            // 仿真断链：结果写直接返回失败，发布器会丢弃当前结果并继续下一条。
             if (SimulationLinkDown) return false;
 
-            // 上一次写失败过：先断开，让本次写在干净连接上发生
-            if (_resultWriteTimedOut)
+            long nowMs = Frame_Core.业务参数类.MonotonicClock.NowMs();
+            if (_resultWriteTimedOut && nowMs < _resultWriteRetryAfterMs)
             {
-                _resultWriteTimedOut = false;
-                try { networkDeviceBase.ConnectClose(); }
-                catch (Exception ex) { Log4netRecord.ErrorLog.Debug("结果写重连前断开失败", ex); }
+                // 链路故障冷却期：同一条故障链路每秒只尝试一次重连，
+                // 避免每条结果都等 HSL 的连接超时（实测会额外多出 300-500ms）。
+                return false;
             }
 
+            int oldReceiveTimeout = networkDeviceBase.ReceiveTimeOut;
+            int oldConnectTimeout = networkDeviceBase.ConnectTimeOut;
             try
             {
+                // 预算对半：连接阶段与收包阶段各占一半，单次写的总耗时不超过 budgetMs。
+                int connectBudgetMs = Math.Max(1, budgetMs / 2);
+                networkDeviceBase.ConnectTimeOut = connectBudgetMs;
+                networkDeviceBase.ReceiveTimeOut = Math.Max(1, budgetMs - connectBudgetMs);
+
+                if (_resultWriteTimedOut)
+                {
+                    // 上一次失败后连接可能半死：先断开并显式重连，
+                    // 避免 Write 内部重连把连接与收包两段超时叠加到预算之外。
+                    _resultWriteTimedOut = false;
+                    try { networkDeviceBase.ConnectClose(); }
+                    catch (Exception ex) { Log4netRecord.ErrorLog.Debug("结果写重连前断开失败", ex); }
+
+                    OperateResult connect = networkDeviceBase.ConnectServer();
+                    if (!connect.IsSuccess)
+                    {
+                        MarkResultWriteFailed();
+                        Log4netRecord.ErrorLog.Debug($"结果写重连失败：{connect.Message}");
+                        return false;
+                    }
+                }
+
                 OperateResult result = networkDeviceBase.Write(data.Address, data.Value);
                 if (!result.IsSuccess)
                 {
-                    _resultWriteTimedOut = true;
+                    MarkResultWriteFailed();
                     Log4netRecord.ErrorLog.Debug($"{data.Name} 写入失败：{result.Message}");
+                }
+                else
+                {
+                    _resultWriteTimedOut = false;
+                    _resultWriteRetryAfterMs = 0;
                 }
                 return result.IsSuccess;
             }
             catch (Exception ex)
             {
-                _resultWriteTimedOut = true;
+                MarkResultWriteFailed();
                 Log4netRecord.ErrorLog.Debug(data.Name, ex);
                 return false;
             }
+            finally
+            {
+                networkDeviceBase.ReceiveTimeOut = oldReceiveTimeout;
+                networkDeviceBase.ConnectTimeOut = oldConnectTimeout;
+            }
+        }
+
+        private void MarkResultWriteFailed()
+        {
+            _resultWriteTimedOut = true;
+            _resultWriteRetryAfterMs = Frame_Core.业务参数类.MonotonicClock.NowMs() + ResultWriteRetryCooldownMs;
         }
 
         public void Write(CommunicationData<short[]> data, bool isSaveLog, log4net.ILog log)

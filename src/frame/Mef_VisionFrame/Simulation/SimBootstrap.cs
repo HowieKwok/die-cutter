@@ -257,18 +257,20 @@ namespace Mef_VisionFrame.Simulation
 
                 // 五金：把三路工位的帧序号、发送队列与视觉耗时做成只读快照给界面。
                 // 激光不注入，界面显示"未接入"并保持原布局，与改造前行为一致。
+                // 两种机型的心跳都上报 PLC心跳状态，仿真心跳灯统一取最近成功时刻。
+                Runtime.HeartbeatPulseProvider =
+                    () => Frame_Core.业务参数类.PLC心跳状态.LastSuccessMs;
+
                 if (Project.Instance.systemInfo.CraftType == MaterialCrafEnum.五金模切)
                 {
                     Runtime.StationStateProvider = Build五金StationStates;
                     Frame_Core.业务参数类.五金模切帧计时.Enabled = true;
                     Runtime.TimingProvider = Build五金TimingStates;
                     Runtime.PlcLinkSwitcher = Switch五金PlcLink;
-                    Runtime.HeartbeatPulseProvider =
-                        () => Frame_Core.业务参数类.PLC心跳状态.LastSuccessMs;
                 }
                 else
                 {
-                    // 真机/激光不采样：所有计时入口首行返回。
+                    // 激光不采样：所有计时入口首行返回；五金真机在 StartRun 时再启用。
                     Frame_Core.业务参数类.五金模切帧计时.Enabled = false;
                 }
 
@@ -412,7 +414,7 @@ namespace Mef_VisionFrame.Simulation
         /// connected=true：恢复写，并让因连续失败暂停的结果通道重新发布。
         ///
         /// 断链位是 PLC 客户端层的仿真开关，不改服务端监听：服务端照常存在，
-        /// 但客户端不再发报文，所以心跳点停止、发布器 3 次失败后暂停、队列只增不减。
+        /// 但客户端不再发报文，所以心跳点停止、结果逐条丢弃、队列不会积压。
         /// </summary>
         private static bool Switch五金PlcLink(bool connected)
         {

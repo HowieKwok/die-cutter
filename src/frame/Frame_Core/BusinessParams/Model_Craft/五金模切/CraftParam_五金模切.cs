@@ -400,6 +400,7 @@ namespace Frame_Core
             target.AddVariableByOrder(loaded, "极耳在左侧", "左侧为1右侧为0", DataTypeEnum.Int, "1");
             // V角总开关：1=启用，0=禁用。老配方缺项按 1 补齐，升级前后行为一致。
             target.AddVariableByOrder(loaded, V角检测开关名, "是否启用V角检测（1=启用，0=禁用）", DataTypeEnum.Int, "1");
+            target.AddVariableByOrder(loaded, 圆角翻折检测开关名, "是否启用圆角翻折检测（1=启用，0=禁用）", DataTypeEnum.Int, "1");
             target.AddVariableByOrder(loaded, "带AT", "带AT（1=启用，0=禁用）", DataTypeEnum.Bool, "0");
             target.AddVariableByOrder(loaded, "防抖时间", "防抖时间(ms)", DataTypeEnum.Int, "10");
             target.AddVariableByOrder(loaded, "PulseWidth", "脉冲宽度(ms)", DataTypeEnum.Int, "10");
@@ -481,6 +482,10 @@ namespace Frame_Core
             {
                 return true;
             }
+            if (!圆角翻折检测启用 && Array.IndexOf(圆角翻折检测模块名, moduleName) >= 0)
+            {
+                return true;
+            }
             return base.IsModuleDisabledByCraft(moduleName);
         }
 
@@ -509,29 +514,39 @@ namespace Frame_Core
         /// <summary>缺陷项运行期排除：V角关闭时剔除“V角检测有无”。</summary>
         public override bool ExcludeDefectNameAtRuntime(string name)
         {
-            return !V角检测启用 && name == V角缺陷项名;
+            if (!V角检测启用 && name == V角缺陷项名) return true;
+            if (!圆角翻折检测启用 && name == 圆角翻折缺陷项名) return true;
+            return false;
+        }
+
+        #region 圆角翻折检测开关
+
+        /// <summary>全局变量键。1=启用，0=禁用。</summary>
+        public const string 圆角翻折检测开关名 = "是否启用圆角翻折检测";
+
+        /// <summary>缺陷项名，必须与流程 emit 的 NgDefectResult.ClassName 逐字一致。</summary>
+        private const string 圆角翻折缺陷项名 = DieCutDefectCatalog.圆角翻折检测;
+
+        /// <summary>流程中的圆角翻折 Blob 模块名。</summary>
+        public static readonly string[] 圆角翻折检测模块名 =
+        {
+            "圆角翻折检测",
+        };
+
+        /// <summary>
+        /// 是否启用圆角翻折检测。1=启用，0=禁用。
+        /// 缺项/空值/非数字一律按启用（默认 1）处理，保证升级后行为不变。
+        /// </summary>
+        public bool 圆角翻折检测启用
+        {
+            get
+            {
+                GlobalVariableItem item = this.Get_GlobalVariableItem(圆角翻折检测开关名);
+                return item == null || item.Value.ToTryInt(1) == 1;
+            }
         }
 
         #endregion
-
-        #region 保存后需重启
-
-        /// <summary>
-        /// 保存后必须重启软件才能生效的全局变量：
-        ///   极耳在左侧：决定 Init 时的尺寸槽位装配，之后不再重算；
-        ///   带AT / 是否启用V角检测：插件已常驻且运行期门禁即时，但尺寸项装配和右侧表/曲线仍按加载时配方构建。
-        /// </summary>
-        public static readonly string[] 需重启全局变量名 =
-        {
-            "极耳在左侧",
-            "带AT",
-            V角检测开关名,
-        };
-
-        public override IReadOnlyList<string> GetRestartRequiredGlobalVariableNames()
-        {
-            return 需重启全局变量名;
-        }
 
         #endregion
 

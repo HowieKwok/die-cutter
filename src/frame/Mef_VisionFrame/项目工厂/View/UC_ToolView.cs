@@ -24,6 +24,7 @@ namespace Mef_VisionFrame
             ReshowDelay = 100,
             AutoPopDelay = 6000,
         };
+        private readonly Timer modeSwitchStateTimer = new Timer { Interval = 500 };
 
         public UC_ToolView(VMBase _VM)
         {
@@ -38,9 +39,17 @@ namespace Mef_VisionFrame
             ApplyToolTips();
             ApplyAutoModeVisibility();
             Frame_UI.ThemeService.ThemeChanged += OnThemeChanged;
+            // 派生按钮状态需要兜底刷新：流程线程在 Stop 后完成最后一帧时不会再次触发 RefreshToolView。
+            modeSwitchStateTimer.Tick += delegate
+            {
+                if (!IsDisposed && IsHandleCreated) UpdateModeSwitchButton();
+            };
+            modeSwitchStateTimer.Start();
             // 设计器已重写 Dispose(bool)，这里不再重复重写，用 Disposed 事件解订阅。
             Disposed += delegate
             {
+                modeSwitchStateTimer.Stop();
+                modeSwitchStateTimer.Dispose();
                 Frame_UI.ThemeService.ThemeChanged -= OnThemeChanged;
                 toolTips.Dispose();
             };
@@ -73,7 +82,7 @@ namespace Mef_VisionFrame
                 : "启动 / 停止");
             toolTips.SetToolTip(btn_next, "下一片");
             toolTips.SetToolTip(btn_Reset, "CCD 软件复位");
-            toolTips.SetToolTip(btn_AutoSim, "运行模式（启动时由配置决定，运行期不可切换）");
+            toolTips.SetToolTip(btn_AutoSim, "切换仿真/运行模式（仅空闲状态可切换，自动重启生效，膜卷号沿用）");
             toolTips.SetToolTip(btn_ClearCutData, "清除纠偏队列");
             toolTips.SetToolTip(btn_FilmRollSwitch, "开始 / 结束膜卷");
             toolTips.SetToolTip(input_FilmRoll, "当前膜卷号");
@@ -154,12 +163,96 @@ namespace Mef_VisionFrame
         }
 
         /// <summary>
-        /// 模式按钮只读：保持 Enabled 才能显示 ToolTip，因此用点击事件把选中态拉回配置值，
-        /// 抵消控件自身的 Checked 翻转，保证图标始终等于当前运行模式。
+        /// 切换仿真 / 运行模式。仅设备处于真正空闲状态（未运行、未开始膜卷、流程空闲、无任何缓存）时允许；
+        /// 确认前后统一走服务端空闲守卫并持有切换互斥；翻转 RunMode 落盘 SystemParam.json 后，
+        /// 先启动 relaunch 引导进程，由旧进程释放设备并退出，引导等待旧 PID 结束后再拉起新进程。
         /// </summary>
         private void btn_AutoSim_Click(object sender, EventArgs e)
         {
-            btn_AutoSim.Checked = Project.Instance.Is_simulation;
+            ServerBase server = VM.BaseServer;
+            if (server == null) return;
+
+            string reason;
+            if (!server.TryBeginIdleSwitch(out reason))
+            {
+                MessageBox.Show(reason ?? "当前不满足切换条件。", "切换模式",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            RunModeEnum originalMode = Project.Instance.systemInfo.RunMode;
+            bool handedOff = false;
+            try
+            {
+                bool toSimulation = !Project.Instance.Is_simulation;
+                string targetMode = toSimulation ? "仿真模式" : "运行（自动）模式";
+                string mojuanhao = Project.Instance.systemInfo.currentMojuanhao;
+
+                DialogResult confirm = MessageBox.Show(
+                    "将切换为" + targetMode + "，软件将自动重启；当前膜卷号 " + mojuanhao + " 沿用。\r\n是否继续？",
+                    "切换运行模式", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+                if (confirm != DialogResult.OK) return;
+
+                // 弹窗期间状态可能变化，保存前在切换互斥保护下再次校验空闲。
+                if (!server.TryCheckIdleForSwitch(out reason))
+                {
+                    MessageBox.Show("状态已变化，已取消切换：" + Environment.NewLine + (reason ?? "当前不再空闲。"),
+                        "切换模式", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                // 只翻转运行模式；膜卷号/配方/机型等其余字段原样写回，重启后沿用同一膜卷号。
+                Project.Instance.systemInfo.RunMode =
+                    toSimulation ? RunModeEnum.Simulation : RunModeEnum.Auto;
+                if (!Project.Instance.systemInfo.Save())
+                {
+                    Project.Instance.systemInfo.RunMode = originalMode;
+                    MessageBox.Show("模式配置保存失败，请检查 SystemParam.json 是否可写。", "保存失败",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                string restartError;
+                if (!AppRestart.TryScheduleRelaunch(out restartError))
+                {
+                    // 引导进程未拉起时不退出，恢复原模式避免配置与运行态不一致。
+                    Project.Instance.systemInfo.RunMode = originalMode;
+                    bool rollbackSaved = false;
+                    try { rollbackSaved = Project.Instance.systemInfo.Save(); }
+                    catch (Exception ex)
+                    {
+                        try { Log4netRecord.ErrorLog.Error("模式切换：回滚模式配置异常", ex); } catch { }
+                    }
+                    try { Log4netRecord.ErrorLog.Error("模式切换：拉起重启引导失败：" + restartError); } catch { }
+
+                    string rollbackText = rollbackSaved
+                        ? "已恢复原模式，请排查后重试。"
+                        : "回滚原模式配置失败，请核对 SystemParam.json 后再操作。";
+                    MessageBox.Show("重启程序失败：" + restartError + "。" + Environment.NewLine + rollbackText,
+                        "重启失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                handedOff = true;
+                AppRestart.ReleaseDevicesAndExit();
+            }
+            finally
+            {
+                if (!handedOff)
+                {
+                    server.EndIdleSwitch();
+                    UpdateModeSwitchButton();
+                }
+            }
+        }
+
+        /// <summary>模式切换期间禁止启动类操作，避免与释放设备/退出流程并发。</summary>
+        private bool BlockWhileSwitching()
+        {
+            if (VM.BaseServer == null || !VM.BaseServer.IsIdleSwitchInProgress) return false;
+            MessageBox.Show("正在切换运行配置，请稍候。", "切换模式",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return true;
         }
 
         private void btn_Prev_Click(object sender, EventArgs e)
@@ -171,6 +264,7 @@ namespace Mef_VisionFrame
 
         private void btn_run_Click(object sender, EventArgs e)
         {
+            if (BlockWhileSwitching()) return;
             MetalRunController run = MetalRun;
             if (run != null)
             {
@@ -216,6 +310,7 @@ namespace Mef_VisionFrame
         {
             MetalRunController run = MetalRun;
             if (run == null) return false;
+            if (BlockWhileSwitching()) return true;
 
             // 仿真在途令牌会与单步手动帧号冲突；先让操作员确认丢弃，再清空执行
             bool discardInFlight = false;
@@ -274,6 +369,7 @@ namespace Mef_VisionFrame
 
         private void btn_FilmRollSwitch_Click(object sender, EventArgs e)
         {
+            if (BlockWhileSwitching()) return;
             MetalRunController run = MetalRun;
             if (run != null)
             {
@@ -376,11 +472,6 @@ namespace Mef_VisionFrame
                 this.Invoke((EventHandler)delegate
                 {
                     btn_run.Checked = Project.Instance.Is_Run;
-                    btn_AutoSim.Checked = Project.Instance.Is_simulation;
-                    // 模式只读：不能用点击切换，但必须保持 Enabled —— WinForms 的 ToolTip 不会为禁用控件弹出。
-                    // 因此这里不 Disabled，改由 btn_AutoSim_Click 把选中态拉回配置值。
-                    btn_AutoSim.Enabled = true;
-                    toolTips.SetToolTip(btn_AutoSim, Project.Instance.Is_simulation ? "仿真模式" : "自动模式");
                     btn_FilmRollSwitch.Checked = Project.Instance.Is_MojuanStart;
                     switch_LightOnOff.Checked = Project.Instance.LightOnOff;
 
@@ -396,7 +487,6 @@ namespace Mef_VisionFrame
                         if (Project.Instance.Is_MojuanStart)
                         {
                             input_FilmRoll.Text = Project.Instance.systemInfo.currentMojuanhao;
-                            btn_AutoSim.Enabled = true;
                             btn_Prev.Enabled = false;
                             btn_next.Enabled = false;
                             input_FilmRoll.Enabled = false;
@@ -404,7 +494,6 @@ namespace Mef_VisionFrame
                         }
                         else
                         {
-                            btn_AutoSim.Enabled = true;
                             btn_Prev.Enabled = true;
                             btn_next.Enabled = true;
                             input_FilmRoll.Enabled = true;
@@ -414,14 +503,12 @@ namespace Mef_VisionFrame
                         if (Project.Instance.Is_Run)
                         {
                             switch_LightOnOff.Enabled = false;
-                            btn_AutoSim.Enabled = true;
                             btn_Prev.Enabled = false;
                             btn_next.Enabled = false;
                         }
                         else
                         {
                             switch_LightOnOff.Enabled = true;
-                            btn_AutoSim.Enabled = true;
                             btn_Prev.Enabled = true;
                             btn_next.Enabled = true;
                         }
@@ -431,7 +518,6 @@ namespace Mef_VisionFrame
                         if (Project.Instance.Is_MojuanStart)
                         {
                             input_FilmRoll.Text = Project.Instance.systemInfo.currentMojuanhao;
-                            btn_AutoSim.Enabled = true;
                             btn_Prev.Enabled = false;
                             btn_next.Enabled = false;
                             input_FilmRoll.Enabled = false;
@@ -439,7 +525,6 @@ namespace Mef_VisionFrame
                         }
                         else
                         {
-                            btn_AutoSim.Enabled = true;
                             btn_Prev.Enabled = true;
                             btn_next.Enabled = true;
                             input_FilmRoll.Enabled = true;
@@ -448,14 +533,15 @@ namespace Mef_VisionFrame
 
                         if (Project.Instance.Is_Run)
                         {
-                            switch_LightOnOff.Enabled = false;                        
+                            switch_LightOnOff.Enabled = false;
                         }
                         else
                         {
                             switch_LightOnOff.Enabled = true;
                         }
                     }
-                
+
+                    UpdateModeSwitchButton();
                 });
 
             });
@@ -504,9 +590,7 @@ namespace Mef_VisionFrame
 
             UpdateSwitchRollButton(buttons, started);
 
-            btn_AutoSim.Enabled = true;
-            btn_AutoSim.Checked = Project.Instance.Is_simulation;
-            toolTips.SetToolTip(btn_AutoSim, Project.Instance.Is_simulation ? "仿真模式" : "自动模式");
+            UpdateModeSwitchButton();
             toolTips.SetToolTip(btn_run, run.State == MetalRunState.Running
                 ? "暂停（只暂停视觉流程，PLC 结果发布不停止）"
                 : run.IsFaultPaused ? "故障暂停：排除故障后继续" : "继续");
@@ -514,6 +598,31 @@ namespace Mef_VisionFrame
                 run.State == MetalRunState.Stopping ? "全部中断：清空剩余队列并结束膜卷" :
                 run.IsEndPending ? "取消结束：继续运行" :
                 buttons.EndRollText);
+        }
+
+        /// <summary>模式按钮可用性来自服务端统一空闲守卫；非空闲或切换中禁用。</summary>
+        private void UpdateModeSwitchButton()
+        {
+            btn_AutoSim.Checked = Project.Instance.Is_simulation;
+            string reason = null;
+            bool canSwitch = false;
+            try
+            {
+                canSwitch = VM.BaseServer != null
+                    && !VM.BaseServer.IsIdleSwitchInProgress
+                    && VM.BaseServer.TryCheckIdleForSwitch(out reason);
+            }
+            catch (Exception ex)
+            {
+                reason = "校验切换条件异常：" + ex.Message;
+            }
+            btn_AutoSim.Enabled = canSwitch;
+
+            string currentMode = Project.Instance.Is_simulation ? "仿真模式" : "自动模式";
+            string targetMode = Project.Instance.Is_simulation ? "自动模式" : "仿真模式";
+            toolTips.SetToolTip(btn_AutoSim, canSwitch
+                ? currentMode + "：点击切换为" + targetMode + "（自动重启生效）"
+                : currentMode + "：" + (string.IsNullOrEmpty(reason) ? "仅空闲状态可切换" : reason));
         }
 
         private void btn_ClearCutData_Click(object sender, EventArgs e)

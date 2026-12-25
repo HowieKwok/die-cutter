@@ -334,9 +334,10 @@ namespace Mef_VisionFrame
         }
 
         /// <summary>
-        /// 切换到目标配方：写 SystemParam.RecipeName 后退出程序，由下次启动生效。
+        /// 切换到目标配方：只在设备真正空闲时允许，写入 SystemParam.RecipeName 后
+        /// 走统一 AppRestart 协调器自动重启生效（释放设备→退出→引导等待旧 PID→拉起新进程）。
         ///
-        /// 三条约束按顺序：拿不到目标 → 提示；已是当前配方 → 提示；生产中 → 拒绝。
+        /// 三条约束按顺序：拿不到目标 → 提示；已是当前配方 → 提示；非空闲 → 拒绝。
         /// 只有全部通过才读盘加载，避免用户取消后 CurrentCraftBase 与 craftBase 指不同配方。
         /// </summary>
         private void SwitchToRecipe(CraftRow row)
@@ -349,48 +350,104 @@ namespace Mef_VisionFrame
                 return;
             }
 
-            if (Project.Instance.Is_MojuanStart)
+            ServerBase server = ProjectFactory.F_Server == null ? null : ProjectFactory.F_Server.WorkServerBase;
+            if (server == null)
             {
-                MessageBox.Show("正在生产中，不能切换配方。请先停机。");
+                MessageBox.Show("服务尚未就绪，无法切换配方。");
                 return;
             }
 
-            if (M_FormCraftBase != null && M_FormCraftBase.HasUnsavedChanges)
+            string idleReason;
+            if (!server.TryBeginIdleSwitch(out idleReason))
             {
-                DialogResult unsaved = MessageBox.Show(
-                    "当前配方有未保存的修改，切换生产配方后将丢失。是否继续？",
-                    "未保存的修改", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                if (unsaved != DialogResult.Yes)
+                MessageBox.Show("当前无法切换配方：" + Environment.NewLine + (idleReason ?? "设备不在空闲状态。"),
+                    "切换配方", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            CraftBase originalCraft = Project.Instance.craftBase;
+            string originalRecipeName = VM.systemInfo.RecipeName;
+            bool handedOff = false;
+            try
+            {
+                if (M_FormCraftBase != null && M_FormCraftBase.HasUnsavedChanges)
                 {
-                    RestoreCurrentRecipeRow();
+                    DialogResult unsaved = MessageBox.Show(
+                        "当前配方有未保存的修改，切换生产配方后将丢失。是否继续？",
+                        "未保存的修改", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (unsaved != DialogResult.Yes)
+                    {
+                        RestoreCurrentRecipeRow();
+                        return;
+                    }
+                }
+
+                CraftBase target = Craft_ModelService.GetCraft(VM.CraftBasePath, MachineType, row.CraftName);
+                if (target == null)
+                {
+                    MessageBox.Show($"配方【{row.CraftName}】加载失败，无法切换。");
                     return;
                 }
-            }
 
-            CraftBase target = Craft_ModelService.GetCraft(VM.CraftBasePath, MachineType, row.CraftName);
-            if (target == null)
+                string str = "";
+                str += $"是否切换配方?\r\n 切换后软件将自动重启并生效。";
+                str += $"\r\n 当前配方：{VM.M_craftBase.RecipeName}，工艺极性：{VM.M_craftBase.Electrode}";
+                str += $"\r\n 切换配方：{target.RecipeName}，工艺极性：{target.Electrode}";
+
+                if (MessageBox.Show(str, "切换配方", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                // 弹窗期间状态可能变化，保存前在切换互斥保护下再次校验空闲。
+                if (!server.TryCheckIdleForSwitch(out idleReason))
+                {
+                    MessageBox.Show("状态已变化，已取消切换配方：" + Environment.NewLine + (idleReason ?? "设备不再空闲。"),
+                        "切换配方", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                Project.Instance.craftBase = target;
+                VM.systemInfo.RecipeName = target.RecipeName;
+                if (!VM.systemInfo.Save())
+                {
+                    Project.Instance.craftBase = originalCraft;
+                    VM.systemInfo.RecipeName = originalRecipeName;
+                    MessageBox.Show("配方切换配置保存失败，请检查 SystemParam.json 是否可写。", "保存失败",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                string restartError;
+                if (!AppRestart.TryScheduleRelaunch(out restartError))
+                {
+                    Project.Instance.craftBase = originalCraft;
+                    VM.systemInfo.RecipeName = originalRecipeName;
+                    bool rollbackSaved = false;
+                    try { rollbackSaved = VM.systemInfo.Save(); }
+                    catch (Exception ex)
+                    {
+                        try { Log4netRecord.ErrorLog.Error("切换配方：回滚配方配置异常", ex); } catch { }
+                    }
+                    try { Log4netRecord.ErrorLog.Error("切换配方：拉起重启引导失败：" + restartError); } catch { }
+
+                    string rollbackText = rollbackSaved
+                        ? "已恢复原配方，请排查后重试。"
+                        : "回滚原配方配置失败，请核对 SystemParam.json 后再操作。";
+                    MessageBox.Show("重启程序失败：" + restartError + "。" + Environment.NewLine + rollbackText,
+                        "重启失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                M_FormCraftBase?.MarkSaved();
+                handedOff = true;
+                this.Hide();
+                AppRestart.ReleaseDevicesAndExit();
+            }
+            finally
             {
-                MessageBox.Show($"配方【{row.CraftName}】加载失败，无法切换。");
-                return;
+                if (!handedOff) server.EndIdleSwitch();
             }
-
-            string str = "";
-            str += $"是否切换配方?\r\n 切换后软件将自动关闭，请手动重启生效。";
-            str += $"\r\n 当前配方：{VM.M_craftBase.RecipeName}，工艺极性：{VM.M_craftBase.Electrode}";
-            str += $"\r\n 切换配方：{target.RecipeName}，工艺极性：{target.Electrode}";
-
-            if (MessageBox.Show(str, "切换配方", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-            {
-                return;
-            }
-
-            Project.Instance.craftBase = target;
-            M_FormCraftBase?.MarkSaved();
-            VM.systemInfo.RecipeName = target.RecipeName;
-            VM.systemInfo.Save();
-            this.Hide();
-
-            Environment.Exit(0); //关闭整个工程
         }
 
         private void tableCrafts_CellMouseClick(object sender, DataGridViewCellMouseEventArgs e)
@@ -449,19 +506,6 @@ namespace Mef_VisionFrame
             }
         }
 
-        /// <summary>配方保存后重建主界面的统计行/明细列，避免继续显示旧配方的死行。</summary>
-        private static void RefreshMainProjectView()
-        {
-            try
-            {
-                ProjectFactory.F_View?.ProjectView?.InitView();
-            }
-            catch
-            {
-                // 主界面尚未建好或已释放时忽略；下次进主界面会正常初始化
-            }
-        }
-
         private void Form_CraftFrame_FormClosing(object sender, FormClosingEventArgs e)
         {
             if (M_FormCraftBase == null || !M_FormCraftBase.HasUnsavedChanges) return;
@@ -476,10 +520,6 @@ namespace Mef_VisionFrame
         {
             try
             {
-                // 保存前拍快照：重启类参数只在保存成功后比较，避免保存失败时误报
-                List<KeyValuePair<string, string>> restartValues =
-                    CaptureRestartRequiredValues(CurrentCraftBase);
-
                 M_FormCraftBase.ViewToParam();
                 if (!M_FormCraftBase.ValidateBeforeSave()) return;
 
@@ -498,131 +538,60 @@ namespace Mef_VisionFrame
                                                 "备份失败", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                     return;
 
-                List<string> changed = DiffRestartRequiredValues(restartValues, CurrentCraftBase);
+                // 只有保存当前生产配方才发布并对运行期生效；其它配方只落盘，不影响生产
+                bool isCurrentRecipe = CurrentCraftBase.CraftType == VM.systemInfo.CraftType
+                    && string.Equals(CurrentCraftBase.RecipeName, VM.systemInfo.RecipeName, StringComparison.OrdinalIgnoreCase);
 
-                CurrentCraftBase.SaveCraft(VM.CraftBasePath, CurrentCraftBase.CraftType, CurrentCraftBase.RecipeName);
-                M_FormCraftBase.MarkSaved();
-                VM.M_craftBase = Craft_ModelService.GetCraft(VM.CraftBasePath, VM.systemInfo.CraftType, VM.systemInfo.RecipeName);
-                Project.Instance.craftBase = VM.M_craftBase;
-                RefreshMainProjectView();
-
-                if (changed.Count > 0)
+                if (isCurrentRecipe)
                 {
-                    string message = "以下配方参数已修改，需要重启软件后生效：\n\n"
-                        + string.Join("\n", changed)
-                        + "\n\n是否立即重启软件？";
-
-                    if (MessageBox.Show(message, "需要重启", MessageBoxButtons.YesNo, MessageBoxIcon.Question)
-                        == DialogResult.Yes)
+                    string prepareError;
+                    if (!RecipeHotApply.CanPrepareStructuralChange(Project.Instance.craftBase, CurrentCraftBase, out prepareError))
                     {
-                        RestartApplication();
+                        MessageBox.Show(prepareError, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
+                }
 
-                    MessageBox.Show("保存成功。请稍后手动重启软件，参数将在重启后生效。", "提示");
+                CurrentCraftBase.SaveCraft(VM.CraftBasePath, CurrentCraftBase.CraftType, CurrentCraftBase.RecipeName);
+
+                if (!isCurrentRecipe)
+                {
+                    M_FormCraftBase.MarkSaved();
+                    MessageBox.Show("保存成功（非当前生产配方，未影响运行）");
                     return;
                 }
 
-                MessageBox.Show("保存成功");
+                CraftBase published = Craft_ModelService.GetCraft(VM.CraftBasePath, VM.systemInfo.CraftType, VM.systemInfo.RecipeName);
+                if (published == null)
+                {
+                    M_FormCraftBase.MarkSaved();
+                    MessageBox.Show("保存成功，但重新加载当前配方失败，请结束运行后重启软件。", "提示",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                RecipeSnapshot oldSnapshot = Project.Instance.CurrentRecipeSnapshot;
+                Project.Instance.PublishRecipe(published);
+                VM.M_craftBase = published;
+                CurrentCraftBase = published;
+                // 重绑到已发布快照，避免编辑器继续持有与运行期不同的旧草稿
+                M_FormCraftBase.Init(published);
+                M_FormCraftBase.ParamToView();
+                M_FormCraftBase.MarkSaved();
+
+                string applyError;
+                if (!RecipeHotApply.Apply(oldSnapshot, Project.Instance.CurrentRecipeSnapshot, out applyError))
+                {
+                    MessageBox.Show(applyError, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                MessageBox.Show("保存成功，已即时生效（新帧按新参数处理，在途片按旧参数收尾）");
             }
             catch (Exception ex)
             {
                 MessageBox.Show("保存失败");
             }
-        }
-
-        /// <summary>保存前快照：只取配方声明的“需重启”全局变量，保持配方给出的顺序。</summary>
-        private static List<KeyValuePair<string, string>> CaptureRestartRequiredValues(CraftBase craft)
-        {
-            List<KeyValuePair<string, string>> values = new List<KeyValuePair<string, string>>();
-            if (craft == null) return values;
-
-            IReadOnlyList<string> names = craft.GetRestartRequiredGlobalVariableNames();
-            for (int i = 0; i < names.Count; i++)
-            {
-                values.Add(new KeyValuePair<string, string>(names[i], craft.GetGlobalVariableValue(names[i])));
-            }
-            return values;
-        }
-
-        /// <summary>比较保存前后的“需重启”全局变量，返回“名称：旧值 → 新值”列表。</summary>
-        private static List<string> DiffRestartRequiredValues(
-            List<KeyValuePair<string, string>> before, CraftBase after)
-        {
-            List<string> changed = new List<string>();
-            if (before == null || after == null) return changed;
-
-            foreach (KeyValuePair<string, string> pair in before)
-            {
-                string now = after.GetGlobalVariableValue(pair.Key);
-                if (!string.Equals(pair.Value ?? string.Empty, now ?? string.Empty, StringComparison.Ordinal))
-                {
-                    changed.Add($"{pair.Key}：{DisplayValue(pair.Value)} → {DisplayValue(now)}");
-                }
-            }
-            return changed;
-        }
-
-        private static string DisplayValue(string value)
-        {
-            return string.IsNullOrEmpty(value) ? "(空)" : value;
-        }
-
-        /// <summary>
-        /// 自动重启：先起一个延迟的 PowerShell，等旧进程退出后再拉起新实例。
-        /// 不能先直接启动新实例：主界面 close() 会清理同名进程，新实例会被误杀。
-        /// </summary>
-        private static void RestartApplication()
-        {
-            if (Project.Instance.Is_MojuanStart)
-            {
-                MessageBox.Show("正在生产中，不能自动重启。请停机后手动重启软件，参数将在重启后生效。",
-                    "提示");
-                return;
-            }
-
-            try
-            {
-                string exePath = Application.ExecutablePath;
-                if (string.IsNullOrEmpty(exePath))
-                {
-                    MessageBox.Show("无法获取程序路径，请手动重启软件。", "提示");
-                    return;
-                }
-
-                ProcessStartInfo info = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden "
-                        + "-Command \"$old = Get-Process -Id $env:MEF_RESTART_PID -ErrorAction SilentlyContinue; "
-                        + "if ($old) { Wait-Process -Id $old.Id -Timeout 30 -ErrorAction SilentlyContinue }; "
-                        + "Start-Sleep -Milliseconds 500; Start-Process -FilePath $env:MEF_RESTART_EXE\"",
-                    WorkingDirectory = Application.StartupPath,
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                };
-                info.EnvironmentVariables["MEF_RESTART_EXE"] = exePath;
-                info.EnvironmentVariables["MEF_RESTART_PID"] = System.Diagnostics.Process.GetCurrentProcess().Id.ToString();
-                System.Diagnostics.Process.Start(info);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("自动重启失败，请手动重启软件。\n" + ex.Message, "提示");
-                return;
-            }
-
-            // 复用主界面已有的退出路径：保存系统参数、释放相机/PLC 资源
-            Form_Main main = Application.OpenForms["Form_Main"] as Form_Main;
-            if (main != null)
-            {
-                main.close();
-                return;
-            }
-
-            Project.Instance.systemInfo.Save();
-            Project.Instance.Close_Dev();
-            Environment.Exit(0);
         }
 
         private void inputSearch_TextChanged(object sender, EventArgs e)
