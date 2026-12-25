@@ -117,8 +117,10 @@ namespace Plugin.DefectCoat.Core.Visualization
     {
         /// <summary>带符号原始超阈量（行优先，灰度当量）：正=亮缺陷/亮侧边缘，负=暗缺陷/暗侧边缘。</summary>
         public float[] Feature { get; set; }
-        /// <summary>局部信噪比软饱和高度（行优先，范围 [-1,1]），直接作为曲面高度。</summary>
+        /// <summary>局部信噪比软饱和显示高度（行优先，范围 [-1,1]），受显示对比度缩放。</summary>
         public float[] HeightMap { get; set; }
+        /// <summary>对比度无关的基准高度（行优先，范围 [-1,1]），供缺陷判定使用。</summary>
+        public float[] DetectHeightMap { get; set; }
         /// <summary>CLAHE 增强并与平滑灰度融合后的显示底图（行优先 byte）。</summary>
         public byte[] EnhancedGray { get; set; }
         /// <summary>局部统计参数场。</summary>
@@ -276,6 +278,12 @@ namespace Plugin.DefectCoat.Core.Visualization
         public const double LocalUpperSigmaFactor = 6.0;
         /// <summary>信噪比软饱和尺度系数：excess / (factor * sigma)。</summary>
         public const double SoftSaturationSigmaFactor = 6.0;
+        /// <summary>特征对比度默认值：1.0 等价于原 SoftSaturationSigmaFactor=6.0。</summary>
+        public const double DefaultContrast = 1.0;
+        /// <summary>特征对比度下限。</summary>
+        public const double MinContrast = 0.25;
+        /// <summary>特征对比度上限。</summary>
+        public const double MaxContrast = 4.0;
         /// <summary>节点每轴最大数量。</summary>
         public const int MaxNodesPerAxis = 16;
         /// <summary>节点最小背景样本数（大图）。</summary>
@@ -303,7 +311,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         /// 分析 ROI 原始灰度，生成局部特征、局部高度与增强底图。localMasks 为 ROI 局部坐标屏蔽矩形。
         /// </summary>
         public static GrayFeatureResult Analyze(GrayRoiSource source, IList<RoiRect> localMasks,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken), double contrast = DefaultContrast)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (source == null || source.Width <= 0 || source.Height <= 0) return null;
@@ -408,7 +416,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                     ComputeUnitScaleAndDisplayRange(mean, valid, workMasks, workWidth, out unitScale, out displayLow, out displayHigh);
                 return AnalyzeLocal(mean, posDev, negDev, valid, workMasks,
                     workWidth, workHeight, width, height, isByte, unitScale, displayLow, displayHigh,
-                    invalidCount, cancellationToken);
+                    invalidCount, contrast, cancellationToken);
             }
             finally
             {
@@ -440,6 +448,7 @@ namespace Plugin.DefectCoat.Core.Visualization
             {
                 Feature = new float[count],
                 HeightMap = new float[count],
+                DetectHeightMap = new float[count],
                 EnhancedGray = new byte[count],
                 OutputValid = new bool[count],
                 LocalField = field,
@@ -638,7 +647,7 @@ namespace Plugin.DefectCoat.Core.Visualization
         private static GrayFeatureResult AnalyzeLocal(float[] mean, float[] posDev, float[] negDev,
             bool[] valid, IList<RoiRect> masks, int width, int height, int sourceWidth, int sourceHeight,
             bool isByte, double unitScale, double displayLow, double displayHigh,
-            int invalidCount, CancellationToken cancellationToken)
+            int invalidCount, double contrastFactor, CancellationToken cancellationToken)
         {
             int pixelCount = width * height;
             double minDeadband = MinDeadband * unitScale;
@@ -802,7 +811,10 @@ namespace Plugin.DefectCoat.Core.Visualization
 
             float[] feature = new float[pixelCount];
             float[] heightMap = new float[pixelCount];
-            double softScale = SoftSaturationSigmaFactor;
+            float[] detectHeightMap = new float[pixelCount];
+            double clampedContrast = ClampContrast(contrastFactor);
+
+            // 残差/极值/边缘通道取最大信噪比，分别输出显示高度与对比度无关判定高度
             ParallelWork.Run(height, 8, cancellationToken, r =>
             {
                 if ((r & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -814,27 +826,27 @@ namespace Plugin.DefectCoat.Core.Visualization
                     int idx = rowOffset + c;
                     if (!outputValid[idx]) continue;
                     localField.Sample(c, r, out GrayLocalParams p);
-                    double bestAbsZ = 0;
-                    double bestZ = 0;
+                    double bestAbsRatio = 0;
+                    int bestSign = 0;
                     double bestRaw = 0;
 
                     double e0 = mean[idx] - backgroundField[idx];
                     double excess0 = 0;
                     if (e0 > p.DeadbandHigh) excess0 = e0 - p.DeadbandHigh;
                     else if (e0 < -p.DeadbandLow) excess0 = e0 + p.DeadbandLow;
-                    ConsiderChannel(excess0, p.Sigma, sigmaFloor, softScale, ref bestAbsZ, ref bestZ, ref bestRaw);
+                    ConsiderChannelRatio(excess0, p.Sigma, sigmaFloor, ref bestAbsRatio, ref bestSign, ref bestRaw);
 
                     double ePlus = mean[idx] + posDev[idx] - backgroundField[idx]
                         - p.DeadbandHigh - p.EnvelopePos;
                     if (ePlus > 0)
-                        ConsiderChannel(ePlus, Math.Max(p.Sigma, p.EnvelopePos / 3.0), sigmaFloor, softScale,
-                            ref bestAbsZ, ref bestZ, ref bestRaw);
+                        ConsiderChannelRatio(ePlus, Math.Max(p.Sigma, p.EnvelopePos / 3.0), sigmaFloor,
+                            ref bestAbsRatio, ref bestSign, ref bestRaw);
 
                     double darkMag = -(mean[idx] - negDev[idx] - backgroundField[idx])
                         - p.DeadbandLow - p.EnvelopeNeg;
                     if (darkMag > 0)
-                        ConsiderChannel(-darkMag, Math.Max(p.Sigma, p.EnvelopeNeg / 3.0), sigmaFloor, softScale,
-                            ref bestAbsZ, ref bestZ, ref bestRaw);
+                        ConsiderChannelRatio(-darkMag, Math.Max(p.Sigma, p.EnvelopeNeg / 3.0), sigmaFloor,
+                            ref bestAbsRatio, ref bestSign, ref bestRaw);
 
                     double mag = sobelMag[idx];
                     if (mag > p.EdgeGate)
@@ -845,13 +857,20 @@ namespace Plugin.DefectCoat.Core.Visualization
                         double localSum = filtered[r0 * width + c0] + filtered[r0 * width + c] + filtered[r0 * width + c2]
                             + filtered[r * width + c0] + filtered[idx] + filtered[r * width + c2]
                             + filtered[r2 * width + c0] + filtered[r2 * width + c] + filtered[r2 * width + c2];
-                        double contrast = filtered[idx] - localSum / 9.0;
-                        double signedEdge = contrast >= 0 ? equivalent : -equivalent;
-                        ConsiderChannel(signedEdge, p.Sigma, sigmaFloor, softScale,
-                            ref bestAbsZ, ref bestZ, ref bestRaw);
+                        double edgeContrast = filtered[idx] - localSum / 9.0;
+                        double signedEdge = edgeContrast >= 0 ? equivalent : -equivalent;
+                        ConsiderChannelRatio(signedEdge, p.Sigma, sigmaFloor,
+                            ref bestAbsRatio, ref bestSign, ref bestRaw);
                     }
-                    heightMap[idx] = (float)bestZ;
                     feature[idx] = (float)bestRaw;
+                    double nBase = bestAbsRatio / SoftSaturationSigmaFactor;
+                    double zBase = nBase > 0 ? nBase / Math.Sqrt(1 + nBase * nBase) : 0;
+                    if (bestSign < 0) zBase = -zBase;
+                    double nDisplay = bestAbsRatio * clampedContrast / SoftSaturationSigmaFactor;
+                    double zDisplay = nDisplay > 0 ? nDisplay / Math.Sqrt(1 + nDisplay * nDisplay) : 0;
+                    if (bestSign < 0) zDisplay = -zDisplay;
+                    heightMap[idx] = (float)zDisplay;
+                    detectHeightMap[idx] = (float)zBase;
                 }
             });
 
@@ -859,6 +878,7 @@ namespace Plugin.DefectCoat.Core.Visualization
             {
                 Feature = feature,
                 HeightMap = heightMap,
+                DetectHeightMap = detectHeightMap,
                 EnhancedGray = enhancedGray,
                 OutputValid = outputValid,
                 LocalField = localField,
@@ -890,20 +910,25 @@ namespace Plugin.DefectCoat.Core.Visualization
             }
         }
 
-        private static void ConsiderChannel(double signedExcess, double sigma, double sigmaFloor, double softScale,
-            ref double bestAbsZ, ref double bestZ, ref double bestRaw)
+        private static double ClampContrast(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) return DefaultContrast;
+            if (value < MinContrast) return MinContrast;
+            if (value > MaxContrast) return MaxContrast;
+            return value;
+        }
+
+        private static void ConsiderChannelRatio(double signedExcess, double sigma, double sigmaFloor,
+            ref double bestAbsRatio, ref int bestSign, ref double bestRaw)
         {
             double absExcess = Math.Abs(signedExcess);
             if (absExcess <= 0) return;
             double scale = Math.Max(sigma, sigmaFloor);
-            double n = absExcess / (softScale * scale);
-            double z = n / Math.Sqrt(1 + n * n);
-            if (signedExcess < 0) z = -z;
-            double absZ = Math.Abs(z);
-            if (absZ > bestAbsZ)
+            double ratio = absExcess / scale;
+            if (ratio > bestAbsRatio)
             {
-                bestAbsZ = absZ;
-                bestZ = z;
+                bestAbsRatio = ratio;
+                bestSign = signedExcess < 0 ? -1 : 1;
                 bestRaw = signedExcess;
             }
         }

@@ -54,7 +54,8 @@ namespace Plugin.DefectCoat.Core.Visualization
         /// </summary>
         public static GraySurfaceData Build(GrayRoiSource source, IList<RoiRect> maskRects,
             int maxGrid = DefaultMaxGridSize,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            double contrast = GrayFeatureEnhancer.DefaultContrast)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (maxGrid < 1) maxGrid = DefaultMaxGridSize;
@@ -115,7 +116,7 @@ namespace Plugin.DefectCoat.Core.Visualization
             }
 
             return BuildFeatureSurface(source, byteGray, floatGray, localMasks, localMaskRects,
-                clippedMasks, gridWidth, gridHeight, cancellationToken);
+                clippedMasks, gridWidth, gridHeight, contrast, cancellationToken);
         }
 
         /// <summary>
@@ -124,12 +125,12 @@ namespace Plugin.DefectCoat.Core.Visualization
         /// </summary>
         private static GraySurfaceData BuildFeatureSurface(GrayRoiSource source, byte[] byteGray, float[] floatGray,
             List<LocalMask> localMasks, List<RoiRect> localMaskRects, List<RoiRect> clippedMasks,
-            int gridWidth, int gridHeight, CancellationToken cancellationToken)
+            int gridWidth, int gridHeight, double contrast, CancellationToken cancellationToken)
         {
             int width = source.Width;
             int height = source.Height;
             int pixelCount = width * height;
-            GrayFeatureResult feature = GrayFeatureEnhancer.Analyze(source, localMaskRects, cancellationToken);
+            GrayFeatureResult feature = GrayFeatureEnhancer.Analyze(source, localMaskRects, cancellationToken, contrast);
             if (feature == null || feature.Feature == null || feature.HeightMap == null
                 || feature.Width <= 0 || feature.Height <= 0
                 || feature.Feature.Length < feature.Width * feature.Height
@@ -306,6 +307,10 @@ namespace Plugin.DefectCoat.Core.Visualization
                 }
             }
 
+            bool sameContrast = Math.Abs(contrast - GrayFeatureEnhancer.DefaultContrast) < 1e-12;
+            float[,] detectHeights = sameContrast ? heights : AggregateHeightGrid(
+                feature.DetectHeightMap ?? feature.HeightMap, outputValidMap, featureWidth, featureHeight,
+                gridWidth, gridHeight, maskedGrid, cancellationToken);
             GrayLocalField localField = feature.LocalField;
             return new GraySurfaceData
             {
@@ -316,6 +321,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                 SourceWidth = width,
                 SourceHeight = height,
                 Heights = heights,
+                DetectHeights = detectHeights,
                 Masked = maskedGrid,
                 SourceGray = floatGray,
                 SourceGrayBytes = byteGray,
@@ -391,6 +397,84 @@ namespace Plugin.DefectCoat.Core.Visualization
             return total > int.MaxValue ? int.MaxValue : (int)total;
         }
 
+        /// <summary>按与显示网格相同的块聚合规则生成判定高度网格（对比度无关基线高度）。</summary>
+        private static float[,] AggregateHeightGrid(float[] heightMap, bool[] outputValidMap,
+            int featureWidth, int featureHeight, int gridWidth, int gridHeight, bool[,] maskedGrid,
+            CancellationToken cancellationToken)
+        {
+            float[,] result = new float[gridHeight, gridWidth];
+            if (heightMap == null || featureWidth <= 0 || featureHeight <= 0 || gridWidth <= 0 || gridHeight <= 0)
+                return result;
+            int maxCellWidth = (featureWidth + gridWidth - 1) / gridWidth + 1;
+            int maxCellHeight = (featureHeight + gridHeight - 1) / gridHeight + 1;
+            int cellBufferLength = Math.Max(1, maxCellWidth * maxCellHeight);
+            ParallelWork.RunByWork(gridHeight, gridWidth * gridHeight, 1024, cancellationToken, gy =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                float[] cellMagBuffer = new float[cellBufferLength];
+                int frStart = gy * featureHeight / gridHeight;
+                int frEnd = (gy + 1) * featureHeight / gridHeight;
+                if (frEnd <= frStart) frEnd = Math.Min(featureHeight, frStart + 1);
+                if (frStart >= featureHeight) frStart = featureHeight - 1;
+                if (frEnd > featureHeight) frEnd = featureHeight;
+                for (int gx = 0; gx < gridWidth; gx++)
+                {
+                    if (maskedGrid != null && maskedGrid[gy, gx]) continue;
+                    int fcStart = gx * featureWidth / gridWidth;
+                    int fcEnd = (gx + 1) * featureWidth / gridWidth;
+                    if (fcEnd <= fcStart) fcEnd = Math.Min(featureWidth, fcStart + 1);
+                    if (fcStart >= featureWidth) fcStart = featureWidth - 1;
+                    if (fcEnd > featureWidth) fcEnd = featureWidth;
+                    int nz = 0;
+                    double maxAbs = 0;
+                    double maxSigned = 0;
+                    bool cellHasInvalid = false;
+                    for (int r = frStart; r < frEnd; r++)
+                    {
+                        int rowOffset = r * featureWidth;
+                        for (int c = fcStart; c < fcEnd; c++)
+                        {
+                            int featureIndex = rowOffset + c;
+                            if (outputValidMap != null && featureIndex < outputValidMap.Length
+                                && !outputValidMap[featureIndex])
+                            {
+                                cellHasInvalid = true;
+                                break;
+                            }
+                            double value = heightMap[featureIndex];
+                            if (double.IsNaN(value) || double.IsInfinity(value)) continue;
+                            double abs = Math.Abs(value);
+                            if (abs > 0 && nz < cellBufferLength)
+                            {
+                                cellMagBuffer[nz++] = (float)abs;
+                                if (abs > maxAbs)
+                                {
+                                    maxAbs = abs;
+                                    maxSigned = value;
+                                }
+                            }
+                        }
+                        if (cellHasInvalid) break;
+                    }
+                    if (cellHasInvalid || nz == 0)
+                    {
+                        result[gy, gx] = 0;
+                        continue;
+                    }
+                    Array.Sort(cellMagBuffer, 0, nz);
+                    int topCount = Math.Max(1, (nz + 3) / 4);
+                    double sum = 0;
+                    for (int i = nz - topCount; i < nz; i++) sum += cellMagBuffer[i];
+                    double magnitude = sum / topCount;
+                    double signedValue = maxSigned >= 0 ? magnitude : -magnitude;
+                    if (signedValue > 1) signedValue = 1;
+                    if (signedValue < -1) signedValue = -1;
+                    result[gy, gx] = (float)signedValue;
+                }
+            });
+            return result;
+        }
+
         private static GraySurfaceData CreateEmpty(float[] sourceGray, byte[] sourceGrayBytes,
             int row0, int col0, int width, int height, int maskedCount, RoiRect[] maskRects)
         {
@@ -403,6 +487,7 @@ namespace Plugin.DefectCoat.Core.Visualization
                 SourceWidth = width,
                 SourceHeight = height,
                 Heights = new float[0, 0],
+                DetectHeights = new float[0, 0],
                 Masked = new bool[0, 0],
                 SourceGray = sourceGray,
                 SourceGrayBytes = sourceGrayBytes,

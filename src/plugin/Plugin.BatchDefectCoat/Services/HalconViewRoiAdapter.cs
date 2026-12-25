@@ -1,4 +1,5 @@
-﻿using Plugin.BatchDefectCoat.Models;
+﻿using Plugin.BatchDefectCoat.Core.Visualization;
+using Plugin.BatchDefectCoat.Models;
 using HalconDotNet;
 using System;
 using System.Reflection;
@@ -42,6 +43,9 @@ namespace Plugin.BatchDefectCoat.Services
 
         /// <summary>候选结果 Region 引用，用于红色叠加显示；释放权属于 Params/检测结果。</summary>
         private HObject resultRegion;
+
+        /// <summary>山丘判定合并缺陷 Region（本类拥有释放权）。</summary>
+        private HObject hillRegion;
 
         /// <summary>当前检测 ROI 扣除屏蔽区后的灰度均值，仅用于鼠标状态栏显示。</summary>
         private HTuple grayMean=0;
@@ -158,6 +162,11 @@ namespace Plugin.BatchDefectCoat.Services
             roiRegion = null;
             maskRegion = null;
             resultRegion = null;
+            if (hillRegion != null)
+            {
+                try { hillRegion.Dispose(); } catch { }
+                hillRegion = null;
+            }
             viewCtrl.ho_Image = null;
             viewCtrl.ho_Image_Changed = null;
             try
@@ -191,6 +200,51 @@ namespace Plugin.BatchDefectCoat.Services
             maskRegion = null;
             resultRegion = null;
             Repaint();
+        }
+
+        /// <summary>更新主图上的山丘判定合并缺陷叠加区域；由适配器持有 Region 生命周期。</summary>
+        public void ShowHillDefectOverlay(GrayHillDefectOverlay overlay)
+        {
+            if (disposed) return;
+            HObject old = hillRegion;
+            hillRegion = BuildHillDefectRegion(overlay);
+            try { old?.Dispose(); } catch { }
+            Repaint();
+        }
+
+        private static HObject BuildHillDefectRegion(GrayHillDefectOverlay overlay)
+        {
+            if (overlay == null || overlay.Rectangles == null || overlay.Rectangles.Count == 0) return null;
+            HObject region = null;
+            try
+            {
+                HOperatorSet.GenEmptyObj(out region);
+                for (int i = 0; i < overlay.Rectangles.Count; i++)
+                {
+                    RoiRect rect = overlay.Rectangles[i];
+                    HObject piece = null;
+                    HObject merged = null;
+                    try
+                    {
+                        HOperatorSet.GenRectangle1(out piece, rect.Row1, rect.Col1, rect.Row2, rect.Col2);
+                        HOperatorSet.Union2(region, piece, out merged);
+                        region.Dispose();
+                        region = merged;
+                        merged = null;
+                    }
+                    finally
+                    {
+                        piece?.Dispose();
+                        merged?.Dispose();
+                    }
+                }
+                return region;
+            }
+            catch
+            {
+                region?.Dispose();
+                return null;
+            }
         }
 
         /// <summary>
@@ -268,6 +322,11 @@ namespace Plugin.BatchDefectCoat.Services
                 window.HMouseMove -= mouseMoveHandler;
                 session.Redraw -= OnRedraw;
                 session.RoiChanged -= OnRoiChanged;
+                if (hillRegion != null)
+                {
+                    try { hillRegion.Dispose(); } catch { }
+                    hillRegion = null;
+                }
                 session.Dispose();
             }
             catch
@@ -358,6 +417,12 @@ namespace Plugin.BatchDefectCoat.Services
                     window.HalconWindow.SetColor("red");
                     window.HalconWindow.SetDraw("margin");
                     window.HalconWindow.DispObj(resultRegion);
+                }
+                if (HasObject(hillRegion))
+                {
+                    window.HalconWindow.SetColor("green");
+                    window.HalconWindow.SetDraw("margin");
+                    window.HalconWindow.DispObj(hillRegion);
                 }
             }
             catch

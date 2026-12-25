@@ -1,11 +1,11 @@
 <UserControl x:Class="Plugin.BatchDefectCoat.WPF架构.BatchDefectCoatUser"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
         xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
         xmlns:localModelsComm="clr-namespace:FrameCommunity.公共类;assembly=FrameCommunity"
         xmlns:ctrl="clr-namespace:FrameCommunity.UserControls;assembly=FrameCommunity"
         xmlns:i="http://schemas.microsoft.com/xaml/behaviors"
-        MinWidth="1200" MinHeight="720"
         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
         Background="{DynamicResource Surface.Canvas}" Foreground="{DynamicResource Text.Primary}">
     <UserControl.Resources>
@@ -67,13 +67,42 @@
             <Setter Property="Padding" Value="10"/>
             <Setter Property="Margin" Value="0,0,0,10"/>
         </Style>
+        <!-- 过滤条件参数提示文案：集中定义，标签、列头和输入控件共用同一份资源 -->
+        <sys:String x:Key="TipGlobalDefaultNote">这里只是生成新分区时的默认值；实际检测以表格中各分区的参数为准，已有分区要改请在下方表格逐行修改。</sys:String>
+        <sys:String x:Key="TipReferenceGray">判断亮暗缺陷的基准灰度（0~255）。开启背景归一化时，会先把背景平均灰度缩放到这个值再比较。</sys:String>
+        <sys:String x:Key="TipUpGrayOffset">比参考灰亮多少就判为亮缺陷：亮阈值 = 参考灰 + 亮偏差。越大越宽松（漏检变多），越小越严格（误检变多）。</sys:String>
+        <sys:String x:Key="TipDownGrayOffset">比参考灰暗多少就判为暗缺陷：暗阈值 = 参考灰 − 暗偏差。越大越宽松，越小越严格。</sys:String>
+        <sys:String x:Key="TipMinCandidateArea">缺陷连成一片后面积达到这个值才算候选，小于它的直接忽略。用于过滤灰尘、噪点，数值越大过滤越狠。</sys:String>
+        <sys:String x:Key="TipOpenRadius">先腐蚀后膨胀的圆半径，用来清除细小毛刺和噪点。0 表示不处理；越大小噪点越容易清掉，但细小真缺陷也可能被吃掉。</sys:String>
+        <sys:String x:Key="TipCloseRadius">先膨胀后腐蚀的圆半径，用来把断开的相邻缺陷连成一块。0 表示不处理；越大连接能力越强。</sys:String>
+        <sys:String x:Key="TipBackgroundGrayScale">勾选后，先测检测区外圈背景的平均灰度，再把整图缩放到参考灰后再找缺陷，抵消打光或材料的整体明暗波动；没有背景时自动跳过。</sys:String>
+        <sys:String x:Key="TipMaxGrayScaleAbs">背景归一化时允许的最大缩放倍数（默认 1024）。实际倍数超过它会放弃缩放、按原图检测，防止灰度被拉爆；一般不用改。</sys:String>
+        <sys:String x:Key="TipSmallRegionMerge">勾选后，对面积较小的缺陷区域做矩形闭运算，把相邻碎片连成完整缺陷，避免一个缺陷被拆成多个候选。</sys:String>
+        <sys:String x:Key="TipSmallRegionMergeMaxArea">只有图中最大那块区域小于这个面积时才做小区域合并；超过就跳过，防止大缺陷时合并不动。默认 1000。</sys:String>
+        <sys:String x:Key="TipSmallRegionMergeWidth">小区域合并时横向闭运算的宽度，越大越容易把左右相邻的小区域连起来。</sys:String>
+        <sys:String x:Key="TipSmallRegionMergeHeight">小区域合并时纵向闭运算的高度，越大越容易把上下相邻的小区域连起来。</sys:String>
+        <sys:String x:Key="TipPartitionDirection">决定沿检测 ROI 的哪一边切分：长向分段按高度上下切，分区宽度不变；宽向分段按宽度左右切，分区高度不变。</sys:String>
+        <sys:String x:Key="TipPartitionCount">把检测 ROI 沿分段方向分成几个区域，1 就是整块 ROI 单区域检测；每块可单独设置检测参数。</sys:String>
+        <sys:String x:Key="TipPartitionLengthUnit">分段长度按什么单位填写：像素(px) 或实际尺寸(mm)。选 mm 时会按横向或纵向单量自动换算成像素。</sys:String>
+        <sys:String x:Key="TipPartitionTotalLength">只读：当前分段方向上检测 ROI 的总长度（同时显示像素和毫米），来自“ROI设置”里的局部检测 ROI。</sys:String>
+        <sys:String x:Key="TipPartitionFixedWidth">只读：垂直于分段方向的 ROI 宽度，所有分区的这条边一样长。</sys:String>
+        <sys:String x:Key="TipPixelToMmH">图像横向 1 个像素代表多少毫米，用于把最小面积和毫米长度换算成像素。</sys:String>
+        <sys:String x:Key="TipPixelToMmV">图像纵向 1 个像素代表多少毫米，作用和横向单量相同，一般两者取值一样。</sys:String>
+        <sys:String x:Key="TipRebuildPartitions">按当前分区数和分段方向重新生成分区列表，并用全局默认参数重置每个分区，已有分区的手动调整会被清掉。</sys:String>
+        <sys:String x:Key="TipNormalizePartitions">按当前长度单位把各分区的像素长度和毫米长度互相换算；未勾选“固定长度”的分区会按剩余总长自动均分。</sys:String>
+        <sys:String x:Key="TipPartitionEnabled">勾选后该分区参与检测；取消勾选则跳过检测，但仍占着分段长度位置。</sys:String>
+        <sys:String x:Key="TipPartitionLengthFixed">勾选后该分区长度固定，自动均分或换算时不会覆盖它；手动改长度也会自动勾选。</sys:String>
+        <sys:String x:Key="TipPartitionIndex">分区序号，从 1 开始自动编号。</sys:String>
+        <sys:String x:Key="TipPartitionName">分区名称，仅用于界面显示和日志区分，可以修改。</sys:String>
+        <sys:String x:Key="TipPartitionLengthPx">该分区沿分段方向占用的像素长度；手动修改会自动固定长度并换算毫米值。</sys:String>
+        <sys:String x:Key="TipPartitionLengthMm">该分区长度的实际尺寸（毫米）；手动修改会自动固定长度，并按单量换算回像素。</sys:String>
     </UserControl.Resources>
 
     <Grid Margin="10">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="1.6*" MinWidth="760"/>
+            <ColumnDefinition Width="1.6*" MinWidth="340"/>
             <ColumnDefinition Width="8"/>
-            <ColumnDefinition Width="0.82*" MinWidth="450"/>
+            <ColumnDefinition Width="0.82*" MinWidth="400"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -90,7 +119,7 @@
                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock Text="批量缺陷检测工具" FontWeight="Bold"/>
                     <TextBlock Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding FolderPath}">
-                        <Run Text="文件夹："/><Run Text="{Binding FolderPath, Mode=OneWay}"/><Run Text="   图像数量："/><Run Text="{Binding FolderImageCount, Mode=OneWay}"/>
+                        <Run Text="文件夹："/><Run Text="{Binding FolderPath, Mode=OneWay}"/><Run Text="   图像数量："/><Run Text="{Binding FolderImageCount, Mode=OneWay}"/><Run Text="   当前索引："/><Run Text="{Binding CurrentImageIndexText, Mode=OneWay}"/>
                     </TextBlock>
                     <TextBlock Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentImagePath}">
                         <Run Text="图像："/><Run Text="{Binding CurrentImageDisplayPath, Mode=OneWay}"/>
@@ -123,6 +152,11 @@
                         </Popup>
                         <TextBlock Text="间隔(ms)" VerticalAlignment="Center" Margin="10,0,6,0"/>
                         <ctrl:NumericBox Width="96" VerticalAlignment="Center" Margin="0" Value="{Binding BatchIntervalMs, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="10" Maximum="5000" Increment="10" DecimalPlaces="0"/>
+                        <TextBlock Text="索引" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                        <ctrl:NumericBox Width="72" VerticalAlignment="Center" Margin="0" IsEnabled="{Binding IsUiEditable}"
+                                         Value="{Binding FolderIndexInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Minimum="1" Maximum="{Binding FolderImageCount, Mode=OneWay}" Increment="1" DecimalPlaces="0"
+                                         ToolTip="输入 1 基索引后按回车或点上下箭头生效，立即读取对应图像；“下一张”和“批量执行”从该索引开始"/>
                     </StackPanel>
                 </StackPanel>
             </Grid>
@@ -396,108 +430,277 @@
                     </TabItem>
 
                     <TabItem Header="过滤条件" IsEnabled="{Binding IsUiEditable}">
-                        <ScrollViewer  VerticalScrollBarVisibility="Auto" IsEnabled="{Binding IsUiEditable}">
+                        <ScrollViewer ToolTipService.ShowOnDisabled="True" VerticalScrollBarVisibility="Auto" IsEnabled="{Binding IsUiEditable}">
                             <Border Background="{StaticResource PanelBg2}" Padding="10">
                                 <DockPanel LastChildFill="True">
                                     <StackPanel DockPanel.Dock="Top">
                                         <TextBlock Text="检测统一按分区参数执行：设置为 1 分区就是单区域检测；设置多个分区时，按所选方向切分检测 ROI。" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                                        <GroupBox Header="全局默认检测参数" Style="{StaticResource GroupBoxStyle}">
+                                        <GroupBox Style="{StaticResource GroupBoxStyle}">
+                                            <GroupBox.Header>
+                                                <TextBlock Text="全局默认检测参数" ToolTip="{StaticResource TipGlobalDefaultNote}" ToolTipService.ShowOnDisabled="True"/>
+                                            </GroupBox.Header>
                                             <StackPanel>
                                                 <UniformGrid Columns="4">
-                                                    <TextBlock Text="参考灰(gray)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.ReferenceGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="255" Increment="1" DecimalPlaces="0"/>
-                                                    <TextBlock Text="亮偏差(gray)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.UpGrayOffset, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="255" Increment="1" DecimalPlaces="0"/>
-                                                    <TextBlock Text="暗偏差(gray)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.DownGrayOffset, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="255" Increment="1" DecimalPlaces="0"/>
-                                                    <TextBlock Text="最小面积(mm²)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.MinCandidateArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="0.1" DecimalPlaces="4"/>
-                                                    <TextBlock Text="开半径(px)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.OpenRadius, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="0"/>
-                                                    <TextBlock Text="闭半径(px)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.CloseRadius, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="0"/>
-                                                    <TextBlock Text="最大缩放倍率"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.MaxGrayScaleAbs, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="1" Increment="1" DecimalPlaces="2"/>
-                                                    <TextBlock Text="合并最大面积(px²)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.SmallRegionMergeMaxArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="2"/>
-                                                    <TextBlock Text="合并宽(px)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.SmallRegionMergeWidth, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="0"/>
-                                                    <TextBlock Text="合并高(px)"/>
-                                                    <ctrl:NumericBox Value="{Binding Params.SmallRegionMergeHeight, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="0"/>
+                                                    <TextBlock Text="参考灰(gray)" ToolTip="{StaticResource TipReferenceGray}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.ReferenceGray, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="255" Increment="1" DecimalPlaces="0" ToolTip="{StaticResource TipReferenceGray}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="亮偏差(gray)" ToolTip="{StaticResource TipUpGrayOffset}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.UpGrayOffset, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="255" Increment="1" DecimalPlaces="0" ToolTip="{StaticResource TipUpGrayOffset}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="暗偏差(gray)" ToolTip="{StaticResource TipDownGrayOffset}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.DownGrayOffset, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Maximum="255" Increment="1" DecimalPlaces="0" ToolTip="{StaticResource TipDownGrayOffset}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="最小面积(mm²)" ToolTip="{StaticResource TipMinCandidateArea}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.MinCandidateArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="0.1" DecimalPlaces="4" ToolTip="{StaticResource TipMinCandidateArea}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="开半径(px)" ToolTip="{StaticResource TipOpenRadius}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.OpenRadius, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="0" ToolTip="{StaticResource TipOpenRadius}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="闭半径(px)" ToolTip="{StaticResource TipCloseRadius}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.CloseRadius, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="0" ToolTip="{StaticResource TipCloseRadius}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="最大缩放倍率" ToolTip="{StaticResource TipMaxGrayScaleAbs}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.MaxGrayScaleAbs, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="1" Increment="1" DecimalPlaces="2" ToolTip="{StaticResource TipMaxGrayScaleAbs}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="合并最大面积(px²)" ToolTip="{StaticResource TipSmallRegionMergeMaxArea}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.SmallRegionMergeMaxArea, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="2" ToolTip="{StaticResource TipSmallRegionMergeMaxArea}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="合并宽(px)" ToolTip="{StaticResource TipSmallRegionMergeWidth}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.SmallRegionMergeWidth, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="0" ToolTip="{StaticResource TipSmallRegionMergeWidth}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <TextBlock Text="合并高(px)" ToolTip="{StaticResource TipSmallRegionMergeHeight}" ToolTipService.ShowOnDisabled="True"/>
+                                                    <ctrl:NumericBox Value="{Binding Params.SmallRegionMergeHeight, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="0" ToolTip="{StaticResource TipSmallRegionMergeHeight}" ToolTipService.ShowOnDisabled="True"/>
                                                 </UniformGrid>
                                                 <WrapPanel Margin="0,4,0,0">
-                                                    <CheckBox Content="背景归一化" IsChecked="{Binding Params.EnableBackgroundGrayScale, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-                                                    <CheckBox Content="小区域合并" IsChecked="{Binding Params.EnableSmallRegionMerge, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                                    <CheckBox Content="背景归一化" ToolTip="{StaticResource TipBackgroundGrayScale}" ToolTipService.ShowOnDisabled="True" IsChecked="{Binding Params.EnableBackgroundGrayScale, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                                    <CheckBox Content="小区域合并" ToolTip="{StaticResource TipSmallRegionMerge}" ToolTipService.ShowOnDisabled="True" IsChecked="{Binding Params.EnableSmallRegionMerge, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
                                                 </WrapPanel>
                                             </StackPanel>
                                         </GroupBox>
                                         <UniformGrid Columns="4">
-                                            <TextBlock Text="分段方向"/>
-                                            <ComboBox SelectedValue="{Binding PartitionDirection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" SelectedValuePath="Tag">
+                                            <TextBlock Text="分段方向" ToolTip="{StaticResource TipPartitionDirection}" ToolTipService.ShowOnDisabled="True"/>
+                                            <ComboBox SelectedValue="{Binding PartitionDirection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" SelectedValuePath="Tag" ToolTip="{StaticResource TipPartitionDirection}" ToolTipService.ShowOnDisabled="True">
                                                 <ComboBoxItem Content="长向分段" Tag="{x:Static localModelsComm:PartitionSplitDirection.LongSide}"/>
                                                 <ComboBoxItem Content="宽向分段" Tag="{x:Static localModelsComm:PartitionSplitDirection.WideSide}"/>
                                             </ComboBox>
-                                            <TextBlock Text="分区数"/>
-                                            <ctrl:NumericBox Value="{Binding Params.PartitionCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="1" Maximum="50" Increment="1" DecimalPlaces="0"/>
-                                            <TextBlock Text="长度输入单位"/>
-                                            <ComboBox SelectedValue="{Binding Params.PartitionLengthUnit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" SelectedValuePath="Tag">
+                                            <TextBlock Text="分区数" ToolTip="{StaticResource TipPartitionCount}" ToolTipService.ShowOnDisabled="True"/>
+                                            <ctrl:NumericBox Value="{Binding Params.PartitionCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="1" Maximum="50" Increment="1" DecimalPlaces="0" ToolTip="{StaticResource TipPartitionCount}" ToolTipService.ShowOnDisabled="True"/>
+                                            <TextBlock Text="长度输入单位" ToolTip="{StaticResource TipPartitionLengthUnit}" ToolTipService.ShowOnDisabled="True"/>
+                                            <ComboBox SelectedValue="{Binding Params.PartitionLengthUnit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" SelectedValuePath="Tag" ToolTip="{StaticResource TipPartitionLengthUnit}" ToolTipService.ShowOnDisabled="True">
                                                 <ComboBoxItem Content="像素(px)" Tag="{x:Static localModelsComm:PartitionLengthUnit.Pixel}"/>
                                                 <ComboBoxItem Content="实际尺寸(mm)" Tag="{x:Static localModelsComm:PartitionLengthUnit.Millimeter}"/>
                                             </ComboBox>
-                                            <TextBlock Text="总分段长度"/>
-                                            <TextBlock Text="{Binding PartitionTotalLengthText}" Foreground="{DynamicResource State.Ok}"/>
-                                            <TextBlock Text="固定宽度"/>
-                                            <TextBlock Text="{Binding PartitionFixedWidthText}" Foreground="{DynamicResource State.Ok}"/>
-                                            <TextBlock Text="横向单量(mm/pixel)"/>
-                                            <ctrl:NumericBox Value="{Binding Params.PixelToMmH, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.000001" Increment="0.001" DecimalPlaces="6"/>
-                                            <TextBlock Text="纵向单量(mm/pixel)"/>
-                                            <ctrl:NumericBox Value="{Binding Params.PixelToMmV, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.000001" Increment="0.001" DecimalPlaces="6"/>
+                                            <TextBlock Text="总分段长度" ToolTip="{StaticResource TipPartitionTotalLength}" ToolTipService.ShowOnDisabled="True"/>
+                                            <TextBlock Text="{Binding PartitionTotalLengthText}" Foreground="{DynamicResource State.Ok}" ToolTip="{StaticResource TipPartitionTotalLength}" ToolTipService.ShowOnDisabled="True"/>
+                                            <TextBlock Text="固定宽度" ToolTip="{StaticResource TipPartitionFixedWidth}" ToolTipService.ShowOnDisabled="True"/>
+                                            <TextBlock Text="{Binding PartitionFixedWidthText}" Foreground="{DynamicResource State.Ok}" ToolTip="{StaticResource TipPartitionFixedWidth}" ToolTipService.ShowOnDisabled="True"/>
+                                            <TextBlock Text="横向单量(mm/pixel)" ToolTip="{StaticResource TipPixelToMmH}" ToolTipService.ShowOnDisabled="True"/>
+                                            <ctrl:NumericBox Value="{Binding Params.PixelToMmH, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.000001" Increment="0.001" DecimalPlaces="6" ToolTip="{StaticResource TipPixelToMmH}" ToolTipService.ShowOnDisabled="True"/>
+                                            <TextBlock Text="纵向单量(mm/pixel)" ToolTip="{StaticResource TipPixelToMmV}" ToolTipService.ShowOnDisabled="True"/>
+                                            <ctrl:NumericBox Value="{Binding Params.PixelToMmV, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0.000001" Increment="0.001" DecimalPlaces="6" ToolTip="{StaticResource TipPixelToMmV}" ToolTipService.ShowOnDisabled="True"/>
                                         </UniformGrid>
                                         <WrapPanel Margin="0,6,0,8">
-                                            <Button Content="生成分区" Command="{Binding RebuildPartitionsCommand}"/>
-                                            <Button Content="换算长度" Command="{Binding NormalizePartitionsCommand}"/>
+                                            <Button Content="生成分区" Command="{Binding RebuildPartitionsCommand}" ToolTip="{StaticResource TipRebuildPartitions}" ToolTipService.ShowOnDisabled="True"/>
+                                            <Button Content="换算长度" Command="{Binding NormalizePartitionsCommand}" ToolTip="{StaticResource TipNormalizePartitions}" ToolTipService.ShowOnDisabled="True"/>
                                         </WrapPanel>
                                     </StackPanel>
                                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                                         <DataGrid ItemsSource="{Binding PartitionItems}" AutoGenerateColumns="False" MinHeight="320">
                                             <DataGrid.Columns>
-                                                <DataGridCheckBoxColumn Header="启用" Binding="{Binding Enabled, Mode=TwoWay}" Width="48"/>
-                                                <DataGridCheckBoxColumn Header="固定长度" Binding="{Binding IsLengthFixed, Mode=TwoWay}" Width="76"/>
-                                                <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="34"/>
-                                                <DataGridTextColumn Header="名称" Binding="{Binding Name, Mode=TwoWay}" Width="80"/>
-                                                <DataGridTemplateColumn Header="分段长度(px)" Width="112">
+                                                <DataGridCheckBoxColumn Width="48" Binding="{Binding Enabled, Mode=TwoWay}">
+                                                    <DataGridCheckBoxColumn.Header>
+                                                        <TextBlock Text="启用" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipPartitionEnabled}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridCheckBoxColumn.Header>
+                                                    <DataGridCheckBoxColumn.ElementStyle>
+                                                        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipPartitionEnabled}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridCheckBoxColumn.ElementStyle>
+                                                </DataGridCheckBoxColumn>
+                                                <DataGridCheckBoxColumn Width="76" Binding="{Binding IsLengthFixed, Mode=TwoWay}">
+                                                    <DataGridCheckBoxColumn.Header>
+                                                        <TextBlock Text="固定长度" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipPartitionLengthFixed}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridCheckBoxColumn.Header>
+                                                    <DataGridCheckBoxColumn.ElementStyle>
+                                                        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipPartitionLengthFixed}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridCheckBoxColumn.ElementStyle>
+                                                </DataGridCheckBoxColumn>
+                                                <DataGridTextColumn Width="34" Binding="{Binding Index}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="#" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipPartitionIndex}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipPartitionIndex}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTextColumn Width="80" Binding="{Binding Name, Mode=TwoWay}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="名称" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipPartitionName}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipPartitionName}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTemplateColumn Width="112">
+                                                    <DataGridTemplateColumn.Header>
+                                                        <TextBlock Text="分段长度(px)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipPartitionLengthPx}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTemplateColumn.Header>
                                                     <DataGridTemplateColumn.CellTemplate>
                                                         <DataTemplate>
-                                                            <ctrl:NumericBox Value="{Binding Length, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="2"/>
+                                                            <ctrl:NumericBox Value="{Binding Length, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="1" DecimalPlaces="2" ToolTip="{StaticResource TipPartitionLengthPx}" ToolTipService.ShowOnDisabled="True"/>
                                                         </DataTemplate>
                                                     </DataGridTemplateColumn.CellTemplate>
                                                 </DataGridTemplateColumn>
-                                                <DataGridTemplateColumn Header="分段长度(mm)" Width="118">
+                                                <DataGridTemplateColumn Width="118">
+                                                    <DataGridTemplateColumn.Header>
+                                                        <TextBlock Text="分段长度(mm)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipPartitionLengthMm}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTemplateColumn.Header>
                                                     <DataGridTemplateColumn.CellTemplate>
                                                         <DataTemplate>
-                                                            <ctrl:NumericBox Value="{Binding LengthMm, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="0.1" DecimalPlaces="4"/>
+                                                            <ctrl:NumericBox Value="{Binding LengthMm, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="0" Increment="0.1" DecimalPlaces="4" ToolTip="{StaticResource TipPartitionLengthMm}" ToolTipService.ShowOnDisabled="True"/>
                                                         </DataTemplate>
                                                     </DataGridTemplateColumn.CellTemplate>
                                                 </DataGridTemplateColumn>
-                                                <DataGridTextColumn Header="参考灰(gray)" Binding="{Binding ReferenceGray, Mode=TwoWay}" Width="92"/>
-                                                <DataGridTextColumn Header="亮偏差(gray)" Binding="{Binding UpGrayOffset, Mode=TwoWay}" Width="92"/>
-                                                <DataGridTextColumn Header="暗偏差(gray)" Binding="{Binding DownGrayOffset, Mode=TwoWay}" Width="92"/>
-                                                <DataGridTextColumn Header="最小面积(mm²)" Binding="{Binding MinCandidateArea, Mode=TwoWay, StringFormat=F4}" Width="108"/>
-                                                <DataGridTextColumn Header="开半径(px)" Binding="{Binding OpenRadius, Mode=TwoWay}" Width="82"/>
-                                                <DataGridTextColumn Header="闭半径(px)" Binding="{Binding CloseRadius, Mode=TwoWay}" Width="82"/>
-                                                <DataGridCheckBoxColumn Header="背景归一化" Binding="{Binding EnableBackgroundGrayScale, Mode=TwoWay}" Width="86"/>
-                                                <DataGridTextColumn Header="最大缩放倍率" Binding="{Binding MaxGrayScaleAbs, Mode=TwoWay, StringFormat=F2}" Width="104"/>
-                                                <DataGridCheckBoxColumn Header="小区域合并" Binding="{Binding EnableSmallRegionMerge, Mode=TwoWay}" Width="86"/>
-                                                <DataGridTextColumn Header="合并最大面积(px²)" Binding="{Binding SmallRegionMergeMaxArea, Mode=TwoWay, StringFormat=F2}" Width="124"/>
-                                                <DataGridTextColumn Header="合并宽(px)" Binding="{Binding SmallRegionMergeWidth, Mode=TwoWay}" Width="88"/>
-                                                <DataGridTextColumn Header="合并高(px)" Binding="{Binding SmallRegionMergeHeight, Mode=TwoWay}" Width="88"/>
+                                                <DataGridTextColumn Width="92" Binding="{Binding ReferenceGray, Mode=TwoWay}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="参考灰(gray)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipReferenceGray}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipReferenceGray}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTextColumn Width="92" Binding="{Binding UpGrayOffset, Mode=TwoWay}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="亮偏差(gray)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipUpGrayOffset}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipUpGrayOffset}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTextColumn Width="92" Binding="{Binding DownGrayOffset, Mode=TwoWay}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="暗偏差(gray)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipDownGrayOffset}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipDownGrayOffset}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTextColumn Width="108" Binding="{Binding MinCandidateArea, Mode=TwoWay, StringFormat=F4}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="最小面积(mm²)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipMinCandidateArea}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipMinCandidateArea}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTextColumn Width="82" Binding="{Binding OpenRadius, Mode=TwoWay}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="开半径(px)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipOpenRadius}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipOpenRadius}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTextColumn Width="82" Binding="{Binding CloseRadius, Mode=TwoWay}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="闭半径(px)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipCloseRadius}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipCloseRadius}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridCheckBoxColumn Width="86" Binding="{Binding EnableBackgroundGrayScale, Mode=TwoWay}">
+                                                    <DataGridCheckBoxColumn.Header>
+                                                        <TextBlock Text="背景归一化" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipBackgroundGrayScale}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridCheckBoxColumn.Header>
+                                                    <DataGridCheckBoxColumn.ElementStyle>
+                                                        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipBackgroundGrayScale}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridCheckBoxColumn.ElementStyle>
+                                                </DataGridCheckBoxColumn>
+                                                <DataGridTextColumn Width="104" Binding="{Binding MaxGrayScaleAbs, Mode=TwoWay, StringFormat=F2}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="最大缩放倍率" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipMaxGrayScaleAbs}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipMaxGrayScaleAbs}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridCheckBoxColumn Width="86" Binding="{Binding EnableSmallRegionMerge, Mode=TwoWay}">
+                                                    <DataGridCheckBoxColumn.Header>
+                                                        <TextBlock Text="小区域合并" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipSmallRegionMerge}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridCheckBoxColumn.Header>
+                                                    <DataGridCheckBoxColumn.ElementStyle>
+                                                        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipSmallRegionMerge}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridCheckBoxColumn.ElementStyle>
+                                                </DataGridCheckBoxColumn>
+                                                <DataGridTextColumn Width="124" Binding="{Binding SmallRegionMergeMaxArea, Mode=TwoWay, StringFormat=F2}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="合并最大面积(px²)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipSmallRegionMergeMaxArea}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipSmallRegionMergeMaxArea}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTextColumn Width="88" Binding="{Binding SmallRegionMergeWidth, Mode=TwoWay}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="合并宽(px)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipSmallRegionMergeWidth}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipSmallRegionMergeWidth}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
+                                                <DataGridTextColumn Width="88" Binding="{Binding SmallRegionMergeHeight, Mode=TwoWay}">
+                                                    <DataGridTextColumn.Header>
+                                                        <TextBlock Text="合并高(px)" Foreground="{DynamicResource Text.Secondary}" ToolTip="{StaticResource TipSmallRegionMergeHeight}" ToolTipService.ShowOnDisabled="True"/>
+                                                    </DataGridTextColumn.Header>
+                                                    <DataGridTextColumn.ElementStyle>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                            <Setter Property="ToolTip" Value="{StaticResource TipSmallRegionMergeHeight}"/>
+                                                            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        </Style>
+                                                    </DataGridTextColumn.ElementStyle>
+                                                </DataGridTextColumn>
                                             </DataGrid.Columns>
                                         </DataGrid>
                                     </ScrollViewer>
                                 </DockPanel>
                             </Border>
                         </ScrollViewer>
-                        
+
                     </TabItem>
 
                     <TabItem Header="输出结果" IsEnabled="{Binding IsUiEditable}">
@@ -585,6 +788,56 @@
                                     </Grid>
                                 </GroupBox>
                             </Grid>
+                        </Border>
+                    </TabItem>
+
+                    <TabItem Header="分拣" IsEnabled="{Binding IsUiEditable}">
+                        <Border Background="{StaticResource PanelBg2}" Padding="10">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <TextBlock Text="人工审核分拣：只把当前原图复制归档，不修改检测结果；保存根目录下按“误判/”“漏判/”“错判/”分类，文件名保持不变。"
+                                               TextWrapping="Wrap" Margin="0,0,0,8" Foreground="{StaticResource LineCyan}"/>
+                                    <GroupBox Header="保存路径设置" Style="{StaticResource GroupBoxStyle}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="保存根目录" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBox Grid.Column="1" Height="28" VerticalAlignment="Center" ToolTip="{Binding SortingRootPath}"
+                                                     Text="{Binding SortingRootPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                            <Button Grid.Column="2" Content="选择" Command="{Binding SelectSortingRootPathCommand}" MinWidth="70" Margin="8,0,0,0"/>
+                                        </Grid>
+                                    </GroupBox>
+                                    <GroupBox Header="人工审核分拣" Style="{StaticResource GroupBoxStyle}">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Content="误判" Command="{Binding MarkMisjudgeCommand}" MinWidth="120" Height="36" Margin="0,0,12,0"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="OK 图误检出有缺陷：复制当前原图到 保存根目录\误判\"/>
+                                                <Button Content="漏判" Command="{Binding MarkMissedCommand}" MinWidth="120" Height="36"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="实际有缺陷但判为 OK，或仍有其他缺陷未检出：复制当前原图到 保存根目录\漏判\"/>
+                                                <Button Content="错判" Command="{Binding MarkWrongJudgeCommand}" MinWidth="120" Height="36" Margin="12,0,0,0"
+                                                        ToolTipService.ShowOnDisabled="True"
+                                                        ToolTip="缺陷图检出缺陷，但标记的缺陷位置不对，或位置对但分数虚高/虚低：复制当前原图到 保存根目录\错判\"/>
+                                            </StackPanel>
+                                            <TextBlock Margin="0,10,0,0" TextWrapping="Wrap" Opacity="0.82">
+                                                <Run Text="误判：OK 图误检出有缺陷。"/><LineBreak/>
+                                                <Run Text="漏判：实际有缺陷但判为 OK，或仍有其他缺陷未检出。"/><LineBreak/>
+                                                <Run Text="错判：缺陷图检出缺陷，但标记的缺陷位置不对，或位置对但分数虚高/虚低。"/><LineBreak/>
+                                                <Run Text="归档仅复制当前原图，不修改检测结果和参数。"/>
+                                            </TextBlock>
+                                            <TextBlock Margin="0,8,0,0" Text="{Binding SortingHintText}" TextWrapping="Wrap" Foreground="{StaticResource LineCyan}"/>
+                                        </StackPanel>
+                                    </GroupBox>
+                                    <TextBlock Margin="0,0,0,4" TextTrimming="CharacterEllipsis" ToolTip="{Binding SortingSourceText}">
+                                        <Run Text="当前原图："/><Run Text="{Binding SortingSourceText, Mode=OneWay}"/>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding SortingStatusText}" TextWrapping="Wrap" Foreground="{StaticResource LineCyan}"/>
+                                </StackPanel>
+                            </ScrollViewer>
                         </Border>
                     </TabItem>
 
