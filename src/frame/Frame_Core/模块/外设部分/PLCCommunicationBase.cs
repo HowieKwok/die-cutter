@@ -67,6 +67,13 @@ namespace Frame_Core
 
         /// <summary>连接重建与心跳/结果写互斥：热加载重连时不能写正在被释放的连接。</summary>
         private readonly object _connectionLock = new object();
+
+        /// <summary>用户手动点"断开PLC"/取消启用：自动重连不得把它连回去。</summary>
+        private volatile bool _manualDisconnected;
+        /// <summary>已排定的自动重连时刻（单调毫秒）；0 = 未排期。</summary>
+        private long _reconnectDueMs;
+        /// <summary>重连排期与重试计数互斥：通讯线程看门狗与按钮连接线程不会同时改排期。</summary>
+        private readonly object _reconnectLock = new object();
         /// <summary>
         /// 读取失败警告监控
         /// </summary>
@@ -131,6 +138,10 @@ namespace Frame_Core
             try
             {
                 if (!isConnect) return false;
+
+                // 手动连接/自动重连进入这里：清掉人工断开标志与未完成的重连排期。
+                _manualDisconnected = false;
+                _reconnectDueMs = 0;
 
                 Disconnect();
                 Thread.Sleep(200);
@@ -209,7 +220,7 @@ namespace Frame_Core
         }
 
         /// <summary>
-        /// 断开PLC
+        /// 断开PLC（异常/退出路径）：不阻止之后的自动重连。
         /// </summary>
         public void Disconnect()
         {
@@ -217,6 +228,13 @@ namespace Frame_Core
             {
                 DisconnectCore();
             }
+        }
+
+        /// <summary>手动断开（按钮/取消启用）：标记为人工断开，自动重连不会接管，直到下次手动/通道连接。</summary>
+        public void DisconnectManual()
+        {
+            _manualDisconnected = true;
+            Disconnect();
         }
 
         private void DisconnectCore()
@@ -246,6 +264,61 @@ namespace Frame_Core
                 networkDeviceBase.ReceiveTimeOut = resultWriteTimeoutMs;
                 networkDeviceBase.ConnectTimeOut = System.Math.Max(resultWriteTimeoutMs, 1000);
             }
+        }
+
+        /// <summary>
+        /// 自动重连看门狗：通讯线程周期调用。满足"启用通讯 + 开启重连 + 未连接 + 非手动断开 + 非仿真断链"时，
+        /// 按参数延时排期重连；失败顺延一个延时周期再试，避免每条节拍都撞一次 HSL 连接超时。
+        /// </summary>
+        public void CheckAutoReconnect()
+        {
+            PLCDevParam p = m_pLCDevParam;
+            if (p == null || !p.IsConnect || !p.AutoReconnect) return;
+
+            if (InitState)
+            {
+                // 已连上：清掉排期与手动标志，下次断开重新计延时。
+                _manualDisconnected = false;
+                _reconnectDueMs = 0;
+                return;
+            }
+            if (_manualDisconnected) return;
+            if (SimulationLinkDown) return;
+
+            long nowMs = Frame_Core.业务参数类.MonotonicClock.NowMs();
+            int delayMs = Math.Max(200, p.ReconnectDelayMs);
+
+            lock (_reconnectLock)
+            {
+                if (_reconnectDueMs == 0)
+                {
+                    _reconnectDueMs = nowMs + delayMs;
+                    return;
+                }
+                if (nowMs < _reconnectDueMs) return;
+
+                bool ok = ReconnectFromParam();
+                if (ok)
+                {
+                    _reconnectDueMs = 0;
+                    _manualDisconnected = false;
+                }
+                else
+                {
+                    _reconnectDueMs = nowMs + delayMs;
+                }
+            }
+        }
+
+        /// <summary>按当前参数重新建立连接；五金带端到端超时基线，激光保持库默认。</summary>
+        private bool ReconnectFromParam()
+        {
+            PLCDevParam p = m_pLCDevParam;
+            if (p == null) return false;
+            PLCDevParam_五金 five = p as PLCDevParam_五金;
+            int timeoutMs = five != null ? Math.Max(50, five.EndToEndTimeoutMs) : 0;
+            return Connect(p.IsConnect, p.GetPLCType(), (CommunicationProtocolEnum)p.ComType,
+                p.PLC_IP, p.DevPort, (emDataFormat)p.nByteTrans, timeoutMs);
         }
 
         private void ReadResultProcessing<T>(CommunicationData<T> data, bool isSuccess, T value)
