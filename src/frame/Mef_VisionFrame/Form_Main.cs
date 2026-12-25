@@ -34,7 +34,7 @@ namespace Mef_VisionFrame
         /// <summary>
         /// 获取软件编译时间，作用：用作软件界面版本时间
         /// </summary>
-        public string Str_LatestTimeProgram = "20200202-xxxx";
+        public string Str_LatestTimeProgram = "20260202-xxxx";
 
         static Form_Main form_Main;
 
