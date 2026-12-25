@@ -257,7 +257,7 @@ namespace Frame_Core
 
         [ShowTextAttribute("启用位置跟随")]
         [Description("启用后按基准位置到当前位置的平移和旋转修正两个抓边 ROI")]
-        public bool m_bUsePositionFollow = false;
+        public bool m_bUsePositionFollow = true;
 
         [ShowTextAttribute("基准行")]
         [Description("位置跟随基准 Row")]
