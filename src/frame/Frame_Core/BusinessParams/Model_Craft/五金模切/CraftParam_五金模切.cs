@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 
 namespace Frame_Core
@@ -391,6 +392,7 @@ namespace Frame_Core
 
             List<GlobalVariableItem> loaded = M_GlobalVariable.l_GlobalVariableItems;
             List<GlobalVariableItem> target = new List<GlobalVariableItem>();
+            int oldVersion = ReadCraftVersion();
 
             // 配方结构版本：尺寸项改为按角色装配后，旧配方里错绑的相机需要一次性纠正。
             // 装项只增不覆盖（见 AppVariableByOrder），所以这件事必须靠版本号驱动，且只跑一次。
@@ -419,17 +421,50 @@ namespace Frame_Core
 
             target.AddVariableByOrder(loaded, "PieWidth", "(缺陷相机)极片宽度(mm)", DataTypeEnum.Double, "0");
             target.AddVariableByOrder(loaded, "PieHeight", "(缺陷相机)极片高度(mm)", DataTypeEnum.Double, "0");
-            target.AddVariableByOrder(loaded, "CropCenterOffset", "居中裁图偏移距离(px)", DataTypeEnum.Double, "0");
+            target.AddVariableByOrder(loaded, "CropCenterOffset", "极耳定位点到极片上边缘(mm)", DataTypeEnum.Double, "0");
             target.AddVariableByOrder(loaded, "CropHeightScale", "裁图高度比例系数", DataTypeEnum.Double, "0");
             target.AddVariableByOrder(loaded, "AtWidth", "(缺陷相机)AT宽度(mm)", DataTypeEnum.Double, "0");
 
             M_GlobalVariable.l_GlobalVariableItems = target;
 
-            // 走到这里说明本版本的装配已经应用完（含上面的旧配方纠正），版本号可以落到当前值。
+            // 旧配方复用读到的变量项，描述不会自动刷新，这里按当前语义补正
+            GlobalVariableItem cropOffset = target.Find(p => p.Name == "CropCenterOffset");
+            if (cropOffset != null) cropOffset.Describe = "极耳定位点到极片上边缘(mm)";
+
+            // 走到这里说明本版本的装配已经应用完（含上面的旧配方纠正）。
+            // CropOffsetVersion 之前的配方 CropCenterOffset 还是 px 单位，换算成 mm 才算完成升级；
+            // 标定取不到时写回 SizeCraftVersion，下次启动重试换算，也不重复尺寸纠正。
+            int appliedVersion = oldVersion >= CropOffsetVersion
+                ? oldVersion
+                : (TryMigrateCropOffsetToMm(cropOffset) ? CropOffsetVersion : SizeCraftVersion);
             GlobalVariableItem version = target.Find(p => p.Name == CraftVersionKey);
-            if (version != null) version.Value = SizeCraftVersion.ToString();
+            if (version != null) version.Value = appliedVersion.ToString();
 
             Reindex(M_GlobalVariable.l_GlobalVariableItems);
+        }
+
+        /// <summary>
+        /// 旧配方 CropCenterOffset 是 px（midLine 直接取偏移）；新公式按 mm（极耳定位点到极片上边缘）：
+        /// midLine = 极片高度/2 - 偏移/Calipix_y。按极片高度与模切主相机 Y 标定换算旧值，保证升级后裁图位置不变。
+        /// </summary>
+        private bool TryMigrateCropOffsetToMm(GlobalVariableItem cropOffset)
+        {
+            if (cropOffset == null) return true;
+
+            int mainCam = -1;
+            IReadOnlyList<CamSlotDef> slots = DeviceProfileRegistry.Resolve(CraftType).CamSlots;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (slots[i].Role == CamRole.模切主相机) { mainCam = i; break; }
+            }
+            // 主/从线扫共用同一个全局偏移，按主相机标定换算（仓库默认两路标定一致）
+            double calipixY = mainCam >= 0 ? Service_Camera.GetCam_CalibrationValue_Y(mainCam) : 0;
+            if (calipixY <= 0) return false;
+
+            double oldPx = cropOffset.Value.ToDouble();
+            double pieHeightMm = this.Get_GlobalVariableItem("PieHeight")?.Value.ToDouble() ?? 0;
+            cropOffset.Value = (pieHeightMm / 2.0 - oldPx * calipixY).ToString("0.###", CultureInfo.InvariantCulture);
+            return true;
         }
 
         #endregion
@@ -568,6 +603,9 @@ namespace Frame_Core
 
         /// <summary>配方结构版本：2 = 尺寸项按"带极耳/plain 角色"装配（此前按第几路装）。</summary>
         private const int SizeCraftVersion = 2;
+
+        /// <summary>配方结构版本：3 = CropCenterOffset 由 px（居中裁图偏移）改为 mm（极耳定位点到极片上边缘）。</summary>
+        private const int CropOffsetVersion = 3;
 
         private const string CraftVersionKey = "CraftVersion";
 

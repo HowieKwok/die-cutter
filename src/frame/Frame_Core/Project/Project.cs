@@ -460,6 +460,11 @@ namespace Frame_Core
 
                 //【4】加载图像保存参数（机型层：按相机数生成）
                 M_NewImageSaveParamer = M_NewImageSaveParamer.ReadExtension<NewImageSaveParamer>(paramPathSet.MachinePath, $"ImageSaveParamer", M_CamParam.l_CameraDevs.Count);
+                // 五金：大图/EA 渲染图参数已从「渲染图」行拆出独立行，旧配置继承原「渲染图」行，避免升级后静默停存
+                if (systemInfo.CraftType == MaterialCrafEnum.五金模切)
+                {
+                    M_NewImageSaveParamer.MigrateScreenshotSplit();
+                }
 
                 //【5】加载PLC参数：两种机型的协议、地址形式、IP 都可能不同，必须是两份实例 + 两个文件。
                 //     共用一份时，在现场改五金 IP/协议会把激光的参数一起改掉。

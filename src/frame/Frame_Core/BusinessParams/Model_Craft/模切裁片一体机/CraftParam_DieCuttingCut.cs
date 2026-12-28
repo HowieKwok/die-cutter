@@ -202,7 +202,7 @@ namespace Frame_Core
 
             targetList.AddVariableByOrder(M_GlobalVariable.l_GlobalVariableItems, "PieWidth", "(缺陷相机)极片宽度(mm)", DataTypeEnum.Double, "0");
             targetList.AddVariableByOrder(M_GlobalVariable.l_GlobalVariableItems, "PieHeight", "(缺陷相机)极片高度(mm)", DataTypeEnum.Double, "0");
-            targetList.AddVariableByOrder(M_GlobalVariable.l_GlobalVariableItems, "CropCenterOffset", "极耳定位点到极片上边缘(mm)", DataTypeEnum.Double, "0");
+            targetList.AddVariableByOrder(M_GlobalVariable.l_GlobalVariableItems, "CropCenterOffset", "居中裁图偏移距离(px)", DataTypeEnum.Double, "0");
             targetList.AddVariableByOrder(M_GlobalVariable.l_GlobalVariableItems, "CropHeightScale", "裁图高度比例系数", DataTypeEnum.Double, "0");
             targetList.AddVariableByOrder(M_GlobalVariable.l_GlobalVariableItems, "AtWidth", "(缺陷相机)AT宽度(mm)", DataTypeEnum.Double, "0");
             targetList.AddVariableByOrder(M_GlobalVariable.l_GlobalVariableItems, "DefectStation_ContinuousCount", "外观工位连续数量", DataTypeEnum.Int, "0");
@@ -217,6 +217,9 @@ namespace Frame_Core
             targetList.AddVariableByOrder(M_GlobalVariable.l_GlobalVariableItems, "PID输出最大值", "次输出的闭环纠偏最大绝对值", DataTypeEnum.Double, "0.1");
 
             M_GlobalVariable.l_GlobalVariableItems = targetList;
+            // 旧配方复用读到的变量项，描述不会自动刷新；激光侧该值仍按 px 使用，这里补正描述
+            GlobalVariableItem laserCropOffset = M_GlobalVariable.l_GlobalVariableItems.Find(p => p.Name == "CropCenterOffset");
+            if (laserCropOffset != null) laserCropOffset.Describe = "居中裁图偏移距离(px)";
             for (int i = 0; i < M_GlobalVariable.l_GlobalVariableItems.Count; i++)
             {
                 M_GlobalVariable.l_GlobalVariableItems[i].ID = i + 1;
