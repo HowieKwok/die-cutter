@@ -82,6 +82,14 @@ namespace Frame_UI.WinForms
 
         private static void ApplyOwnStyle(Control control, UiTokens tokens)
         {
+            // 合并标题栏：底色/标题/窗口按钮由控件自身按令牌绘制，不能被下面的通用 Panel/Button 分支改写。
+            var titleBar = control as WinFormsTitleBar;
+            if (titleBar != null)
+            {
+                titleBar.ApplyTheme();
+                return;
+            }
+
             // 带边框色的自绘控件（Halcon HWindowControl 等，多为 UserControl 派生）：
             // 必须先于 UserControl 分支，只统一外框线色，不碰图像区。
             // 鸭子类型识别 BorderColor 属性，避免适配器引用 HalconDotNet。
@@ -262,6 +270,9 @@ namespace Frame_UI.WinForms
             var button = control as Button;
             if (button != null)
             {
+                // 标题栏的窗口按钮由 WinFormsTitleBar.ApplyTheme 统一着色，不走通用按钮样式。
+                if (button.Parent is WinFormsTitleBar) return;
+
                 // 强调按钮：业务侧只打 Tag("primary")，不认识颜色令牌（Frame_Core 不引用 UI 层）。
                 // 没有这一分支时，非 AntdUI 界面（登录框等）的按钮只能是灰底，
                 // 和其它界面的 AntdUI 主按钮放在一起就像"没适配主题"。
@@ -316,6 +327,13 @@ namespace Frame_UI.WinForms
             var panel = control as Panel;
             if (panel != null)
             {
+                // 标题栏内容宿主与标题栏同底，避免菜单未铺满时露出画布色。
+                if (panel.Parent is WinFormsTitleBar)
+                {
+                    panel.BackColor = ColorBridge.PanelDeep;
+                    panel.ForeColor = ColorBridge.TextPrimary;
+                    return;
+                }
                 panel.BackColor = ColorBridge.Canvas;
                 panel.ForeColor = ColorBridge.TextPrimary;
                 return;

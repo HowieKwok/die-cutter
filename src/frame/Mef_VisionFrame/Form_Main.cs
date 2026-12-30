@@ -138,11 +138,24 @@ namespace Mef_VisionFrame
         public Form_Main()
         {
             InitializeComponent();
+
+            // 原生标题栏已去掉：图标/标题/窗口按钮由合并栏承载，标题跟随 Form.Text 更新。
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            titleBar1.Icon = Icon != null ? Icon.ToBitmap() : null;
+            titleBar1.Title = Text;
+            TextChanged += delegate { titleBar1.Title = Text; };
+
+            // 菜单字号比 13pt 标题小一号，保持层级又不显得过小。
+            menuStrip1.Font = new Font(Frame_UI.ThemeService.Current.FontFamily, 11f, FontStyle.Regular);
+
+            // 无边框窗口的形态补偿：边缘缩放 + 最大化不盖任务栏（与插件窗体外壳同一实现）。
+            if (IsHandleCreated) Frame_UI.WinForms.WindowResizeBehavior.Attach(this);
+            else HandleCreated += delegate { Frame_UI.WinForms.WindowResizeBehavior.Attach(this); };
+
             Frame_Core.FormStylingHook.Style(this);
             AppendThemeSwitchMenuItem();
             RefreshConfigWarningBar();
             AppendPathSettingMenuItem();
-            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             form_Main = this;
 
             // 主容器承载整块业务视图（含多路相机画面），开双缓冲，
@@ -200,6 +213,8 @@ namespace Mef_VisionFrame
         }
         private void Form_Main_Load(object sender, EventArgs e)
         {
+            // 无边框窗体仅靠 Designer 的 WindowState 在创建期不会真正最大化，加载时显式最大化一次。
+            WindowState = FormWindowState.Maximized;
             new UIService(85, this, ThreadPriority.Normal);
 
             EHollyImageTool.Init();
@@ -249,17 +264,6 @@ namespace Mef_VisionFrame
         }
 
 
-        /// <summary>
-        /// 禁用窗体双击放大缩小
-        /// </summary>
-        /// <param name="m"></param>
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg != 0xA3 && m.Msg != 0x0003 && m.WParam != (IntPtr)0xF012)
-            {
-                base.WndProc(ref m);
-            }
-        }
         /// <summary>
         /// 主窗体显示后再挂告警展示器：此时句柄已创建，早于启动阶段产生的 pending 告警
         /// 也能在这里补显示；非模态窗以主界面为 owner，始终位于主界面之上。

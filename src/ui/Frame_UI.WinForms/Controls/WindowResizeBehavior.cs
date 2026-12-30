@@ -27,7 +27,7 @@ namespace Frame_UI.WinForms
     /// 通过 NativeWindow 挂 WndProc，不改变 Form 的继承链，
     /// 因而插件窗体依旧只继承插件基类。
     /// </summary>
-    internal sealed class WindowResizeBehavior : NativeWindow
+    public sealed class WindowResizeBehavior : NativeWindow
     {
         private const int WmNcHitTest = 0x0084;
         private const int WmGetMinMaxInfo = 0x0024;

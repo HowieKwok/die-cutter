@@ -32,6 +32,7 @@ namespace Mef_VisionFrame
             System.ComponentModel.ComponentResourceManager resources = new System.ComponentModel.ComponentResourceManager(typeof(Form_Main));
             this.tableLayoutPanel1 = new System.Windows.Forms.TableLayoutPanel();
             this.panel_Main = new System.Windows.Forms.Panel();
+            this.titleBar1 = new Frame_UI.WinForms.WinFormsTitleBar();
             this.menuStrip1 = new System.Windows.Forms.MenuStrip();
             this.系统设置ToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.保存设置ToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
@@ -75,12 +76,12 @@ namespace Mef_VisionFrame
             this.tableLayoutPanel1.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 20F));
             this.tableLayoutPanel1.Controls.Add(this.panel_Main, 0, 1);
             this.tableLayoutPanel1.Controls.Add(this.uC_StateView1, 0, 4);
-            this.tableLayoutPanel1.Controls.Add(this.menuStrip1, 0, 0);
+            this.tableLayoutPanel1.Controls.Add(this.titleBar1, 0, 0);
             this.tableLayoutPanel1.Dock = System.Windows.Forms.DockStyle.Fill;
             this.tableLayoutPanel1.Location = new System.Drawing.Point(0, 0);
             this.tableLayoutPanel1.Name = "tableLayoutPanel1";
             this.tableLayoutPanel1.RowCount = 5;
-            this.tableLayoutPanel1.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 30F));
+            this.tableLayoutPanel1.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 36F));
             this.tableLayoutPanel1.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 33.33333F));
             this.tableLayoutPanel1.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 33.33334F));
             this.tableLayoutPanel1.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 33.33334F));
@@ -94,7 +95,7 @@ namespace Mef_VisionFrame
             this.panel_Main.BackColor = System.Drawing.Color.White;
             this.tableLayoutPanel1.SetColumnSpan(this.panel_Main, 5);
             this.panel_Main.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.panel_Main.Location = new System.Drawing.Point(0, 30);
+            this.panel_Main.Location = new System.Drawing.Point(0, 36);
             this.panel_Main.Margin = new System.Windows.Forms.Padding(0);
             this.panel_Main.Name = "panel_Main";
             this.tableLayoutPanel1.SetRowSpan(this.panel_Main, 3);
@@ -103,8 +104,9 @@ namespace Mef_VisionFrame
             // 
             // menuStrip1
             // 
+            this.titleBar1.ContentHost.Controls.Add(this.menuStrip1);
             this.menuStrip1.BackColor = System.Drawing.SystemColors.Control;
-            this.tableLayoutPanel1.SetColumnSpan(this.menuStrip1, 5);
+            this.menuStrip1.AutoSize = false;
             this.menuStrip1.Dock = System.Windows.Forms.DockStyle.Fill;
             this.menuStrip1.ImageScalingSize = new System.Drawing.Size(20, 20);
             this.menuStrip1.Items.AddRange(new System.Windows.Forms.ToolStripItem[] {
@@ -119,8 +121,8 @@ namespace Mef_VisionFrame
             this.tsUserBadge});
             this.menuStrip1.Location = new System.Drawing.Point(0, 0);
             this.menuStrip1.Name = "menuStrip1";
-            this.menuStrip1.Padding = new System.Windows.Forms.Padding(4, 2, 0, 2);
-            this.menuStrip1.Size = new System.Drawing.Size(1284, 30);
+            this.menuStrip1.Padding = new System.Windows.Forms.Padding(4, 5, 0, 5);
+            this.menuStrip1.Size = new System.Drawing.Size(1010, 36);
             this.menuStrip1.TabIndex = 1;
             this.menuStrip1.Text = "menuStrip1";
             this.menuStrip1.ItemClicked += new System.Windows.Forms.ToolStripItemClickedEventHandler(this.menuStrip1_ItemClicked);
@@ -354,6 +356,16 @@ namespace Mef_VisionFrame
             this.uC_StateView1.Size = new System.Drawing.Size(1284, 31);
             this.uC_StateView1.TabIndex = 3;
             // 
+            // titleBar1
+            // 
+            this.tableLayoutPanel1.SetColumnSpan(this.titleBar1, 5);
+            this.titleBar1.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.titleBar1.Location = new System.Drawing.Point(0, 0);
+            this.titleBar1.Margin = new System.Windows.Forms.Padding(0);
+            this.titleBar1.Name = "titleBar1";
+            this.titleBar1.Size = new System.Drawing.Size(1284, 36);
+            this.titleBar1.TabIndex = 0;
+            // 
             // Form_Main
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 12F);
@@ -361,10 +373,11 @@ namespace Mef_VisionFrame
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(6)))), ((int)(((byte)(16)))), ((int)(((byte)(24)))));
             this.ClientSize = new System.Drawing.Size(1284, 661);
             this.Controls.Add(this.tableLayoutPanel1);
-            this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedSingle;
+            this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
             this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
             this.MainMenuStrip = this.menuStrip1;
-            this.MaximizeBox = false;
+            this.MaximizeBox = true;
+            this.MinimumSize = new System.Drawing.Size(1280, 720);
             this.Name = "Form_Main";
             this.Text = "SlaveMachine";
             this.WindowState = System.Windows.Forms.FormWindowState.Maximized;
@@ -386,6 +399,7 @@ namespace Mef_VisionFrame
         private System.Windows.Forms.ToolStripMenuItem 生产统计ToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem 系统设置ToolStripMenuItem;
         private System.Windows.Forms.Panel panel_Main;
+        private Frame_UI.WinForms.WinFormsTitleBar titleBar1;
         private System.Windows.Forms.ToolStripMenuItem 帮助ToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem 点检校验ToolStripMenuItem;
         private System.Windows.Forms.Timer timer_StatusBarUpdate;
