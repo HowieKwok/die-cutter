@@ -90,7 +90,7 @@ namespace Plugin.EdgeDamage.WPFArchitecture
             finally
             {
                 if (watch.IsRunning) watch.Stop();
-                AfterRun(success, watch.ElapsedMilliseconds);
+                AfterRun(success, watch.ElapsedMilliseconds, true);
             }
 
             return actionResult;
@@ -163,7 +163,15 @@ namespace Plugin.EdgeDamage.WPFArchitecture
 
         public void AfterRun(bool success, long elapsedMs)
         {
+            // 流程外部触发时不合成整图结果图，避免拖慢节拍
+            AfterRun(success, elapsedMs, false);
+        }
+
+        private void AfterRun(bool success, long elapsedMs, bool renderResultImage)
+        {
             ParamsEdgeDamage p = PluginParams as ParamsEdgeDamage;
+            // 整图结果图不参与 ExecuteObj 关键路径，界面单次运行时按需合成
+            if (renderResultImage && success && p != null) EdgeDamageParamsMapper.RenderResultImage(p);
             if (p != null)
             {
                 vm.LoadResultsFromParams(p);

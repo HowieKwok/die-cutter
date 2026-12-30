@@ -46,7 +46,7 @@ namespace Plugin.EdgeDamage
                 EdgeDamageResult result = null;
                 try
                 {
-                    result = engine.Run(p.ho_Image, runtime);
+                    result = engine.Run(p.ho_Image, runtime, false); // 不合成整图结果图，保持关键路径轻量，显示侧按需生成
                     EdgeDamageParamsMapper.ApplyResult(result, p);
                 }
                 finally

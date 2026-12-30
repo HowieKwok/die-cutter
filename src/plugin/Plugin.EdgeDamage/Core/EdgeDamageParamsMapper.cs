@@ -142,6 +142,29 @@ namespace Plugin.EdgeDamage.Core
             }
         }
 
+        /// <summary>按需把当前输出 XLD 叠加到原图生成结果图；不参与 ExecuteObj 关键路径，仅界面单次运行/显示调用。</summary>
+        public static void RenderResultImage(ParamsEdgeDamage target)
+        {
+            if (target == null) return;
+            target.m_ho_OutResultImage?.Dispose();
+            target.m_ho_OutResultImage = null;
+            if (target.ho_Image == null || !target.ho_Image.IsInitialized()) return;
+            try
+            {
+                target.m_ho_OutResultImage = EdgeDamageEngine.RenderResultImage(
+                    target.ho_Image,
+                    target.m_ho_OutRoiContours,
+                    target.m_ho_OutFitLines,
+                    target.m_ho_OutEdgePoints,
+                    target.m_ho_OutBrokenPoints);
+            }
+            catch
+            {
+                // 结果图仅用于显示，合成失败时保持为空，不影响检测结果
+                target.m_ho_OutResultImage = null;
+            }
+        }
+
         /// <summary>释放本插件写入 ParamsEdgeDamage 的输出 HObject，不释放输入 ho_Image。</summary>
         public static void ReleaseOutputHObjects(ParamsEdgeDamage target)
         {

@@ -20,6 +20,7 @@ namespace EdgeDamageHarness
             CheckStraightEdge();
             CheckNotch();
             CheckRotatedEdge();
+            CheckPerformance();
 
             Console.WriteLine(failures == 0 ? "ALL PASS" : "FAILURES: " + failures);
             return failures == 0 ? 0 : 1;
@@ -120,6 +121,53 @@ namespace EdgeDamageHarness
                 bool ok = r.Success && r.IsOK && r.BrokenPoints.Count == 0 && r.EdgePointCount >= 30;
                 Check("旋转边缘角度约定应OK", ok, "success=" + r.Success + " isOK=" + r.IsOK + " broken=" + r.BrokenPoints.Count + " edgePts=" + r.EdgePointCount + " msg=" + r.Message);
                 r.Dispose();
+            }
+            finally
+            {
+                bright?.Dispose();
+                image?.Dispose();
+                canvas?.Dispose();
+            }
+        }
+
+        /// <summary>性能基准：4096×1106 灰度图 + 2 个长 ROI（共 780 个采样剖面），不含结果图合成，执行耗时须 &lt; 5ms。</summary>
+        private static void CheckPerformance()
+        {
+            HObject canvas = null;
+            HObject bright = null;
+            HObject image = null;
+            try
+            {
+                HOperatorSet.GenImageConst(out canvas, "byte", 4096, 1106);
+                HOperatorSet.GenRectangle1(out bright, 60, 40, 1046, 3556);
+                HOperatorSet.PaintRegion(bright, canvas, out image, 200, "fill");
+
+                EdgeDamageParams p = BaseParams();
+                p.Rois.Add(new EdgeDamageRoi { Index = 1, Enabled = true, CenterRow = 60, CenterCol = 2048, AngleDeg = 0, Length1 = 1500, Length2 = 25 });
+                p.Rois.Add(new EdgeDamageRoi { Index = 2, Enabled = true, CenterRow = 553, CenterCol = 3556, AngleDeg = 90, Length1 = 450, Length2 = 25 });
+
+                EdgeDamageEngine engine = new EdgeDamageEngine();
+                EdgeDamageResult warm = engine.Run(image, p, false);
+                bool ok = warm.Success && warm.IsOK && warm.BrokenPoints.Count == 0 && warm.EdgePointCount >= 700 && warm.ResultImage == null;
+                string detail = "success=" + warm.Success + " isOK=" + warm.IsOK + " broken=" + warm.BrokenPoints.Count + " edgePts=" + warm.EdgePointCount + " msg=" + warm.Message;
+                warm.Dispose();
+                Check("性能基准场景应正确且不含结果图", ok, detail);
+
+                const int rounds = 15;
+                double[] costs = new double[rounds];
+                for (int i = 0; i < rounds; i++)
+                {
+                    System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+                    EdgeDamageResult r = engine.Run(image, p, false);
+                    watch.Stop();
+                    costs[i] = watch.Elapsed.TotalMilliseconds;
+                    if (!r.Success || !r.IsOK) ok = false;
+                    r.Dispose();
+                }
+                Array.Sort(costs);
+                double median = costs[rounds / 2];
+                Check("执行耗时<5ms(4096x1106,2个长ROI,不含结果图)", ok && median < 5.0,
+                    string.Format(System.Globalization.CultureInfo.InvariantCulture, "median={0:F3}ms min={1:F3}ms max={2:F3}ms", median, costs[0], costs[rounds - 1]));
             }
             finally
             {
