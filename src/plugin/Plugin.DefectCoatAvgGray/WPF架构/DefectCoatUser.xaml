@@ -85,14 +85,14 @@
             <DockPanel LastChildFill="False">
                 <TextBlock DockPanel.Dock="Left" Text="缺陷检测工具" FontWeight="Bold"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="加载图像" Command="{Binding LoadImageCommand}"/>
-                    <Button Content="图像适应" Click="OnFitImageClick"/>
-                    <Button Content="绘制ROI" Command="{Binding DrawRoiCommand}"/>
-                    <Button Content="执行检测" Command="{Binding DetectCommand}"/>
-                    <Button Content="分类规则设置" Command="{Binding ShowRuleSettingsCommand}"/>
-                    <Button Content="Show分类结果" Command="{Binding ShowClassifyCommand}"/>
-                    <Button Content="保存参数" Command="{Binding SaveParamsCommand}"/>
-                    <Button Content="读取参数" Command="{Binding LoadParamsCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="加载图像" Command="{Binding LoadImageCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="图像适应" Click="OnFitImageClick"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="绘制ROI" Command="{Binding DrawRoiCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="执行检测" Command="{Binding DetectCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="分类规则设置" Command="{Binding ShowRuleSettingsCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="Show分类结果" Command="{Binding ShowClassifyCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="保存参数" Command="{Binding SaveParamsCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="读取参数" Command="{Binding LoadParamsCommand}"/>
                 </StackPanel>
             </DockPanel>
         </Border>

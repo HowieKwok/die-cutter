@@ -45,13 +45,13 @@
                         <TextBlock Text="运行图 / 模板图 / ROI绑定" Foreground="{DynamicResource Accent.Primary}" Margin="14,8,0,0"/>
                     </StackPanel>
                     <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
-                        <Button Content="加载图像" Command="{Binding LoadImageCommand}"/>
-                        <Button Content="主图适应" Command="{Binding FitMainCommand}"/>
-                        <Button Content="模板适应" Command="{Binding FitTemplateCommand}"/>
-                        <Button Content="结果适应" Command="{Binding FitMatchCommand}"/>
-                        <Button Content="创建模板" Command="{Binding CreateTemplateCommand}"/>
-                        <Button Content="运行匹配" Command="{Binding RunCommand}"/>
-                        <Button Content="保存参数" Command="{Binding SaveCommand}"/>
+                        <Button Style="{StaticResource Button.Toolbar}" Content="加载图像" Command="{Binding LoadImageCommand}"/>
+                        <Button Style="{StaticResource Button.Toolbar}" Content="主图适应" Command="{Binding FitMainCommand}"/>
+                        <Button Style="{StaticResource Button.Toolbar}" Content="模板适应" Command="{Binding FitTemplateCommand}"/>
+                        <Button Style="{StaticResource Button.Toolbar}" Content="结果适应" Command="{Binding FitMatchCommand}"/>
+                        <Button Style="{StaticResource Button.Toolbar}" Content="创建模板" Command="{Binding CreateTemplateCommand}"/>
+                        <Button Style="{StaticResource Button.Toolbar}" Content="运行匹配" Command="{Binding RunCommand}"/>
+                        <Button Style="{StaticResource Button.Toolbar}" Content="保存参数" Command="{Binding SaveCommand}"/>
                     </WrapPanel>
                 </DockPanel>
             </Border>

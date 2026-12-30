@@ -19,15 +19,6 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="4"/>
         </Style>
-        <Style x:Key="ToolButton" TargetType="Button">
-            <Setter Property="Height" Value="32"/>
-            <Setter Property="MinWidth" Value="82"/>
-            <Setter Property="Margin" Value="4,0"/>
-            <Setter Property="Foreground" Value="{DynamicResource Text.Primary}"/>
-            <Setter Property="Background" Value="{DynamicResource Surface.PanelDeep}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource Accent.Secondary}"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-        </Style>
     </UserControl.Resources>
     <Grid Background="{DynamicResource Surface.Canvas}">
         <Grid.RowDefinitions>
@@ -49,9 +40,9 @@
                 <TextBlock VerticalAlignment="Center" Text="{Binding TitleText}" FontWeight="Bold" Foreground="{DynamicResource Accent.Secondary}" TextTrimming="CharacterEllipsis"/>
                 <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding StatusText}" Foreground="{DynamicResource Text.Secondary}"/>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <Button Style="{StaticResource ToolButton}" Content="加载图像" Command="{Binding LoadImageCommand}"/>
-                    <Button Style="{StaticResource ToolButton}" Content="单步仿真" Command="{Binding StepSimulationCommand}"/>
-                    <Button Style="{StaticResource ToolButton}" Content="适应窗口" Command="{Binding FitWindowCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="加载图像" Command="{Binding LoadImageCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="单步仿真" Command="{Binding StepSimulationCommand}"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="适应窗口" Command="{Binding FitWindowCommand}"/>
                 </StackPanel>
             </Grid>
         </Border>

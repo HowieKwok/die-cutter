@@ -46,11 +46,11 @@
             <DockPanel LastChildFill="False">
                 <TextBlock DockPanel.Dock="Left" Text=" Blob分析工具" FontWeight="Bold"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="加载图像" Click="OnLoadImageClick"/>
-                    <Button Content="图像适应" Click="OnFitImageClick"/>
-                    <Button Content="运行分析" Click="OnRunClick"/>
-                    <Button Content="保存参数" Click="OnSaveParamsClick" Visibility="Collapsed"/>
-                    <Button Content="读取参数" Click="OnLoadParamsClick" Visibility="Collapsed"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="加载图像" Click="OnLoadImageClick"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="图像适应" Click="OnFitImageClick"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="运行分析" Click="OnRunClick"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="保存参数" Click="OnSaveParamsClick" Visibility="Collapsed"/>
+                    <Button Style="{StaticResource Button.Toolbar}" Content="读取参数" Click="OnLoadParamsClick" Visibility="Collapsed"/>
                 </StackPanel>
             </DockPanel>
         </Border>
