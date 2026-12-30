@@ -136,7 +136,7 @@ namespace Frame_Core
             NGSmallImageRow.Visibility = Visibility.Visible;
             Image3DRow.Visibility = Visibility.Collapsed;
 
-            // 按相机角色决定可见行（旧逻辑按固定下标隐藏：线扫看不到大图截图行，尺寸相机看不到缺陷小图行）
+            // 按相机角色决定可见行（替代按固定下标猜相机类型）
             CamRole role;
             if (!Project.Instance.baseProDevice.TryGetCamRole(index, out role))
             {
@@ -154,11 +154,12 @@ namespace Frame_Core
                     NGSmallImageRow.Visibility = Visibility.Collapsed;
                     break;
                 case CamRole.尺寸检测:
-                    // 尺寸：原图/渲染图 + 缺陷小图
+                    // 尺寸：原图/渲染图；尺寸工位不产裁剪小图，隐藏缺陷小图行
                     ProductImageRow.Visibility = Visibility.Collapsed;
                     ProductScreenshotRow.Visibility = Visibility.Collapsed;
                     BigImageRow.Visibility = Visibility.Collapsed;
                     BigScreenshotRow.Visibility = Visibility.Collapsed;
+                    NGSmallImageRow.Visibility = Visibility.Collapsed;
                     break;
                 default:
                     // 模切主/从相机（线扫）：原图/渲染图、大图/大图截图、产品图/产品渲染图、缺陷小图

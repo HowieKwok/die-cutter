@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
+using FrameCommunity;
 using Frame_Simulation;
 using Frame_Simulation.Config;
 
@@ -27,6 +28,7 @@ namespace Frame_Simulation.View
         private Label _labCommon;
         private Button _btnPlcLink;
         private Button _btnTriggerStop;
+        private Button _btnSimSave;
         private SimTimingChart[] _timingCharts;
 
         // 三列固定顺序：0=上线 1=下线 2=尺寸
@@ -237,6 +239,23 @@ namespace Frame_Simulation.View
                 _btnTriggerStop.Click += (s, e) => ToggleOperatorTrigger();
                 top.Controls.Add(_btnTriggerStop);
             }
+
+            // 仿真存图开关：所有机型都有（存图闸门在共享保存链路），排在已有按钮之后：
+            // 激光只有心跳(744)，放 800；五金依次是 PLC开关(800)/停止帧触发(940)，放 1080。
+            if (_runtime != null)
+            {
+                int saveX = 800;
+                if (_btnPlcLink != null) saveX = 940;
+                if (_btnTriggerStop != null) saveX = 1080;
+                _btnSimSave = new Button
+                {
+                    Location = new Point(saveX, 12),
+                    Width = 130,
+                };
+                _btnSimSave.Click += (s, e) => ToggleSimSave();
+                top.Controls.Add(_btnSimSave);
+                UpdateSimSaveButton();
+            }
             return top;
         }
 
@@ -257,6 +276,19 @@ namespace Frame_Simulation.View
             if (_runtime == null) return;
             _runtime.SetOperatorTriggerStopped(!_runtime.OperatorTriggerStopped);
             UpdateOperatorTriggerButton();
+        }
+
+        private void ToggleSimSave()
+        {
+            if (_runtime == null) return;
+            _runtime.SetSaveImagesAllowed(!SimRuntimeFlags.AllowSaveInSimulation);
+            UpdateSimSaveButton();
+        }
+
+        private void UpdateSimSaveButton()
+        {
+            if (_btnSimSave == null) return;
+            _btnSimSave.Text = SimRuntimeFlags.AllowSaveInSimulation ? "仿真存图：开" : "仿真存图：关";
         }
 
         private void UpdateOperatorTriggerButton()
