@@ -334,7 +334,7 @@
             this.MinimumSize = new System.Drawing.Size(494, 624);
             this.Name = "Drive_Form";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Text = "Drive_Form";
+            this.Text = "磁盘设置";
             this.FormClosed += new System.Windows.Forms.FormClosedEventHandler(this.Drive_Form_FormClosed);
             this.Load += new System.EventHandler(this.Drive_Form_Load);
             ((System.ComponentModel.ISupportInitialize)(this.DriveCapacityLimit)).EndInit();

@@ -377,7 +377,7 @@
                         Style="{StaticResource CheckBoxStyle}" />
                 </Grid>
 
-                <!--  产品图  -->
+                <!--  EA图  -->
                 <Grid
                     x:Name="ProductImageRow"
                     Grid.Row="2"
@@ -392,7 +392,7 @@
 
                     <Label
                         Grid.Column="0"
-                        Content="产品图"
+                        Content="EA图"
                         Style="{StaticResource LabelStyle}" />
                     <ComboBox
                         x:Name="ProductImageFormatComboBox"
@@ -409,12 +409,12 @@
                     <CheckBox
                         x:Name="ProductImageShowCheckBox"
                         Grid.Column="3"
-                        Content="显示产品图"
+                        Content="显示EA图"
                         IsChecked="{Binding EAImageSaveParamer.IsShow, Mode=TwoWay}"
                         Style="{StaticResource CheckBoxStyle}" />
                 </Grid>
 
-                <!--  产品渲染图  -->
+                <!--  EA渲染图  -->
                 <Grid
                     x:Name="ProductScreenshotRow"
                     Grid.Row="3"
@@ -429,7 +429,7 @@
 
                     <Label
                         Grid.Column="0"
-                        Content="产品渲染图"
+                        Content="EA渲染图"
                         Style="{StaticResource LabelStyle}" />
                     <ComboBox
                         x:Name="ProductScreenshotFormatComboBox"

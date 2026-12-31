@@ -153,7 +153,7 @@ namespace Mef_VisionFrame
             // 
             this.保存设置ToolStripMenuItem.Name = "保存设置ToolStripMenuItem";
             this.保存设置ToolStripMenuItem.Size = new System.Drawing.Size(124, 22);
-            this.保存设置ToolStripMenuItem.Text = "保存设置";
+            this.保存设置ToolStripMenuItem.Text = "存图设置";
             this.保存设置ToolStripMenuItem.Click += new System.EventHandler(this.保存设置ToolStripMenuItem_Click);
             // 
             // 磁盘设置ToolStripMenuItem

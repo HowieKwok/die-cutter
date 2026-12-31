@@ -108,12 +108,12 @@ namespace Frame_Core
 
                 VM.Paramer.Save();
                 UpdateSamplingStats();
-                MessageBox.Show("抽样配置已应用到全部相机。", "保存设置",
+                MessageBox.Show("抽样配置已应用到全部相机。", "存图设置",
                     MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex)
             {
-                MessageBox.Show("应用到全部失败：" + ex.Message, "保存设置",
+                MessageBox.Show("应用到全部失败：" + ex.Message, "存图设置",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
@@ -161,8 +161,13 @@ namespace Frame_Core
                     BigScreenshotRow.Visibility = Visibility.Collapsed;
                     NGSmallImageRow.Visibility = Visibility.Collapsed;
                     break;
+                case CamRole.模切主相机:
+                case CamRole.模切从相机:
+                    // 上线扫/下线扫（线扫）：原图、大图、EA图/EA渲染图、缺陷小图；不展示渲染图与大图截图
+                    ScreenshotRow.Visibility = Visibility.Collapsed;
+                    BigScreenshotRow.Visibility = Visibility.Collapsed;
+                    break;
                 default:
-                    // 模切主/从相机（线扫）：原图/渲染图、大图/大图截图、产品图/产品渲染图、缺陷小图
                     break;
             }
         }
